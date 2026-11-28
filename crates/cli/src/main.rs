@@ -7,7 +7,7 @@ use std::sync::mpsc::{sync_channel, Receiver, RecvError, SendError, SyncSender};
 
 use clap::{Parser, Subcommand, ValueEnum};
 use image::{ImageFormat, ImageReader};
-use insta360_stitch::math::{apply, cross, dot, mul, norm, normalize, transpose, Mat3};
+use insta360_stitch::math::{apply, cross, dot, mul, norm, normalize, transpose, Mat3, IDENTITY};
 use insta360_stitch::{
     band_offset, check_different_files, check_photo_layout, merge_bracket, preview_rgb, read_imu,
     read_preview, read_trailer, stitch_photo_band_with, strength_for_iso,
@@ -462,7 +462,9 @@ fn photo(
                 data: p.as_raw(),
             })
             .collect();
-        let merged = merge_bracket(&images)?;
+        // The photos of one bracket come from one camera: the calibration of the first photo serves for all.
+        let lens = LensModel::new(&photos[0].1, size.1 as usize, IDENTITY)?;
+        let merged = merge_bracket(&images, Some(&lens))?;
         drop(images);
         let (_, reference) = photos.swap_remove(merged.reference);
         trailer = reference;

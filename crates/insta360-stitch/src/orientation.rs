@@ -553,11 +553,11 @@ fn direction_lock(
 ) -> Result<()> {
     let times: Vec<f64> = times_us.iter().map(|t| t / 1e6).collect();
     // The ray to the centre of the image of lens 1, and the camera up axis at right angles to it.
-    let axis = image_centre_ray(
-        &crate::lens::LensModel::new(trailer, 1000, IDENTITY)?,
-        1,
-        999.0 / 2.0,
-    );
+    let model = crate::lens::LensModel::new(trailer, 1000, IDENTITY)?;
+    let start = apply(&transpose(&model.lenses[1].rotation), &[0.0, 0.0, 1.0]);
+    let axis = model
+        .pixel_ray(1, 999.0 / 2.0, 999.0 / 2.0, &start)
+        .unwrap_or(start);
     let up = normalize(&cross(
         &[-axis[0], -axis[1], -axis[2]],
         &normalize(&cross(&[0.0, 1.0, 0.0], &[-axis[0], -axis[1], -axis[2]])),
@@ -589,37 +589,6 @@ fn direction_lock(
         *frame = mul(frame, &turn);
     }
     Ok(())
-}
-
-/// The camera-frame direction that lens `l` of `model` (identity level) sees at image position (centre, centre):
-/// Newton steps from the lens axis.
-fn image_centre_ray(model: &crate::lens::LensModel, l: usize, centre: f64) -> Vec3 {
-    let mut d = apply(&transpose(&model.lenses[l].rotation), &[0.0, 0.0, 1.0]);
-    let t = if d[0].abs() < 0.9 {
-        [1.0, 0.0, 0.0]
-    } else {
-        [0.0, 1.0, 0.0]
-    };
-    let e1 = normalize(&cross(&d, &t));
-    let e2 = cross(&d, &e1);
-    let at = |d: &Vec3| {
-        let r = model.ray(d);
-        (r.u[l] - centre, r.v[l] - centre)
-    };
-    for _ in 0..20 {
-        let (u, v) = at(&d);
-        let h = 1e-6;
-        let step = |e: &Vec3| at(&normalize(&std::array::from_fn(|i| d[i] + h * e[i])));
-        let ((u1, v1), (u2, v2)) = (step(&e1), step(&e2));
-        let j = [[(u1 - u) / h, (u2 - u) / h], [(v1 - v) / h, (v2 - v) / h]];
-        let det = j[0][0] * j[1][1] - j[0][1] * j[1][0];
-        let (a, b) = (
-            (j[1][1] * u - j[0][1] * v) / det,
-            (j[0][0] * v - j[1][0] * u) / det,
-        );
-        d = normalize(&std::array::from_fn(|i| d[i] - a * e1[i] - b * e2[i]));
-    }
-    d
 }
 
 /// An angle in (-pi, pi], with one step of 2 pi (as Insta360).

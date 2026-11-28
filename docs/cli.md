@@ -47,21 +47,27 @@ insta360-stitch photo IMG_..._001.insp merged.jpg --bracket IMG_..._002.insp --b
 The merge works on the two fisheye images of each photo:
 
 1. The photos are sorted by their brightness. The photo with the middle brightness is the reference.
-2. Where another photo does not agree with the reference (for example, a person moved), the pixels come from the
+2. Each other photo is turned a little so that it lines up with the reference, as Studio does. The command tracks
+   points from the reference to the photo, finds the rotation of the camera that moves the points, and samples the
+   photo again with that rotation.
+3. Where another photo does not agree with the reference (for example, a person moved), the pixels come from the
    reference, with the brightness changed to that of the photo.
-3. Each pixel of each photo gets a weight from its brightness and its colour saturation. The well exposed pixels get
+4. Each pixel of each photo gets a weight from its brightness and its colour saturation. The well exposed pixels get
    the highest weight.
-4. The grey images are blended with the weights in bands of increasing size, and a local tone map makes the
+5. The grey images are blended with the weights in bands of increasing size, and a local tone map makes the
    result.
-5. The full-size photos are mixed with the weights, scaled to the brightness of the blend.
+6. The full-size photos are mixed with the weights, scaled to the brightness of the blend.
 
 The merged photo is stitched with the calibration of the reference photo and with the level of the input (or of
 `--level-from`). Brackets of 3, 5 and 7 photos are supported. A bracket of 2 photos is not supported.
 
-We checked the merge with five brackets (3, 5 and 7 photos) against the merged exports of Studio: 28 to 34 dB Y
-PSNR (the best single photo of each bracket: 19 to 28 dB), and a mean difference of less than 1 level. Before the
-merge, Studio also turns each photo a little (less than approximately one pixel) so that it lines up with the
-reference. The command does not do this yet.
+We checked the merge with five brackets (3, 5 and 7 photos) against the merged exports of Studio: 28 to 35 dB Y
+PSNR (the best single photo of each bracket: 19 to 28 dB), and a mean difference of less than 1 level.
+
+The rotation of step 2 is not identical to that of Studio. Studio finds it from random samples of the points, thus
+its rotation changes by up to approximately 1 pixel between exports. In a bracket where the camera moved by
+approximately 3 pixels, both rotations agree with the movement to approximately 1 pixel. Where the camera did not
+move, our rotation is smaller than that of Studio. The rotation adds approximately 2 s for each photo.
 
 The merge holds all the photos in memory: approximately 0.4 GB for each 72 MP photo.
 

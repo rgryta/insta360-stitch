@@ -15,10 +15,11 @@
 //!    the full-size exposures are mixed with these weights.
 //!
 //! Three exposures and four or more exposures use slightly different weights (see [`merge_bracket`]).
-//! Not done: the small rotation that Studio applies to each exposure before step 2 (less than approximately one
-//! pixel for a bracket on a tripod), and brackets of two exposures.
+//! With a lens model, each other exposure is first turned onto the reference (see `align`), as Studio does
+//! before step 2. Not done: brackets of two exposures.
 
 use crate::error::{invalid, unsupported, Result};
+use crate::lens::LensModel;
 use crate::stitch::Image;
 
 /// The scale and the offset of the merge of the exposures: each value `v` becomes `v / SCALE + OFFSET`.
@@ -57,8 +58,9 @@ pub struct Merged {
 }
 
 /// Merges the exposures of one HDR bracket (decoded dual-fisheye RGB images of the same size) into one image.
-/// Brackets of 3 exposures and of 4 or more exposures are supported.
-pub fn merge_bracket(exposures: &[Image]) -> Result<Merged> {
+/// Brackets of 3 exposures and of 4 or more exposures are supported. `lens`: the lens model of the reference
+/// exposure, for lens crops of the image height. With it, the other exposures are first turned onto the reference.
+pub fn merge_bracket(exposures: &[Image], lens: Option<&LensModel>) -> Result<Merged> {
     let n = exposures.len();
     if n == 2 {
         return unsupported("an HDR bracket of 2 exposures");
@@ -81,6 +83,15 @@ pub fn merge_bracket(exposures: &[Image]) -> Result<Merged> {
     let mut images: Vec<Vec<u8>> = order.iter().map(|&i| exposures[i].data.to_vec()).collect();
     let reference = if n == 3 { 1 } else { n / 2 };
     let ref_image = images[reference].clone();
+    if let Some(model) = lens {
+        for (p, image) in images.iter_mut().enumerate() {
+            if p != reference {
+                if let Some(aligned) = crate::align::align(&ref_image, image, w, h, model) {
+                    *image = aligned;
+                }
+            }
+        }
+    }
     for (p, image) in images.iter_mut().enumerate() {
         // Studio does not check the second exposure of a bracket of 4 or more.
         if p == reference || (n > 3 && p == 1) {
@@ -100,7 +111,7 @@ pub fn merge_bracket(exposures: &[Image]) -> Result<Merged> {
 }
 
 /// The mean of all channels on a grid of approximately 100 x 100 points.
-fn key(data: &[u8], w: usize, h: usize) -> f32 {
+pub(crate) fn key(data: &[u8], w: usize, h: usize) -> f32 {
     let (sy, sx) = ((h / 100).max(1), (w / 100).max(1));
     let (mut sum, mut count) = (0f32, 0u32);
     for y in (0..h).step_by(sy) {
@@ -119,12 +130,12 @@ fn luma(p: &[u8]) -> u8 {
     ((u32::from(p[0]) * 4899 + u32::from(p[1]) * 9617 + u32::from(p[2]) * 1868 + 8192) >> 14) as u8
 }
 
-fn gray(data: &[u8]) -> Vec<u8> {
+pub(crate) fn gray(data: &[u8]) -> Vec<u8> {
     data.as_chunks::<3>().0.iter().map(|p| luma(p)).collect()
 }
 
 /// Resizes an RGB image to a smaller size, each output pixel the mean of the input area that it covers.
-fn resize_area(data: &[u8], w: usize, h: usize, nw: usize, nh: usize) -> Vec<u8> {
+pub(crate) fn resize_area(data: &[u8], w: usize, h: usize, nw: usize, nh: usize) -> Vec<u8> {
     let mut out = vec![0u8; nw * nh * 3];
     if w.is_multiple_of(nw) && h.is_multiple_of(nh) {
         let (fx, fy) = (w / nw, h / nh);
@@ -304,7 +315,7 @@ fn resize_linear(p: &Plane, nw: usize, nh: usize) -> Plane {
 
 /// The histogram match from grey image `a` to grey image `b`: for each level of `a`, the level of `b` with the same
 /// rank. The images are sampled every `max(h, w) / 800` pixels.
-fn histogram_match(a: &[u8], b: &[u8], w: usize, h: usize) -> [i32; 256] {
+pub(crate) fn histogram_match(a: &[u8], b: &[u8], w: usize, h: usize) -> [i32; 256] {
     let step = (h / 800).max(w / 800).max(1);
     let (mut ha, mut hb) = ([0i64; 256], [0i64; 256]);
     for y in (0..h).step_by(step) {
@@ -724,7 +735,7 @@ mod tests {
             data: &a,
         };
         assert!(matches!(
-            merge_bracket(&[im, im]),
+            merge_bracket(&[im, im], None),
             Err(crate::Error::Unsupported(_))
         ));
     }
@@ -743,7 +754,7 @@ mod tests {
                     data: d,
                 })
                 .collect();
-            let merged = merge_bracket(&images).unwrap();
+            let merged = merge_bracket(&images, None).unwrap();
             let mut sorted: Vec<usize> = (0..gains.len()).collect();
             sorted.sort_by(|&a, &b| gains[a].total_cmp(&gains[b]));
             let middle = if gains.len() == 3 { 1 } else { gains.len() / 2 };
