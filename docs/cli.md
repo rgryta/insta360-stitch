@@ -18,7 +18,7 @@ open the photo as a 360 panorama. `--quality` sets the JPEG quality (1 to 100, d
 
 ### HDR bracket (external HDR)
 
-An HDR bracket (AEB) is three photos of the same scene with different exposures, taken a few seconds apart. Each
+An HDR bracket (AEB) is three or more photos of the same scene with different exposures, taken a few seconds apart. Each
 file has its own IMU data, thus the level of the horizon is a little different in each photo (0.2 to 0.4 degrees in
 our test). In our test, Insta360 Studio stitched all the exposures of a bracket with the level of the first photo, so
 that they line up for the merge. `--level-from` does the same: it takes the level from the IMU data of the photo that
@@ -33,8 +33,37 @@ insta360-stitch photo IMG_..._013.insp 013.jpg --level-from IMG_..._011.insp
 We checked this on one bracket of three photos. Without `--level-from`, the Y PSNR against the exports of Studio was
 33 dB for the first photo and 24 dB for the two others, which were 2.6 and 4.8 pixels off (at 4096 pixels of width).
 With it, the two others reach 34 and 35 dB, and they are within 0.01 pixel of Studio. The first photo was also the 0 EV
-photo, with the middle brightness. Thus, we do not know which of these Studio uses to select it. The command does not
-merge the exposures.
+photo, with the middle brightness. Thus, we do not know which of these Studio uses to select it.
+
+#### Merge of a bracket
+
+`--bracket` merges the photos of one bracket into one photo before the stitch, as the "Merged Photo" export of
+Studio. Give the first photo as the input and each other photo with `--bracket`:
+
+```sh
+insta360-stitch photo IMG_..._001.insp merged.jpg --bracket IMG_..._002.insp --bracket IMG_..._003.insp
+```
+
+The merge works on the two fisheye images of each photo:
+
+1. The photos are sorted by their brightness. The photo with the middle brightness is the reference.
+2. Where another photo does not agree with the reference (for example, a person moved), the pixels come from the
+   reference, with the brightness changed to that of the photo.
+3. Each pixel of each photo gets a weight from its brightness and its colour saturation. The well exposed pixels get
+   the highest weight.
+4. The grey images are blended with the weights in bands of increasing size, and a local tone map makes the
+   result.
+5. The full-size photos are mixed with the weights, scaled to the brightness of the blend.
+
+The merged photo is stitched with the calibration of the reference photo and with the level of the input (or of
+`--level-from`). Brackets of 3, 5 and 7 photos are supported. A bracket of 2 photos is not supported.
+
+We checked the merge with five brackets (3, 5 and 7 photos) against the merged exports of Studio: 28 to 34 dB Y
+PSNR (the best single photo of each bracket: 19 to 28 dB), and a mean difference of less than 1 level. Before the
+merge, Studio also turns each photo a little (less than approximately one pixel) so that it lines up with the
+reference. The command does not do this yet.
+
+The merge holds all the photos in memory: approximately 0.4 GB for each 72 MP photo.
 
 ## Video
 
