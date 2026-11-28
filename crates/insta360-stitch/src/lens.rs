@@ -298,6 +298,54 @@ impl LensModel {
         }
     }
 
+    /// Gives the position (lens-crop pixels) of the direction `pos` in lens `l`, without the seam blend.
+    pub(crate) fn project(&self, l: usize, pos: &Vec3) -> (f64, f64) {
+        let lens = &self.lenses[l];
+        let (du, dv) = self.offset(l, &apply(&lens.rotation, pos));
+        (du + lens.cx, dv + lens.cy)
+    }
+
+    /// Gives the unit direction that lens `l` sees at the position (u, v) (lens-crop pixels): Newton steps from
+    /// `start`. `None`: no convergence to 0.01 pixel.
+    pub(crate) fn pixel_ray(&self, l: usize, u: f64, v: f64, start: &Vec3) -> Option<Vec3> {
+        let mut d = normalize(start);
+        for _ in 0..20 {
+            let t = if d[0].abs() < 0.9 {
+                [1.0, 0.0, 0.0]
+            } else {
+                [0.0, 1.0, 0.0]
+            };
+            let e1 = normalize(&cross(&d, &t));
+            let e2 = cross(&d, &e1);
+            let at = |d: &Vec3| {
+                let (pu, pv) = self.project(l, d);
+                (pu - u, pv - v)
+            };
+            let (du, dv) = at(&d);
+            if du.hypot(dv) < 1e-4 {
+                return Some(d);
+            }
+            let h = 1e-6;
+            let step = |e: &Vec3| at(&normalize(&std::array::from_fn(|i| d[i] + h * e[i])));
+            let ((u1, v1), (u2, v2)) = (step(&e1), step(&e2));
+            let j = [
+                [(u1 - du) / h, (u2 - du) / h],
+                [(v1 - dv) / h, (v2 - dv) / h],
+            ];
+            let det = j[0][0] * j[1][1] - j[0][1] * j[1][0];
+            let (a, b) = (
+                (j[1][1] * du - j[0][1] * dv) / det,
+                (j[0][0] * dv - j[1][0] * du) / det,
+            );
+            d = normalize(&std::array::from_fn(|i| d[i] - a * e1[i] - b * e2[i]));
+            if !d.iter().all(|x| x.is_finite()) {
+                return None;
+            }
+        }
+        let (pu, pv) = self.project(l, &d);
+        ((pu - u).hypot(pv - v) < 0.01).then_some(d)
+    }
+
     fn map_poly(&self, phi: f64) -> f64 {
         let c = &self.coefficients;
         c[0] + phi * (c[1] + phi * (c[2] + phi * (c[3] + phi * c[4])))
