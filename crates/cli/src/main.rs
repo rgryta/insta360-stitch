@@ -9,10 +9,11 @@ use clap::{Parser, Subcommand, ValueEnum};
 use image::{ImageFormat, ImageReader};
 use insta360_stitch::math::{apply, cross, dot, mul, norm, normalize, transpose, Mat3};
 use insta360_stitch::{
-    band_offset, check_different_files, check_photo_layout, preview_rgb, read_imu, read_preview,
-    read_trailer, stitch_photo_band_with, strength_for_iso, uses_recorded_frame_times,
-    write_spherical_mp4_file, Denoiser, FrameFlow, FrameFusion, FrameRotation, Image, Imu,
-    LensModel, PhotoSeam, Stabilization, Stitcher, Trailer, MAX_VIDEO_WIDTH,
+    band_offset, check_different_files, check_photo_layout, merge_bracket, preview_rgb, read_imu,
+    read_preview, read_trailer, stitch_photo_band_with, strength_for_iso,
+    uses_recorded_frame_times, write_spherical_mp4_file, Denoiser, FrameFlow, FrameFusion,
+    FrameRotation, Image, Imu, LensModel, PhotoSeam, Stabilization, Stitcher, Trailer,
+    MAX_VIDEO_WIDTH,
 };
 use jpeg_encoder::{rgb_to_ycbcr, Encoder, ImageBuffer, JpegColorType};
 
@@ -51,6 +52,11 @@ enum Commands {
         /// Insta360 Studio did in our test): then the exposures line up
         #[arg(long, value_name = "PHOTO")]
         level_from: Option<PathBuf>,
+        /// One more photo of the same HDR bracket (repeat it for each photo). The input and these photos are merged
+        /// into one photo before the stitch, as the "Merged Photo" export of Insta360 Studio. A bracket of 2 photos
+        /// is not supported
+        #[arg(long = "bracket", value_name = "PHOTO")]
+        bracket: Vec<PathBuf>,
     },
     /// Writes the small preview that the camera stitched, as a JPEG
     Preview { input: PathBuf, output: PathBuf },
@@ -203,7 +209,8 @@ fn main() -> ExitCode {
             output,
             quality,
             level_from,
-        } => photo(&input, &output, quality, level_from.as_deref()),
+            bracket,
+        } => photo(&input, &output, quality, level_from.as_deref(), &bracket),
         Commands::Preview { input, output } => preview(&input, &output),
         Commands::Video {
             input,
@@ -397,24 +404,76 @@ fn exif_segment(jpeg: impl Read) -> Option<Vec<u8>> {
     }
 }
 
-fn photo(input: &Path, output: &Path, quality: u8, level_from: Option<&Path>) -> Result<()> {
-    check_different_files(input, output)?;
-    let mut stitcher = Stitcher::new(trailer_of(input)?);
-    if let Some(reference) = level_from {
-        check_different_files(reference, output)
-            .map_err(|_| "the output must be a different file than the --level-from photo")?;
-        let reference = Stitcher::new(trailer_of(reference)?);
-        if let Some(why) = reference.unsupported_reason() {
-            return Err(format!("the photo for --level-from cannot be used: {why}").into());
-        }
-        stitcher = stitcher.with_level_of(&reference.trailer);
-    }
-    // A .insp file is a usual JPEG with the trailer at the end.
-    let decoded = ImageReader::with_format(BufReader::new(File::open(input)?), ImageFormat::Jpeg)
+/// Decodes the JPEG of a .insp file (a usual JPEG with the trailer at the end).
+fn decode_photo(path: &Path) -> Result<image::RgbImage> {
+    let decoded = ImageReader::with_format(BufReader::new(File::open(path)?), ImageFormat::Jpeg)
         .decode()?
         .into_rgb8();
+    check_photo_layout(decoded.width() as usize, decoded.height() as usize)?;
+    Ok(decoded)
+}
+
+fn photo(
+    input: &Path,
+    output: &Path,
+    quality: u8,
+    level_from: Option<&Path>,
+    bracket: &[PathBuf],
+) -> Result<()> {
+    check_different_files(input, output)?;
+    for other in bracket {
+        check_different_files(other, output)
+            .map_err(|_| "the output must be a different file than the --bracket photos")?;
+    }
+    let level = match level_from {
+        Some(reference) => {
+            check_different_files(reference, output)
+                .map_err(|_| "the output must be a different file than the --level-from photo")?;
+            let reference = Stitcher::new(trailer_of(reference)?);
+            if let Some(why) = reference.unsupported_reason() {
+                return Err(format!("the photo for --level-from cannot be used: {why}").into());
+            }
+            Some(reference.trailer)
+        }
+        None => None,
+    };
+    let mut decoded = decode_photo(input)?;
+    let mut trailer = trailer_of(input)?;
+    let level = if bracket.is_empty() {
+        level
+    } else {
+        Some(level.unwrap_or_else(|| trailer.clone()))
+    };
+    if !bracket.is_empty() {
+        let mut photos = vec![(decoded, trailer)];
+        for other in bracket {
+            photos.push((decode_photo(other)?, trailer_of(other)?));
+        }
+        let size = (photos[0].0.width(), photos[0].0.height());
+        if photos.iter().any(|(p, _)| (p.width(), p.height()) != size) {
+            return Err("the photos of the bracket must have the same size".into());
+        }
+        let images: Vec<Image> = photos
+            .iter()
+            .map(|(p, _)| Image {
+                width: size.0 as usize,
+                height: size.1 as usize,
+                channels: 3,
+                data: p.as_raw(),
+            })
+            .collect();
+        let merged = merge_bracket(&images)?;
+        drop(images);
+        let (_, reference) = photos.swap_remove(merged.reference);
+        trailer = reference;
+        decoded = image::RgbImage::from_raw(size.0, size.1, merged.data)
+            .ok_or("the merged photo has a wrong size")?;
+    }
+    let mut stitcher = Stitcher::new(trailer);
+    if let Some(level) = &level {
+        stitcher = stitcher.with_level_of(level);
+    }
     let (width, height) = (decoded.width() as usize, decoded.height() as usize);
-    check_photo_layout(width, height)?;
     let model = stitcher.model(height)?;
     let source = Image {
         width,
@@ -1538,6 +1597,35 @@ mod tests {
     }
 
     #[test]
+    fn a_bracket_of_three_photos_is_merged_and_a_bracket_of_two_is_refused() {
+        let folder = test_folder("bracket");
+        let photo_file = folder.join("IMG_1.insp");
+        std::fs::write(
+            &photo_file,
+            include_bytes!("../../../tests/fixtures/synthetic_x5.insp"),
+        )
+        .unwrap();
+        let out = folder.join("merged.jpg");
+        let others = [photo_file.clone(), photo_file.clone()];
+        photo(&photo_file, &out, 95, None, &others).unwrap();
+        assert!(std::fs::metadata(&out).unwrap().len() > 0);
+        let two = folder.join("two.jpg");
+        let error = photo(&photo_file, &two, 95, None, &others[..1]).unwrap_err();
+        assert!(error.to_string().contains("2 exposures"), "{error}");
+        assert!(!two.exists());
+        let error = photo(
+            &photo_file,
+            &out,
+            95,
+            None,
+            &[out.clone(), photo_file.clone()],
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("--bracket"), "{error}");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
     fn the_level_from_photo_gives_the_level_and_must_be_a_usable_other_file() {
         let folder = test_folder("level-from");
         let photo_file = folder.join("IMG_1.insp");
@@ -1547,9 +1635,9 @@ mod tests {
         )
         .unwrap();
         let (plain, same) = (folder.join("plain.jpg"), folder.join("same.jpg"));
-        photo(&photo_file, &plain, 95, None).unwrap();
+        photo(&photo_file, &plain, 95, None, &[]).unwrap();
         // The photo as its own reference gives its own level, thus the same output.
-        photo(&photo_file, &same, 95, Some(&photo_file)).unwrap();
+        photo(&photo_file, &same, 95, Some(&photo_file), &[]).unwrap();
         assert_eq!(
             std::fs::read(&plain).unwrap(),
             std::fs::read(&same).unwrap()
@@ -1557,9 +1645,9 @@ mod tests {
         let not_a_photo = folder.join("note.txt");
         std::fs::write(&not_a_photo, b"not an Insta360 file").unwrap();
         let out = folder.join("out.jpg");
-        assert!(photo(&photo_file, &out, 95, Some(&not_a_photo)).is_err());
+        assert!(photo(&photo_file, &out, 95, Some(&not_a_photo), &[]).is_err());
         assert!(!out.exists());
-        let error = photo(&photo_file, &out, 95, Some(&out))
+        let error = photo(&photo_file, &out, 95, Some(&out), &[])
             .unwrap_err()
             .to_string();
         assert!(error.contains("--level-from"), "{error}");
@@ -1701,7 +1789,7 @@ mod tests {
         let file = folder.join("VID_1.insv");
         std::fs::write(&file, b"original footage").unwrap();
         let results = [
-            photo(&file, &file, 95, None),
+            photo(&file, &file, 95, None, &[]),
             preview(&file, &file),
             video(&file, &file, &test_video_options(), 2),
         ];
