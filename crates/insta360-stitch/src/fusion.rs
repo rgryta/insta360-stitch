@@ -71,7 +71,8 @@ impl FusionMaps {
 /// The direction of seam-sphere position (row, column) in the panorama frame: the seam sphere turned by Ry(pi/2).
 fn seam_direction(row: f64, col: f64) -> Vec3 {
     let (st, ct) = (row * std::f64::consts::PI / H as f64).sin_cos();
-    let (sp, cp) = (col * std::f64::consts::TAU / W as f64).sin_cos();
+    // The columns go in the direction of Insta360 (the left and right sides of the fold are not the same).
+    let (sp, cp) = (-col * std::f64::consts::TAU / W as f64).sin_cos();
     let v = [st * cp, st * sp, ct];
     [v[2], v[1], -v[0]]
 }
@@ -120,7 +121,7 @@ pub fn fusion_maps(
             for l in 0..2 {
                 let c = sample(l, p[l].0, p[l].1);
                 for k in 0..3 {
-                    sums[l][cell][k] += c[k].round().clamp(0.0, 255.0) as u32;
+                    sums[l][cell][k] += c[k].round_ties_even().clamp(0.0, 255.0) as u32;
                 }
             }
         }
@@ -128,7 +129,7 @@ pub fn fusion_maps(
     let block = ((bw / W) * (bh / BAND.len())) as f32;
     for l in 0..2 {
         for (out, sum) in band[l].iter_mut().zip(&sums[l]) {
-            *out = std::array::from_fn(|k| (sum[k] as f32 / block).round() as u8);
+            *out = std::array::from_fn(|k| (sum[k] as f32 / block).round_ties_even() as u8);
         }
     }
     mgp(&band, &invalid)
@@ -328,43 +329,57 @@ fn mgp(band: &[Vec<[u8; 3]>; 2], invalid: &[bool]) -> FusionMaps {
         x
     });
 
-    // The corrected colours and the ratio maps on the seam sphere (rows 35..66).
+    // The corrected colours (8 bits) of lens `l` at crop row `r` and extended column `x`. Outside the rows of the
+    // lens, the colours do not change.
+    let corrected = |l: usize, r: usize, x: usize| -> [f32; 3] {
+        let original = at(l, r, x);
+        if !LENS_ROWS[l].contains(&r) {
+            return original.map(|c| c as f32);
+        }
+        let [y, u, v] = yuv(&original);
+        let j = id[l][r * XW + x];
+        let (y, u, v) = (
+            y + solution[0][j],
+            u + solution[1][j] - 128.0,
+            v + solution[2][j] - 128.0,
+        );
+        // Rounded half to even (OpenCV `saturate_cast`).
+        [y + 1.402 * v, y - 0.34414 * u - 0.71414 * v, y + 1.772 * u]
+            .map(|c| c.round_ties_even().clamp(0.0, 255.0) as f32)
+    };
+    // FuseLeftAndRightSide: the 212 extended columns go back to 200. Near each end, the repeated column of the
+    // other end is mixed in with a linear weight, and the result is cut to 8 bits.
+    let fused = |l: usize, r: usize, c: usize| -> [f32; 3] {
+        let own = corrected(l, r, c + EXTEND);
+        let (other, f) = if c < EXTEND {
+            (
+                corrected(l, r, c + W + EXTEND),
+                c as f32 / (2 * EXTEND) as f32 + 0.5,
+            )
+        } else if c >= W - EXTEND {
+            let j = c - (W - EXTEND);
+            (corrected(l, r, j), 1.0 - j as f32 / (2 * EXTEND) as f32)
+        } else {
+            return own;
+        };
+        std::array::from_fn(|k| (other[k] * (1.0 - f) + own[k] * f).trunc())
+    };
+    // The ratio maps on the seam sphere. Each lens keeps its rows on its side of the middle crop row (lens 0: rows
+    // 41..50, lens 1: rows 50..60); on the other side, the map repeats its last row.
+    let middle = CROP_ROWS / 2;
     let mut ratio = [vec![[1.0f64; 3]; H * W], vec![[1.0f64; 3]; H * W]];
     for l in 0..2 {
-        let mut extended = vec![[1.0f64; 3]; CROP_ROWS * XW];
-        for r in LENS_ROWS[l].clone() {
-            for x in 0..XW {
-                let original = at(l, r, x);
-                let [y, u, v] = yuv(&original);
-                let j = id[l][r * XW + x];
-                let (y, u, v) = (
-                    y + solution[0][j],
-                    u + solution[1][j] - 128.0,
-                    v + solution[2][j] - 128.0,
-                );
-                // Rounded (OpenCV `saturate_cast`). With truncation, the seam of our test photos got darker than
-                // in the Studio export.
-                let corrected = [y + 1.402 * v, y - 0.34414 * u - 0.71414 * v, y + 1.772 * u]
-                    .map(|c| c.round().clamp(0.0, 255.0));
-                extended[r * XW + x] =
-                    std::array::from_fn(|k| (255.0 + corrected[k]) / (255.0 + original[k]));
-            }
-        }
-        // FuseLeftAndRightSide: fold the 212 extended columns back to 200; the repeated columns are averaged.
-        for r in LENS_ROWS[l].clone() {
+        for r in 0..CROP_ROWS {
+            let source = match l {
+                0 if r == 0 => continue,
+                0 => r.min(middle - 1),
+                _ => r.max(middle),
+            };
             for c in 0..W {
-                let main = extended[r * XW + c + EXTEND];
-                let other = if c < EXTEND {
-                    Some(extended[r * XW + c + W + EXTEND])
-                } else if c >= W - EXTEND {
-                    Some(extended[r * XW + c + EXTEND - W])
-                } else {
-                    None
-                };
-                ratio[l][(CROP0 + r) * W + c] = match other {
-                    Some(o) => std::array::from_fn(|k| (main[k] + o[k]) * 0.5),
-                    None => main,
-                };
+                let (new, original) = (fused(l, source, c), at(l, source, c + EXTEND));
+                ratio[l][(CROP0 + r) * W + c] = std::array::from_fn(|k| {
+                    ((new[k] + 255.0) / (original[k] as f32 + 255.0)) as f64
+                });
             }
         }
     }
@@ -395,25 +410,27 @@ fn mgp(band: &[Vec<[u8; 3]>; 2], invalid: &[bool]) -> FusionMaps {
         }
     }
     // InverseRemap to the panorama: each panorama pixel samples the seam sphere (bilinear); outside the rows of a
-    // lens (35..55, 45..65), the gain is 1.
+    // lens (35..55, 45..65), the gain is 1. Insta360 calculates this table in f32: panorama row pr is at the polar
+    // angle pr pi / H, and seam-sphere row 0 to H - 1 covers the polar angle 0 to pi.
     let valid_rows = [35.0..=55.0, 45.0..=65.0];
+    let (pi, tau) = (std::f32::consts::PI, std::f32::consts::TAU);
     let gain: [Vec<[f32; 3]>; 2] = std::array::from_fn(|l| {
         let mut out = vec![[1.0f32; 3]; W * H];
         for pr in 0..H {
             for pc in 0..W {
-                let (st, ct) = (pr as f64 * std::f64::consts::PI / (H - 1) as f64).sin_cos();
-                let (sp, cp) = (pc as f64 * std::f64::consts::TAU / W as f64).sin_cos();
+                let (st, ct) = (pr as f32 * pi / H as f32).sin_cos();
+                let (sp, cp) = (pc as f32 * tau / W as f32).sin_cos();
                 let u = [st * cp, st * sp, ct];
                 // Ry(-pi/2): back to the seam sphere.
                 let v = [-u[2], u[1], u[0]];
-                let row = v[2].clamp(-1.0, 1.0).acos() * H as f64 / std::f64::consts::PI;
+                let row = v[2].clamp(-1.0, 1.0).acos() * (H - 1) as f32 / pi;
                 if !valid_rows[l].contains(&row) {
                     continue;
                 }
-                let col = v[1].atan2(v[0]).rem_euclid(std::f64::consts::TAU) * W as f64
-                    / std::f64::consts::TAU;
+                let col =
+                    ((-v[1]).atan2(v[0]).rem_euclid(tau) * W as f32 / tau).min((W - 1) as f32);
                 let (r0, c0) = (row.floor() as usize, col.floor() as usize);
-                let (fr, fc) = (row - r0 as f64, col - c0 as f64);
+                let (fr, fc) = ((row - r0 as f32) as f64, (col - c0 as f32) as f64);
                 let get = |r: usize, c: usize| ratio[l][r.min(H - 1) * W + c % W];
                 let bgr: [f64; 3] = std::array::from_fn(|k| {
                     (get(r0, c0)[k] * (1.0 - fc) + get(r0, c0 + 1)[k] * fc) * (1.0 - fr)
@@ -536,6 +553,18 @@ mod tests {
         assert!(d0 < -2.0 && d1 > 2.0, "{d0} {d1}");
         // The mean of the solution is removed: the two lenses move by approximately the same amount.
         assert!((d0 + d1).abs() < 0.2 * d1, "{d0} {d1}");
+    }
+
+    #[test]
+    fn a_lens_keeps_its_correction_up_to_the_end_of_its_seam_rows() {
+        let flat = |v: u8| vec![[v, v, v]; BAND.len() * W];
+        let maps = mgp(&[flat(60), flat(48)], &vec![false; BAND.len() * W]);
+        // Lens 0 has rows 41..50 of the seam sphere, and it repeats row 49 down to row 59. Thus at row 54 (near the
+        // end of the 3 x 11 blur), its correction is still nearly the correction at row 45.
+        let gain =
+            |row: f64| maps.gain_at(0, &camera_from_pano(&seam_direction(row, 100.0)))[1] - 1.0;
+        let (g45, g54) = (gain(45.0), gain(54.0));
+        assert!(g45 < -0.01 && g54 < 0.9 * g45, "{g45} {g54}");
     }
 
     #[test]
