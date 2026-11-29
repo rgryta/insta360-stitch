@@ -183,6 +183,12 @@ includes it. All times are in ms. For example, a 451-frame video at 25 fps with 
 gives frames 75 to 376 (302 frames), as the Studio export. `--start` or `--end` replaces the trim at that end.
 `--no-camera-trim` stitches the full video. If the trim leaves no frame, the CLI does not apply it.
 
+Without an end time (no `--end` and no end trim), Insta360 Studio exports up to the duration of the file, in whole
+microseconds: floor(duration × fps) + 1 frames. When the duration is exactly a whole number of frames, this is one
+frame more than the file has, and the export repeats the last frame. The CLI does the same. For example, a timelapse
+of 90 frames (3.003000 s at 29.97 fps) gives 91 frames, and a timelapse of 8 frames (0.266933 s) gives 8 frames, as
+the Studio exports.
+
 A Bullet Time clip has no camera trim. Insta360 Studio cuts it to the part in which the camera turns around the
 stick, and the CLI does the same. The CLI follows a horizontal direction of the world in camera coordinates, 50
 times each second. It finds the longest part in which this direction turns in a plane, or turns in one direction

@@ -556,6 +556,8 @@ struct Probe {
     full_range: bool,
     /// The bits each second of the whole .insv file. `probe` sets it; the parser leaves 0.
     file_bitrate: u64,
+    /// The duration of the file in whole microseconds, as ffmpeg gives it. `probe` sets it; the parser leaves `None`.
+    duration_us: Option<u64>,
 }
 
 fn parse_seconds(text: &str) -> std::result::Result<f64, String> {
@@ -631,6 +633,25 @@ fn camera_trim(
     )
 }
 
+/// The number of frames of a Studio export to the end of the video. Studio takes the duration of the file (whole
+/// microseconds) and keeps each frame time n / fps up to it: floor(duration * fps) + 1 frames. When the duration is
+/// exactly a whole number of frames (for example 90 frames of 1001/30000 s = 3003000 us), this is one frame more
+/// than the file has, and the export repeats the last frame. We saw this on a timelapse (90 -> 91) and a TimeShift
+/// (198 -> 199); the formula gave the frame count of the Studio exports of all 7 files that we checked.
+fn studio_frame_count(probe: &Probe) -> usize {
+    let Some(duration_us) = probe.duration_us else {
+        return probe.frame_count;
+    };
+    let ticks = match probe.rate.split_once('/') {
+        Some((n, d)) => match (n.parse::<u128>(), d.parse::<u128>()) {
+            (Ok(n), Ok(d)) if d > 0 => (duration_us as u128 * n / (d * 1_000_000)) as usize,
+            _ => (duration_us as f64 * probe.fps / 1e6) as usize,
+        },
+        None => (duration_us as f64 * probe.fps / 1e6) as usize,
+    };
+    ticks + 1
+}
+
 /// The times (s, from the first frame) of the first motion sample at or after the first frame and of the last motion
 /// sample. shortcut: the trailer keeps the samples up to 120 s after the first frame; a Bullet Time clip is shorter.
 fn gyro_span(trailer: &Trailer) -> Option<(f64, f64)> {
@@ -647,6 +668,8 @@ fn gyro_span(trailer: &Trailer) -> Option<(f64, f64)> {
 struct FrameRange {
     first: usize,
     count: usize,
+    /// The copies of the last frame after it (see `studio_frame_count`).
+    repeat_last: usize,
 }
 
 impl FrameRange {
@@ -656,6 +679,7 @@ impl FrameRange {
         FrameRange {
             first: 0,
             count: probe.frame_count,
+            repeat_last: 0,
         }
     }
 
@@ -670,7 +694,7 @@ impl FrameRange {
 fn probe(ffprobe: &str, input: &Path) -> Result<Probe> {
     let out = Command::new(ffprobe)
         .args(["-v", "error", "-select_streams", "v", "-show_entries"])
-        .arg("stream=width,height,r_frame_rate,nb_frames,color_space,color_primaries,color_transfer,color_range")
+        .arg("stream=width,height,r_frame_rate,nb_frames,color_space,color_primaries,color_transfer,color_range:format=duration")
         .args(["-of", "compact=p=0"])
         .arg(input)
         .output()?;
@@ -681,7 +705,14 @@ fn probe(ffprobe: &str, input: &Path) -> Result<Probe> {
         )
         .into());
     }
-    let mut probe = parse_probe(&String::from_utf8_lossy(&out.stdout))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut probe = parse_probe(&text)?;
+    // The format line has only the duration (seconds with 6 decimals, thus whole microseconds).
+    probe.duration_us = text
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("duration="))
+        .find_map(|seconds| seconds.parse::<f64>().ok())
+        .map(|seconds| (seconds * 1e6).round() as u64);
     probe.file_bitrate = file_bitrate(
         std::fs::metadata(input)?.len(),
         probe.frame_count,
@@ -762,6 +793,7 @@ fn parse_probe(text: &str) -> Result<Probe> {
         colour_args,
         full_range: first.get("color_range") == Some(&"pc"),
         file_bitrate: 0,
+        duration_us: None,
     })
 }
 
@@ -1136,17 +1168,23 @@ fn encoder_command(
         ]);
     }
     command.arg("-i").arg(input).args(["-map", "0:v:0"]);
+    let mut filters = Vec::new();
+    // The view of the stitched frame, which looks along the stick (see `BULLET_TIME_VIEW`).
+    if let Some((w, h)) = flat {
+        filters.push(format!(
+            "v360=e:sg:h_fov={BULLET_TIME_H_FOV}:v_fov={:.2}:w={w}:h={h}",
+            bullet_time_v_fov(w, h)
+        ));
+    }
+    if range.repeat_last > 0 {
+        filters.push(format!("tpad=stop={}:stop_mode=clone", range.repeat_last));
+    }
+    if !filters.is_empty() {
+        command.args(["-vf", &filters.join(",")]);
+    }
     match flat {
-        // The view of the stitched frame, which looks along the stick (see `BULLET_TIME_VIEW`). The audio does not
-        // fit the slow motion.
-        Some((w, h)) => command.args([
-            "-vf",
-            &format!(
-                "v360=e:sg:h_fov={BULLET_TIME_H_FOV}:v_fov={:.2}:w={w}:h={h}",
-                bullet_time_v_fov(w, h)
-            ),
-            "-an",
-        ]),
+        // The audio does not fit the slow motion.
+        Some(_) => command.arg("-an"),
         None => command.args(["-map", "1:a?", "-c:a", "copy"]),
     };
     command
@@ -1240,7 +1278,16 @@ fn video(input: &Path, output: &Path, options: &VideoOptions, flow_threads: usiz
         end = end.or(Some(last as f64 / probe.fps));
     }
     let (first, count) = frame_range(probe.fps, probe.frame_count, start, end)?;
-    let range = FrameRange { first, count };
+    // To the end of the video, Studio can export one frame more than the file has (see `studio_frame_count`).
+    let repeat_last = match end {
+        None => studio_frame_count(&probe).saturating_sub(probe.frame_count),
+        Some(_) => 0,
+    };
+    let range = FrameRange {
+        first,
+        count,
+        repeat_last,
+    };
     if mode != Stabilization::Off
         && !uses_recorded_frame_times(&stitcher.trailer, probe.frame_count)
     {
@@ -1855,6 +1902,7 @@ mod tests {
                 .to_vec(),
                 full_range: false,
                 file_bitrate: 0,
+                duration_us: None,
             }
         );
         let ntsc = "width=2880|height=2880|r_frame_rate=60000/1001|nb_frames=233\n".repeat(2);
@@ -1875,6 +1923,24 @@ mod tests {
 "
         );
         parse_probe(&line.repeat(2)).unwrap()
+    }
+
+    #[test]
+    fn studio_exports_one_frame_more_when_the_duration_is_a_whole_number_of_frames() {
+        // The durations (whole microseconds) and frame counts of 4 files and their Studio exports.
+        for (frames, duration_us, studio) in [
+            (90, 3_003_000, 91),
+            (8, 266_933, 8),
+            (198, 6_606_600, 199),
+            (113, 3_770_433, 113),
+        ] {
+            let mut probe = probe_of("30000/1001");
+            probe.frame_count = frames;
+            probe.duration_us = Some(duration_us);
+            assert_eq!(studio_frame_count(&probe), studio, "{frames} frames");
+        }
+        // Without a duration, the frames of the file.
+        assert_eq!(studio_frame_count(&probe_of("30000/1001")), 5);
     }
 
     #[test]
@@ -2060,6 +2126,7 @@ mod tests {
         let range = FrameRange {
             first: 48,
             count: 24,
+            repeat_last: 0,
         };
         let strings = |command: Command| -> Vec<String> {
             command
@@ -2104,6 +2171,23 @@ mod tests {
             at("pipe:0") < at("-ss") && at("-ss") < at("in.insv"),
             "{encoder:?}"
         );
+        assert!(!encoder.iter().any(|a| a == "-vf"), "{encoder:?}");
+        // A copy of the last frame (see `studio_frame_count`) is a filter of the encoder.
+        let repeat = FrameRange {
+            repeat_last: 1,
+            ..range
+        };
+        let encoder = strings(encoder_command(
+            &test_video_options(),
+            &probe,
+            (128, 64),
+            None,
+            Path::new("in.insv"),
+            Path::new("out.mp4"),
+            repeat,
+        ));
+        let at = |value: &str| encoder.iter().position(|a| a == value).unwrap();
+        assert_eq!(encoder[at("-vf") + 1], "tpad=stop=1:stop_mode=clone");
         // The whole video gets no range options.
         let whole = strings(decoder_command(
             &test_video_options(),
