@@ -264,6 +264,34 @@ impl FrameStitcher {
         })))
     }
 
+    /// As [`FrameStitcher::frame_fusion`], for the next frame of a video: as Insta360 Studio, the solve starts from
+    /// the frame before (`history`, see [`crate::FusionHistory`]). Call it for the frames in order.
+    pub fn frame_fusion_after(
+        &self,
+        src: &[u8],
+        history: &mut crate::FusionHistory,
+    ) -> Result<FrameFusion> {
+        if src.len() != self.input_frame_bytes() {
+            return invalid(format!(
+                "a frame must have {} input bytes, not {}",
+                self.input_frame_bytes(),
+                src.len()
+            ));
+        }
+        let size = self.lens_size;
+        let lenses = Lenses::new(src, size);
+        Ok(FrameFusion(crate::fusion::fusion_maps_after(
+            &self.model,
+            size,
+            |l, u, v| {
+                lenses
+                    .rgb(l, u as f32, v as f32)
+                    .map(|c| c.clamp(0.0, 255.0))
+            },
+            history,
+        )))
+    }
+
     /// Stitches one frame with a rotation for each sensor row and the seam `flow` (for example the mean of
     /// [`FrameStitcher::frame_flow`] of the frames t - 2 to t + 2). `None`: no seam flow.
     pub fn stitch_yuv420_flow(

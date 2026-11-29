@@ -77,6 +77,15 @@ fn seam_direction(row: f64, col: f64) -> Vec3 {
     [v[2], v[1], -v[0]]
 }
 
+/// What the colour fusion of a video keeps from one frame to the next, as Insta360 Studio: the solution of the frame
+/// before (the start of the next solve, which then does 5 to 25 steps) and the threshold of the robust range, which
+/// changes slowly (0.98 of the old value and 0.02 of the new value). A new history is the state of the first frame.
+#[derive(Debug, Clone, Default)]
+pub struct FusionHistory {
+    solution: Option<[Vec<f64>; 3]>,
+    threshold: Option<f64>,
+}
+
 /// Computes the gain maps for one image. `sample(lens, u, v)` gives the colour [r, g, b] (0 to 255) at the lens
 /// pixel position (u, v), bilinear. `size` is the lens image size (pixels). The model must have its level
 /// rotation; the module uses the camera frame.
@@ -84,6 +93,16 @@ pub fn fusion_maps(
     model: &LensModel,
     size: usize,
     sample: impl Fn(usize, f64, f64) -> [f32; 3],
+) -> FusionMaps {
+    fusion_maps_after(model, size, sample, &mut FusionHistory::default())
+}
+
+/// As [`fusion_maps`], for the next frame of a video: it starts from `history` and updates it.
+pub fn fusion_maps_after(
+    model: &LensModel,
+    size: usize,
+    sample: impl Fn(usize, f64, f64) -> [f32; 3],
+    history: &mut FusionHistory,
 ) -> FusionMaps {
     let unlevel = transpose(&model.level);
     let lens_position = |d: &Vec3| {
@@ -132,12 +151,12 @@ pub fn fusion_maps(
             *out = std::array::from_fn(|k| (sum[k] as f32 / block).round_ties_even() as u8);
         }
     }
-    mgp(&band, &invalid)
+    mgp(&band, &invalid, history)
 }
 
 /// The MGP colour correction (`ImageFusionMGPCpu::GetRatioMapFast`) of the two band images [r, g, b] (4 x 200,
 /// rows 48..52 of the seam sphere), and the panorama gain maps.
-fn mgp(band: &[Vec<[u8; 3]>; 2], invalid: &[bool]) -> FusionMaps {
+fn mgp(band: &[Vec<[u8; 3]>; 2], invalid: &[bool], history: &mut FusionHistory) -> FusionMaps {
     // ExtendPixelValue (rows above and below repeat the band edge rows) and ExtendImage (wrapped columns), then
     // the crop of rows 40..60: crop row r is seam row 40 + r.
     let at = |l: usize, r: usize, x: usize| -> [f64; 3] {
@@ -224,12 +243,23 @@ fn mgp(band: &[Vec<[u8; 3]>; 2], invalid: &[bool]) -> FusionMaps {
     } else {
         lo = lo.map(|v| v.min(0.0));
     }
-    let t = dmax.clamp(20.0, 100.0);
+    // In a video, the threshold changes slowly from frame to frame (an integer, as in Insta360).
+    let t = match history.threshold {
+        Some(old) => (old * 0.98 + dmax.clamp(20.0, 100.0) * 0.02).round(),
+        None => dmax.clamp(20.0, 100.0),
+    };
+    history.threshold = Some(t);
     let slope = 4.0 / t;
     let (lo2, hi2) = (lo.map(|v| v - t), hi.map(|v| v + t));
-    // Insta360 solves from x = 0 with at most 100 steps when it has no earlier solution (each photo export). Only
-    // a solver that starts from the solution of the frame before uses fewer steps (5 to 25).
-    let cg_iterations = 100;
+    // Insta360 solves from x = 0 with at most 100 steps when it has no earlier solution (a photo, the first frame
+    // of a video). From the solution of the frame before, it does 5 to 25 steps.
+    let dmax_int = dmax as i64;
+    let cg_iterations = match history.solution {
+        None => 100,
+        Some(_) if dmax_int <= 20 => 5,
+        Some(_) if dmax_int >= 121 => 25,
+        Some(_) => ((dmax_int - 20) / 5 + 5) as usize,
+    };
 
     // The unknowns: one for each pixel of each lens in its rows, in row-major order, lens 0 before lens 1.
     let mut id = [
@@ -322,12 +352,14 @@ fn mgp(band: &[Vec<[u8; 3]>; 2], invalid: &[bool]) -> FusionMaps {
             rhs[p] += w * b[k];
             rhs[q] -= w * b[k];
         }
+        let start = history.solution.as_ref().map(|s| s[k].as_slice());
         // The system does not fix a common offset of the two lenses: Insta360 removes the mean of the solution.
-        let mut x = conjugate_gradient(&apply_normal, &diagonal, &rhs, cg_iterations);
+        let mut x = conjugate_gradient(&apply_normal, &diagonal, &rhs, start, cg_iterations);
         let mean = x.iter().sum::<f64>() / count as f64;
         x.iter_mut().for_each(|v| *v -= mean);
         x
     });
+    history.solution = Some(solution.clone());
 
     // The corrected colours (8 bits) of lens `l` at crop row `r` and extended column `x`. Outside the rows of the
     // lens, the colours do not change.
@@ -454,20 +486,24 @@ fn yuv(c: &[f64; 3]) -> [f64; 3] {
     ]
 }
 
-/// Eigen's `ConjugateGradient` with a diagonal preconditioner, from x = 0: at most `iterations` steps, or until
-/// the residual is less than `CG_TOLERANCE` times the right side.
+/// Eigen's `ConjugateGradient` with a diagonal preconditioner, from `start` (else x = 0): at most `iterations` steps,
+/// or until the residual is less than `CG_TOLERANCE` times the right side.
 fn conjugate_gradient(
     apply_matrix: &impl Fn(&[f64], &mut [f64]),
     diagonal: &[f64],
     rhs: &[f64],
+    start: Option<&[f64]>,
     iterations: usize,
 ) -> Vec<f64> {
     let n = rhs.len();
-    let mut x = vec![0.0; n];
+    let mut x = match start {
+        Some(start) if start.len() == n => start.to_vec(),
+        _ => vec![0.0; n],
+    };
     let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(p, q)| p * q).sum::<f64>();
     let rhs_norm2 = dot(rhs, rhs);
     if rhs_norm2 == 0.0 {
-        return x;
+        return vec![0.0; n];
     }
     let threshold = (CG_TOLERANCE * CG_TOLERANCE * rhs_norm2).max(f64::MIN_POSITIVE);
     let inverse: Vec<f64> = diagonal
@@ -475,6 +511,11 @@ fn conjugate_gradient(
         .map(|&d| if d != 0.0 { 1.0 / d } else { 1.0 })
         .collect();
     let mut residual = rhs.to_vec();
+    if start.is_some() {
+        let mut product = vec![0.0; n];
+        apply_matrix(&x, &mut product);
+        residual.iter_mut().zip(&product).for_each(|(r, p)| *r -= p);
+    }
     if dot(&residual, &residual) < threshold {
         return x;
     }
@@ -522,7 +563,11 @@ mod tests {
 
     #[test]
     fn the_same_colours_need_no_correction() {
-        let maps = mgp(&bands(|p| p), &vec![false; BAND.len() * W]);
+        let maps = mgp(
+            &bands(|p| p),
+            &vec![false; BAND.len() * W],
+            &mut FusionHistory::default(),
+        );
         for gain in &maps.gain {
             assert!(gain.iter().flatten().all(|g| (g - 1.0).abs() < 1e-6));
         }
@@ -533,6 +578,7 @@ mod tests {
         let maps = mgp(
             &bands(|p| p.map(|v| v.saturating_sub(12))),
             &vec![false; BAND.len() * W],
+            &mut FusionHistory::default(),
         );
         // At the seam (panorama column 50 is on the seam at the equator row 49 of lens 0 / 1).
         let seam = |l: usize| maps.gain[l][49 * W + 50];
@@ -546,7 +592,11 @@ mod tests {
     fn a_flat_seam_with_an_offset_gets_an_equal_correction_on_each_lens() {
         // No texture: the correlation with the mean subtraction is 0 here, Insta360's correlation is 1.
         let flat = |v: u8| vec![[v, v, v]; BAND.len() * W];
-        let maps = mgp(&[flat(60), flat(48)], &vec![false; BAND.len() * W]);
+        let maps = mgp(
+            &[flat(60), flat(48)],
+            &vec![false; BAND.len() * W],
+            &mut FusionHistory::default(),
+        );
         // The change of the level at the seam: c' - c = (c + 255) (gain - 1).
         let seam = |l: usize, c: f64| (c + 255.0) * (maps.gain[l][49 * W + 50][1] as f64 - 1.0);
         let (d0, d1) = (seam(0, 60.0), seam(1, 48.0));
@@ -558,7 +608,11 @@ mod tests {
     #[test]
     fn a_lens_keeps_its_correction_up_to_the_end_of_its_seam_rows() {
         let flat = |v: u8| vec![[v, v, v]; BAND.len() * W];
-        let maps = mgp(&[flat(60), flat(48)], &vec![false; BAND.len() * W]);
+        let maps = mgp(
+            &[flat(60), flat(48)],
+            &vec![false; BAND.len() * W],
+            &mut FusionHistory::default(),
+        );
         // Lens 0 has rows 41..50 of the seam sphere, and it repeats row 49 down to row 59. Thus at row 54 (near the
         // end of the 3 x 11 blur), its correction is still nearly the correction at row 45.
         let gain =
@@ -572,8 +626,43 @@ mod tests {
         let maps = mgp(
             &bands(|p| p.map(|v| v.saturating_sub(12))),
             &vec![true; BAND.len() * W],
+            &mut FusionHistory::default(),
         );
         assert_eq!(maps, FusionMaps::identity());
+    }
+
+    #[test]
+    fn a_video_frame_starts_from_the_solution_of_the_frame_before() {
+        let band = bands(|p| p.map(|v| v.saturating_sub(12)));
+        let invalid = vec![false; BAND.len() * W];
+        let mut history = FusionHistory::default();
+        let first = mgp(&band, &invalid, &mut history);
+        assert!(history.solution.is_some() && history.threshold.is_some());
+        // With the solution as the start, the few steps of the next frame keep it.
+        let second = mgp(&band, &invalid, &mut history);
+        let at = |m: &FusionMaps| m.gain[0][49 * W + 50][1];
+        assert!(
+            (at(&first) - at(&second)).abs() < 1e-3,
+            "{} {}",
+            at(&first),
+            at(&second)
+        );
+        // A start that is the solution of the system is not changed.
+        let m = |x: &[f64], out: &mut [f64]| {
+            out[0] = 4.0 * x[0] + x[1];
+            out[1] = x[0] + 3.0 * x[1];
+        };
+        let x = conjugate_gradient(
+            &m,
+            &[4.0, 3.0],
+            &[1.0, 2.0],
+            Some(&[1.0 / 11.0, 7.0 / 11.0]),
+            1,
+        );
+        assert!(
+            (x[0] - 1.0 / 11.0).abs() < 1e-12 && (x[1] - 7.0 / 11.0).abs() < 1e-12,
+            "{x:?}"
+        );
     }
 
     #[test]
@@ -583,7 +672,7 @@ mod tests {
             out[0] = 4.0 * x[0] + x[1];
             out[1] = x[0] + 3.0 * x[1];
         };
-        let x = conjugate_gradient(&m, &[4.0, 3.0], &[1.0, 2.0], 10);
+        let x = conjugate_gradient(&m, &[4.0, 3.0], &[1.0, 2.0], None, 10);
         assert!(
             (x[0] - 1.0 / 11.0).abs() < 1e-9 && (x[1] - 7.0 / 11.0).abs() < 1e-9,
             "{x:?}"
