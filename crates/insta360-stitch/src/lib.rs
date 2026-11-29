@@ -42,6 +42,7 @@ pub use denoise::{
     RADIUS as DENOISE_RADIUS,
 };
 pub use error::{Error, Result};
+pub use fusion::FusionHistory;
 pub use hdr::{merge_bracket, Merged};
 pub use lens::{band_offset, blend_weight, Lens, LensModel, Mei, RaySample, RowMaps};
 pub use mp4::{check_different_files, write_spherical_mp4, write_spherical_mp4_file};

@@ -1358,6 +1358,8 @@ fn video(input: &Path, output: &Path, options: &VideoOptions, flow_threads: usiz
         // 17.5 dB with the flow, 18.1 dB without): it pulls the stick on the seam into the image.
         let no_seam_flow = options.no_seam_flow || options.bullet_time_view;
         let radius = if no_seam_flow { 0 } else { FLOW_RADIUS };
+        // Studio carries the fusion solve from frame to frame. `pipeline` prepares the frames in order.
+        let fusion_history = std::sync::Mutex::new(insta360_stitch::FusionHistory::default());
         let started = std::time::Instant::now();
         let count = pipeline(
             decoded,
@@ -1374,7 +1376,14 @@ fn video(input: &Path, output: &Path, options: &VideoOptions, flow_threads: usiz
                             false => frames.frame_flow(frame)?,
                         },
                         fusion: match color_fusion {
-                            true => Some(frames.frame_fusion(frame)?),
+                            true => Some(
+                                frames.frame_fusion_after(
+                                    frame,
+                                    &mut fusion_history
+                                        .lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                                )?,
+                            ),
                             false => None,
                         },
                     })
