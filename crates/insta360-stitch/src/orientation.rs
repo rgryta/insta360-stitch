@@ -310,6 +310,11 @@ fn levelled_attitude(trailer: &Trailer, samples: &[Attitude]) -> Levelled {
     // The level first frame is the minimal rotation, as for the IMU stream.
     let up = qrotate(&base[first], &[0.0, 0.0, -1.0]);
     let level = qconj(&level_step(&[0.0, 0.0, 0.0, 1.0], &up));
+    // Insta360 Studio keeps the heading of the camera y axis: the minimal rotation turns it when the camera is not
+    // upright (2 degrees at a tilt of 33 degrees), thus turn it back about the vertical axis.
+    let y = qrotate(&level, &[0.0, 1.0, 0.0]);
+    let turn = 0.5 * (std::f64::consts::FRAC_PI_2 - y[1].atan2(y[0]));
+    let level = qmul(&level, &[0.0, 0.0, -turn.sin(), turn.cos()]);
     let heading = qmul(&qconj(&base[first]), &level);
     let quats: Vec<Quat> = base.iter().map(|q| qmul(q, &heading)).collect();
     Levelled {
@@ -791,5 +796,53 @@ mod still_bias_tests {
         for rate in &out[3500..] {
             assert!(rate.iter().all(|v| v.abs() < 1e-12), "{rate:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod attitude_tests {
+    use super::*;
+    use crate::trailer::Attitude;
+
+    #[test]
+    fn the_level_of_a_tilted_first_frame_keeps_the_heading_of_the_camera_y_axis() {
+        // A camera tilted 33 degrees about one horizontal axis and 10 degrees about the other (as timelapse 027).
+        let half = |degrees: f64| (degrees.to_radians() / 2.0).sin_cos();
+        let ((s1, c1), (s2, c2)) = (half(33.0), half(10.0));
+        let tilt = qmul(&[s1, 0.0, 0.0, c1], &[0.0, s2, 0.0, c2]);
+        let quat = [tilt[3], tilt[0], tilt[1], tilt[2]];
+        let trailer = Trailer {
+            offset: [0.0; 16],
+            offset_v6: None,
+            window_crop: None,
+            offset_state: 0,
+            sub_media_type: Some(2),
+            iso: None,
+            local_time: None,
+            first_frame_us: Some(1_000_000.0),
+            acc_range: 8.0,
+            gyro_range: 2000.0,
+            imu: None,
+            exposures: None,
+            exposures_lens1: None,
+            frame_times: None,
+            attitude: None,
+            rolling_shutter_ms: 0.0,
+            gyro_delay_ms: 0.0,
+            trim_ms: [0, 0],
+            preview: None,
+            imu_location: None,
+        };
+        let samples = [Attitude {
+            time_us: 1_000_000.0,
+            quat,
+        }];
+        let levelled = levelled_attitude(&trailer, &samples);
+        let first = levelled.sequence.unwrap().quats[0];
+        // The heading of the camera y axis does not change (Insta360 Studio). The minimal rotation alone turns it by
+        // 3 degrees here.
+        let y = qrotate(&qconj(&first), &[0.0, 1.0, 0.0]);
+        let heading = y[1].atan2(y[0]).to_degrees();
+        assert!((heading - 90.0).abs() < 1e-6, "{heading}");
     }
 }
