@@ -2,8 +2,9 @@
 //! `FisheyeImageFusion` with the MGP algorithm).
 //!
 //! The module samples a band of 4 rows around the seam from each lens, on a sphere whose equator is the seam
-//! (200 x 100). It finds the pixels where the two lenses show the same structure (normalized cross-correlation),
-//! and solves for a colour correction of each lens (Y, U and V, least squares with a smoothness term, conjugate
+//! (200 x 100). From the pixels where the two lenses show the same structure (normalized cross-correlation), it
+//! finds the usual colour difference. It then solves for a colour correction of each lens from all overlap pixels
+//! near that difference (Y, U and V, least squares with a smoothness term, conjugate
 //! gradient). The result is a gain map for each lens on a 200 x 100 panorama. The render multiplies each lens
 //! colour c (0 to 255) before the seam blend: c' = (c + 255) * gain - 255. Away from the seam, the gain is 1.
 //! The panorama has the camera frame: lens 0 at its centre direction, the zenith at the top.
@@ -162,15 +163,16 @@ fn mgp(band: &[Vec<[u8; 3]>; 2], invalid: &[bool]) -> FusionMaps {
                     b.extend(at(1, r, x + dx - 1));
                 }
             }
-            let (ma, mb) = (a.iter().sum::<f64>() / 27.0, b.iter().sum::<f64>() / 27.0);
-            let (mut sab, mut saa, mut sbb, mut ssd) = (0.0, 0.0, 0.0, 0.0);
-            for (p, q) in a.iter().zip(&b) {
-                sab += (p - ma) * (q - mb);
-                saa += (p - ma) * (p - ma);
-                sbb += (q - mb) * (q - mb);
+            // Insta360 uses the correlation without the mean subtraction (in f32, with 1e-8 in each sum).
+            let (mut sab, mut saa, mut sbb, mut ssd) = (0.0f32, 1e-8f32, 1e-8f32, 0.0f32);
+            for (&p, &q) in a.iter().zip(&b) {
+                let (p, q) = (p as f32, q as f32);
+                sab += p * q;
+                saa += p * p;
+                sbb += q * q;
                 ssd += (p - q) * (p - q);
             }
-            let ncc = sab / ((saa * sbb).sqrt() + 1e-8);
+            let (ncc, ssd) = ((sab / (saa * sbb).sqrt()) as f64, ssd as f64);
             ncc_pass[i * XW + x] = ncc > NCC_MIN;
             both_pass[i * XW + x] = ncc > NCC_MIN && ssd / 27.0 < SSD_MAX;
         }
@@ -224,14 +226,9 @@ fn mgp(band: &[Vec<[u8; 3]>; 2], invalid: &[bool]) -> FusionMaps {
     let t = dmax.clamp(20.0, 100.0);
     let slope = 4.0 / t;
     let (lo2, hi2) = (lo.map(|v| v - t), hi.map(|v| v + t));
-    let dmax_int = dmax as i64;
-    let cg_iterations = if dmax_int <= 20 {
-        5
-    } else if dmax_int >= 121 {
-        25
-    } else {
-        ((dmax_int - 20) / 5 + 5) as usize
-    };
+    // Insta360 solves from x = 0 with at most 100 steps when it has no earlier solution (each photo export). Only
+    // a solver that starts from the solution of the frame before uses fewer steps (5 to 25).
+    let cg_iterations = 100;
 
     // The unknowns: one for each pixel of each lens in its rows, in row-major order, lens 0 before lens 1.
     let mut id = [
@@ -254,7 +251,8 @@ fn mgp(band: &[Vec<[u8; 3]>; 2], invalid: &[bool]) -> FusionMaps {
     for i in 0..oh {
         let r = OVERLAP.start + i;
         for x in 0..XW {
-            if !mask[i * XW + x] {
+            // Insta360 uses the NCC mask only for the robust range: each valid overlap pixel gives a data row.
+            if bad(r, x) {
                 continue;
             }
             let (a, b) = (at(0, r, x), at(1, r, x));
@@ -323,7 +321,11 @@ fn mgp(band: &[Vec<[u8; 3]>; 2], invalid: &[bool]) -> FusionMaps {
             rhs[p] += w * b[k];
             rhs[q] -= w * b[k];
         }
-        conjugate_gradient(&apply_normal, &diagonal, &rhs, cg_iterations)
+        // The system does not fix a common offset of the two lenses: Insta360 removes the mean of the solution.
+        let mut x = conjugate_gradient(&apply_normal, &diagonal, &rhs, cg_iterations);
+        let mean = x.iter().sum::<f64>() / count as f64;
+        x.iter_mut().for_each(|v| *v -= mean);
+        x
     });
 
     // The corrected colours and the ratio maps on the seam sphere (rows 35..66).
@@ -521,6 +523,19 @@ mod tests {
         assert!(seam(1).iter().all(|&g| g > 1.0), "{:?}", seam(1));
         // Far from the seam, no change.
         assert_eq!(maps.gain[0][49 * W], [1.0; 3]);
+    }
+
+    #[test]
+    fn a_flat_seam_with_an_offset_gets_an_equal_correction_on_each_lens() {
+        // No texture: the correlation with the mean subtraction is 0 here, Insta360's correlation is 1.
+        let flat = |v: u8| vec![[v, v, v]; BAND.len() * W];
+        let maps = mgp(&[flat(60), flat(48)], &vec![false; BAND.len() * W]);
+        // The change of the level at the seam: c' - c = (c + 255) (gain - 1).
+        let seam = |l: usize, c: f64| (c + 255.0) * (maps.gain[l][49 * W + 50][1] as f64 - 1.0);
+        let (d0, d1) = (seam(0, 60.0), seam(1, 48.0));
+        assert!(d0 < -2.0 && d1 > 2.0, "{d0} {d1}");
+        // The mean of the solution is removed: the two lenses move by approximately the same amount.
+        assert!((d0 + d1).abs() < 0.2 * d1, "{d0} {d1}");
     }
 
     #[test]
