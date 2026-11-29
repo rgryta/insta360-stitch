@@ -368,7 +368,7 @@ fn mgp(band: &[Vec<[u8; 3]>; 2], invalid: &[bool]) -> FusionMaps {
     // 41..50, lens 1: rows 50..60); on the other side, the map repeats its last row.
     let middle = CROP_ROWS / 2;
     let mut ratio = [vec![[1.0f64; 3]; H * W], vec![[1.0f64; 3]; H * W]];
-    for l in 0..2 {
+    for (l, map) in ratio.iter_mut().enumerate() {
         for r in 0..CROP_ROWS {
             let source = match l {
                 0 if r == 0 => continue,
@@ -377,7 +377,7 @@ fn mgp(band: &[Vec<[u8; 3]>; 2], invalid: &[bool]) -> FusionMaps {
             };
             for c in 0..W {
                 let (new, original) = (fused(l, source, c), at(l, source, c + EXTEND));
-                ratio[l][(CROP0 + r) * W + c] = std::array::from_fn(|k| {
+                map[(CROP0 + r) * W + c] = std::array::from_fn(|k| {
                     ((new[k] + 255.0) / (original[k] as f32 + 255.0)) as f64
                 });
             }
