@@ -640,7 +640,10 @@ fn plan_range(
             false => error,
         })?;
     let repeat_last = match end {
-        None => studio_frame_count(probe).saturating_sub(probe.frame_count),
+        // Studio adds at most one frame; a longer container (audio, the other lens) does not add more.
+        None => studio_frame_count(probe)
+            .saturating_sub(probe.frame_count)
+            .min(1),
         Some(_) => 0,
     };
     Ok(FrameRange {
@@ -2012,6 +2015,13 @@ mod tests {
         assert_eq!(of(plan((Some(1.0), None), Some((10, 59)))), (30, 30, 0));
         // An end time (the user or the camera trim): no extra frame.
         assert_eq!(of(plan((None, Some(2.0)), None)), (0, 61, 0));
+        // A container 2 frames longer than the lens streams (audio): still only one extra frame.
+        probe.duration_us = Some(3_066_667);
+        assert_eq!(
+            of(plan_range(&probe, (None, None), false, None).unwrap()),
+            (0, 90, 1)
+        );
+        probe.duration_us = Some(3_000_000);
         // A range that the camera trim emptied tells it.
         let error = plan_range(&probe, (Some(2.5), Some(0.5)), true, None).unwrap_err();
         assert!(error.to_string().contains("--no-camera-trim"), "{error}");

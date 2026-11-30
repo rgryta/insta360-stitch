@@ -9,7 +9,7 @@
 //! Before the integration, it removes the gyroscope bias of the last still period (see `remove_still_bias`).
 //! We compared all constants with exports from Insta360 Studio.
 
-use crate::error::{unsupported, Result};
+use crate::error::{invalid, unsupported, Result};
 use crate::math::*;
 use crate::trailer::{frame_times_us, Attitude, Imu, Trailer};
 use std::collections::VecDeque;
@@ -100,7 +100,7 @@ fn box_gravity_quats_window(
     window_s: f64,
 ) -> Option<GravityQuats> {
     let n = ts.len();
-    if n < 2 {
+    if n < 2 || acc.len() != n || gyr.len() != n {
         return None;
     }
     let dt = (ts[n - 1] - ts[0]) / (n - 1) as f64;
@@ -222,9 +222,10 @@ struct Levelled {
 fn levelled(trailer: &Trailer, imu: &Imu, with_sequence: bool) -> Result<Levelled> {
     if imu.is_empty() {
         // Without gravity and without an attitude, there is no "up". A frame that is not level is also not upright.
+        // The file reader keeps an attitude only with 2 or more samples; a `Trailer` made by hand can have fewer.
         return match trailer.attitude.as_deref() {
-            Some(samples) => Ok(levelled_attitude(trailer, samples)),
-            None => unsupported("no IMU record in trailer"),
+            Some(samples) if samples.len() >= 2 => Ok(levelled_attitude(trailer, samples)),
+            _ => unsupported("no IMU record in trailer"),
         };
     }
     let (acc_range, gyro_range) = (trailer.acc_range, trailer.gyro_range);
@@ -515,6 +516,9 @@ pub fn rolling_rotations(
     sweep_us: f64,
     samples: usize,
 ) -> Result<Vec<[Vec<Mat3>; 2]>> {
+    if lens_times_us.iter().any(|times| times.len() < frames.len()) {
+        return invalid("each lens needs a time for each frame");
+    }
     let none = || vec![[Vec::new(), Vec::new()]; frames.len()];
     if sweep_us <= 0.0 || samples < 2 || imu.is_empty() {
         return Ok(none());
@@ -803,6 +807,55 @@ mod still_bias_tests {
 mod attitude_tests {
     use super::*;
     use crate::trailer::Attitude;
+
+    fn bare_trailer(attitude: Option<Vec<Attitude>>) -> Trailer {
+        Trailer {
+            offset: [0.0; 16],
+            offset_v6: None,
+            window_crop: None,
+            offset_state: 0,
+            sub_media_type: Some(2),
+            iso: None,
+            hdr_mode: None,
+            local_time: None,
+            first_frame_us: Some(1_000_000.0),
+            acc_range: 8.0,
+            gyro_range: 2000.0,
+            imu: None,
+            exposures: None,
+            exposures_lens1: None,
+            frame_times: None,
+            attitude,
+            rolling_shutter_ms: 0.0,
+            gyro_delay_ms: 0.0,
+            trim_ms: [0, 0],
+            preview: None,
+            imu_location: None,
+        }
+    }
+
+    #[test]
+    fn inputs_that_do_not_agree_give_an_error_not_a_panic() {
+        let one = Attitude {
+            time_us: 1_000_000.0,
+            quat: [1.0, 0.0, 0.0, 0.0],
+        };
+        for attitude in [vec![], vec![one]] {
+            assert!(orientation(&bare_trailer(Some(attitude))).is_err());
+        }
+        let ts = [0.0, 0.001, 0.002];
+        assert!(box_gravity_quats(&ts, &[[0.0, 0.0, 1.0]; 2], &[[0.0; 3]; 3]).is_none());
+        let trailer = bare_trailer(None);
+        let rows = rolling_rotations(
+            &trailer,
+            &Imu::default(),
+            &[IDENTITY; 3],
+            &[vec![0.0; 3], vec![0.0; 2]],
+            1.0,
+            2,
+        );
+        assert!(rows.is_err());
+    }
 
     #[test]
     fn the_level_of_a_tilted_first_frame_keeps_the_heading_of_the_camera_y_axis() {
