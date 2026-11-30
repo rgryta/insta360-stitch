@@ -21,6 +21,17 @@ class DenoiserTest {
     }
 
     @Test
+    fun theFileGivesTheSettingOfStudioAndTheDenoiserTakesIt() {
+        // An 8K normal video at ISO 400: knee 900 / 64, limit 10.
+        Insta360File.openBlocking(tempFile("VID_1.insv", SYNTHETIC_ISO_400)).use { file ->
+            assertEquals(DenoiseSettings(900f / 64, 10), file.denoiseSettings(3840, 30.0))
+        }
+        // The largest strength on the strongest setting is valid (a knee above 255).
+        Denoiser(w, h, 16f, DenoiseSettings(1800f / 64, 20)).use { assertEquals(w * h * 3 / 2, it.frameBytes) }
+        assertFailsWith<IllegalArgumentException> { Denoiser(w, h, 1f, DenoiseSettings(0f, 4)) }
+    }
+
+    @Test
     fun everyFrameComesOutOnceInOrder() = runTest {
         Denoiser(w, h).use { denoiser ->
             assertEquals(w * h * 3 / 2, denoiser.frameBytes)

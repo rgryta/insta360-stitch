@@ -23,6 +23,7 @@ internal object Native {
 
     /** The ISO that was set by hand, or 0. */
     @JvmStatic external fun iso(handle: Long): Int
+    @JvmStatic external fun denoiseSettings(handle: Long, lensSize: Int, fps: Double): FloatArray
 
     @JvmStatic external fun strengthForIso(iso: Int): Float
 
@@ -48,6 +49,7 @@ internal object Native {
 
     /** A pointer to a new denoiser. [strength] multiplies the knee and the limit of the filter. */
     @JvmStatic external fun denoiserNew(width: Int, height: Int, strength: Float): Long
+    @JvmStatic external fun denoiserWithSettings(width: Int, height: Int, strength: Float, knee: Float, limit: Int): Long
 
     @JvmStatic external fun denoiserFree(handle: Long)
 

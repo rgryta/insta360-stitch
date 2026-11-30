@@ -2,9 +2,9 @@
 //! Each function maps a failure to a Java exception, the same way: see `ThrowJava`.
 
 use jni::errors::ErrorPolicy;
-use jni::objects::{JByteArray, JClass, JIntArray, JObject, JObjectArray, JString};
+use jni::objects::{JByteArray, JClass, JFloatArray, JIntArray, JObject, JObjectArray, JString};
 use jni::strings::JNIString;
-use jni::sys::{jboolean, jfloat, jint, jlong};
+use jni::sys::{jboolean, jdouble, jfloat, jint, jlong};
 use jni::{jni_str, Env, EnvUnowned};
 
 use crate::{add_spherical_metadata, core, guarded, DenoiseHandle, Failure, Handle};
@@ -200,6 +200,24 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_strengthForIso<'local
     core::strength_for_iso(iso.max(0) as u32)
 }
 
+/// Gives the denoise setting of Studio as `[knee, limit]`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_denoiseSettings<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    file: jlong,
+    lens_size: jint,
+    fps: jdouble,
+) -> JFloatArray<'local> {
+    env.with_env(|env| -> JniResult<_> {
+        let (knee, limit) = guarded(|| handle(file).denoise_settings(lens_size, fps))?;
+        let array = env.new_float_array(2)?;
+        array.set_region(env, 0, &[knee, limit as jfloat])?;
+        Ok(array)
+    })
+    .resolve::<ThrowJava>()
+}
+
 /// Gives `[width, height]`, or null if the trailer has no preview.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_eu_gryta_insta360stitch_Native_previewSize<'local>(
@@ -332,7 +350,26 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_denoiserNew<'local>(
     strength: jfloat,
 ) -> jlong {
     env.with_env(|_env| -> JniResult<jlong> {
-        let denoiser = guarded(|| DenoiseHandle::new(width, height, strength))?;
+        let denoiser = guarded(|| DenoiseHandle::new(width, height, strength, None))?;
+        Ok(Box::into_raw(Box::new(denoiser)) as jlong)
+    })
+    .resolve::<ThrowJava>()
+}
+
+/// A denoiser with the setting `knee` and `limit` (from `denoiseSettings`), times `strength`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_denoiserWithSettings<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    width: jint,
+    height: jint,
+    strength: jfloat,
+    knee: jfloat,
+    limit: jint,
+) -> jlong {
+    env.with_env(|_env| -> JniResult<jlong> {
+        let denoiser =
+            guarded(|| DenoiseHandle::new(width, height, strength, Some((knee, limit))))?;
         Ok(Box::into_raw(Box::new(denoiser)) as jlong)
     })
     .resolve::<ThrowJava>()

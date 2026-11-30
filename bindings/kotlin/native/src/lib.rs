@@ -171,6 +171,16 @@ impl Handle {
             .unwrap_or(0)
     }
 
+    /// The denoise setting of Insta360 Studio for this video: the knee and the limit. iOS has no denoiser.
+    #[cfg(not(target_os = "ios"))]
+    fn denoise_settings(&self, lens_size: i32, fps: f64) -> Result<(f32, i32), Failure> {
+        let s = self
+            .stitcher
+            .trailer
+            .denoise_settings(size(lens_size, "lensSize")?, fps);
+        Ok((s.knee, s.limit))
+    }
+
     fn preview_size(&self) -> Option<(u32, u32)> {
         self.stitcher.trailer.preview_size()
     }
@@ -268,9 +278,22 @@ impl Handle {
 
 #[cfg(not(target_os = "ios"))]
 impl DenoiseHandle {
-    fn new(width: i32, height: i32, strength: f32) -> Result<DenoiseHandle, Failure> {
-        let denoiser =
-            core::Denoiser::new(size(width, "width")?, size(height, "height")?, strength)?;
+    /// A denoise with the fixed setting, or with `settings` (the knee and the limit), times `strength`.
+    fn new(
+        width: i32,
+        height: i32,
+        strength: f32,
+        settings: Option<(f32, i32)>,
+    ) -> Result<DenoiseHandle, Failure> {
+        let (width, height) = (size(width, "width")?, size(height, "height")?);
+        let denoiser = match settings {
+            None => core::Denoiser::new(width, height, strength)?,
+            Some((knee, limit)) => core::Denoiser::with_settings(
+                width,
+                height,
+                core::DenoiseSettings { knee, limit }.scaled(strength),
+            )?,
+        };
         Ok(DenoiseHandle {
             denoiser: Mutex::new(denoiser),
         })
