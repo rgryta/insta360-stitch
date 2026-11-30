@@ -144,7 +144,8 @@ struct VideoOptions {
     no_camera_trim: bool,
     /// Filter the noise of the stitched video with the block denoise (the temporal filter of Insta360 Studio for
     /// videos of the cameras that do not filter in time). Each frame is averaged with the 3 frames before and after
-    /// it, along the motion. This is slow at 8K and needs approximately 7 frames of memory
+    /// it, along the motion. It runs on the GPU when there is one, else on the processor, where it is slow at 8K. It
+    /// needs approximately 7 frames of memory
     #[arg(long)]
     denoise: bool,
     /// The strength of `--denoise`, as a factor of the default (1.0). A larger factor filters more noise and changes
@@ -1394,6 +1395,12 @@ fn video(input: &Path, output: &Path, options: &VideoOptions, flow_threads: usiz
             .denoise
             .then(|| Denoiser::with_settings(frames.width(), frames.height(), denoise))
             .transpose()?;
+        if let Some(denoiser) = &denoiser {
+            match denoiser.gpu() {
+                Some(name) => eprintln!("insta360-stitch: denoise on the GPU ({name})"),
+                None => eprintln!("insta360-stitch: denoise on the processor"),
+            }
+        }
         // The seam flow of the next frame runs on its own threads while the stitch uses the global pool. In one
         // pool, its work waits for the stitch, and the two steps do not overlap.
         let flow_pool = rayon::ThreadPoolBuilder::new()

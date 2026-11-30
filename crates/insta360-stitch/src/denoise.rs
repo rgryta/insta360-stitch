@@ -19,6 +19,10 @@
 //!
 //! The chroma planes use the same shifts and limits with blocks of 8 x 8 pixels.
 //!
+//! With the feature `gpu`, [`Denoiser::with_settings`] does all steps on the GPU when there is one (see
+//! [`Denoiser::gpu`]). The result is the same to the byte. Without a GPU, or when the environment variable
+//! `INSTA360_STITCH_NO_GPU` is set, the processor does it.
+//!
 //! The Studio filter takes `t`, `limit` and the number of frames from a setting for the recording mode, the frame
 //! size and the ISO. [`DenoiseSettings::studio`] gives the same values. [`Denoiser::new`] uses one fixed setting
 //! ([`KNEE`] and [`LIMIT`]), which is near the Studio setting of a normal 8K video at a low ISO.
@@ -29,6 +33,9 @@ use std::collections::VecDeque;
 use rayon::prelude::*;
 
 use crate::error::{invalid, Result};
+
+#[cfg(feature = "gpu")]
+mod gpu;
 
 /// The strength of the denoise for a clip that the user recorded with a manual ISO. This is an older rule:
 /// [`DenoiseSettings::studio`] gives the setting of Studio, which the CLI uses.
@@ -680,6 +687,8 @@ pub struct Denoiser {
     next: usize,
     pushed: usize,
     ended: bool,
+    #[cfg(feature = "gpu")]
+    gpu: Option<gpu::Gpu>,
 }
 
 impl Denoiser {
@@ -692,7 +701,9 @@ impl Denoiser {
         Denoiser::with_settings(width, height, DenoiseSettings::default().scaled(strength))
     }
 
-    /// A denoise for frames of `width` x `height` pixels with `settings`.
+    /// A denoise for frames of `width` x `height` pixels with `settings`. With the feature `gpu`, it runs on the GPU
+    /// when there is one and the environment variable `INSTA360_STITCH_NO_GPU` is not set (see [`Denoiser::gpu`]).
+    /// The result is the same to the byte.
     pub fn with_settings(
         width: usize,
         height: usize,
@@ -717,7 +728,29 @@ impl Denoiser {
             next: 0,
             pushed: 0,
             ended: false,
+            #[cfg(feature = "gpu")]
+            gpu: std::env::var_os("INSTA360_STITCH_NO_GPU")
+                .is_none()
+                .then(|| {
+                    gpu::Gpu::new(
+                        width,
+                        height,
+                        &weight_table(settings.knee),
+                        limits(settings),
+                        false,
+                    )
+                    .ok()
+                })
+                .flatten(),
         })
+    }
+
+    /// The name of the GPU that filters the frames, or `None` when the processor filters them.
+    pub fn gpu(&self) -> Option<&str> {
+        #[cfg(feature = "gpu")]
+        return self.gpu.as_ref().map(|gpu| gpu.name());
+        #[cfg(not(feature = "gpu"))]
+        None
     }
 
     /// The number of bytes of a frame.
@@ -737,8 +770,14 @@ impl Denoiser {
                 self.frame_bytes()
             ));
         }
-        self.frames
-            .push_back(Frame::new(frame, self.width, self.height));
+        #[cfg(feature = "gpu")]
+        if let Some(gpu) = &mut self.gpu {
+            gpu.push(self.pushed, frame);
+        }
+        if self.gpu().is_none() {
+            self.frames
+                .push_back(Frame::new(frame, self.width, self.height));
+        }
         self.pushed += 1;
         if self.next + RADIUS < self.pushed {
             self.filter(out);
@@ -774,7 +813,21 @@ impl Denoiser {
         let (start, end) = (c.saturating_sub(RADIUS), (c + RADIUS + 1).min(self.pushed));
         let reach = (c - start).max(end - c - 1);
         let window: Vec<usize> = (start..end).collect();
-        let (t, limit) = (self.settings.knee, self.settings.limit);
+        let (t, (limit, chroma_limit)) = (self.settings.knee, limits(self.settings));
+        #[cfg(feature = "gpu")]
+        if let Some(gpu) = &mut self.gpu {
+            let neighbours: Vec<(usize, f64, f64)> = window
+                .iter()
+                .filter(|&&i| i != c)
+                .map(|&i| {
+                    let cap = frame_cap(t, i.abs_diff(c), reach);
+                    (i, cap, cap * CHROMA_CAP)
+                })
+                .collect();
+            gpu.filter(c, &neighbours, out);
+            self.next += 1;
+            return;
+        }
         let table = weight_table(t);
         let centre = &self.frames[c - self.first];
         let (w, h) = (self.width, self.height);
@@ -813,7 +866,6 @@ impl Denoiser {
             limit,
         };
         let luma_stack = stack(BLOCK, 1, y_of, 1.0, limit, w, h);
-        let chroma_limit = ((limit as f32 * CHROMA_LIMIT).round() as i32).max(1);
         let u_stack = stack(BLOCK / 2, 2, u_of, CHROMA_CAP, chroma_limit, w / 2, h / 2);
         let v_stack = stack(BLOCK / 2, 2, v_of, CHROMA_CAP, chroma_limit, w / 2, h / 2);
         let (u_out, v_out) = chroma.split_at_mut(w * h / 4);
@@ -826,6 +878,12 @@ impl Denoiser {
             self.first += 1;
         }
     }
+}
+
+/// The limits of the change of a luma and of a chroma pixel.
+fn limits(settings: DenoiseSettings) -> (i32, i32) {
+    let limit = settings.limit;
+    (limit, ((limit as f32 * CHROMA_LIMIT).round() as i32).max(1))
 }
 
 fn y_of(frame: &Frame) -> &[u8] {
@@ -898,7 +956,10 @@ mod tests {
     }
 
     fn run(frames: &[Vec<u8>], strength: f32) -> Vec<Vec<u8>> {
-        let mut denoiser = Denoiser::new(W, H, strength).unwrap();
+        run_with(Denoiser::new(W, H, strength).unwrap(), frames)
+    }
+
+    fn run_with(mut denoiser: Denoiser, frames: &[Vec<u8>]) -> Vec<Vec<u8>> {
         let mut out = Vec::new();
         let mut result = Vec::new();
         for frame in frames {
@@ -1068,6 +1129,85 @@ mod tests {
         let inner = &motion[W / BLOCK + 2];
         assert_eq!((inner.dx, inner.dy), (6, 0), "{inner:?}");
         assert!(inner.sad < 300);
+    }
+
+    #[test]
+    #[cfg(feature = "gpu")]
+    fn the_gpu_gives_the_bytes_of_the_processor() {
+        // An odd number of blocks and of level pixels on each side, a size of the frame that is not a multiple of 4
+        // bytes, motion in x and y, texture in all planes, and a frame of another scene (limit 0).
+        const WIDTH: usize = 362;
+        const HEIGHT: usize = 202;
+        const SIDE: usize = 1024;
+        let mut rng = Rng(5);
+        let raw: Vec<f32> = (0..SIDE * SIDE).map(|_| rng.normal()).collect();
+        let texture = |x: i32, y: i32| -> f32 {
+            let mut sum = 0.0;
+            for d in 0..9 {
+                let sx = (x + d % 3).rem_euclid(SIDE as i32) as usize;
+                let sy = (y + d / 3).rem_euclid(SIDE as i32) as usize;
+                sum += raw[sy * SIDE + sx];
+            }
+            sum / 9.0
+        };
+        let frames: Vec<Vec<u8>> = (0..9)
+            .map(|i| {
+                let (sx, sy) = (3 * i, 2 * i - 7 + if i == 6 { 400 } else { 0 });
+                let mut bytes = Vec::with_capacity(WIDTH * HEIGHT * 3 / 2);
+                for y in 0..HEIGHT as i32 {
+                    for x in 0..WIDTH as i32 {
+                        let v = 128.0 + 100.0 * texture(x - sx, y - sy) + 3.0 * rng.normal();
+                        bytes.push(v.round().clamp(0.0, 255.0) as u8);
+                    }
+                }
+                for offset in [500, 700] {
+                    for y in 0..HEIGHT as i32 / 2 {
+                        for x in 0..WIDTH as i32 / 2 {
+                            let v = 128.0
+                                + 40.0 * texture(2 * x - sx + offset, 2 * y - sy)
+                                + 2.0 * rng.normal();
+                            bytes.push(v.round().clamp(0.0, 255.0) as u8);
+                        }
+                    }
+                }
+                bytes
+            })
+            .collect();
+        let studio = DenoiseSettings::studio(None, 5760, false, 30.0, Some(1600)).scaled(3.0);
+        for settings in [DenoiseSettings::default(), studio] {
+            let mut cpu = Denoiser::with_settings(WIDTH, HEIGHT, settings).unwrap();
+            cpu.gpu = None;
+            let mut on_gpu = Denoiser::with_settings(WIDTH, HEIGHT, settings).unwrap();
+            // A GPU whose setup fails (for example a shader that does not compile) fails the test.
+            on_gpu.gpu = match gpu::Gpu::new(
+                WIDTH,
+                HEIGHT,
+                &weight_table(settings.knee),
+                limits(settings),
+                true,
+            ) {
+                Ok(gpu) => Some(gpu),
+                Err(None) => {
+                    eprintln!("no GPU: the test of the GPU denoise did not run");
+                    return;
+                }
+                Err(Some(error)) => panic!("the setup of the GPU failed: {error}"),
+            };
+            let name = on_gpu.gpu().unwrap();
+            eprintln!("GPU: {name}");
+            let (a, b) = (run_with(cpu, &frames), run_with(on_gpu, &frames));
+            assert_eq!(a.len(), b.len());
+            for (index, (a, b)) in a.iter().zip(&b).enumerate() {
+                if let Some(at) = a.iter().zip(b).position(|(x, y)| x != y) {
+                    panic!(
+                        "{settings:?}: frame {index}, byte {at} (of {}): processor {}, GPU {}",
+                        a.len(),
+                        a[at],
+                        b[at]
+                    );
+                }
+            }
+        }
     }
 
     #[test]
