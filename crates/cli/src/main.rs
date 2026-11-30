@@ -615,6 +615,41 @@ fn frame_range(
     Ok((first, last as usize - first + 1))
 }
 
+/// The frames to stitch, from the time range after the camera trim (`start`, `end`; `trimmed` if the trim changed it)
+/// and the Bullet Time cut (`cut`: the first and the last frame), in this order: the cut fills only the ends that
+/// have no time. Without an end time, Studio can export one frame more than the file has (`repeat_last`).
+fn plan_range(
+    probe: &Probe,
+    (start, end): (Option<f64>, Option<f64>),
+    trimmed: bool,
+    cut: Option<(usize, usize)>,
+) -> Result<FrameRange> {
+    let (start, end) = match cut {
+        Some((first, last)) => (
+            start.or(Some(first as f64 / probe.fps)),
+            end.or(Some(last as f64 / probe.fps)),
+        ),
+        None => (start, end),
+    };
+    let (first, count) =
+        frame_range(probe.fps, probe.frame_count, start, end).map_err(|error| match trimmed {
+            true => format!(
+                "{error}. The camera trim of the file applies (--no-camera-trim keeps all frames)"
+            )
+            .into(),
+            false => error,
+        })?;
+    let repeat_last = match end {
+        None => studio_frame_count(probe).saturating_sub(probe.frame_count),
+        Some(_) => 0,
+    };
+    Ok(FrameRange {
+        first,
+        count,
+        repeat_last,
+    })
+}
+
 /// The time range (`start`, `end`) with the trim of the camera (`trim_ms`, see `Trailer::trim_ms`) at each end that
 /// has no time. As Insta360 Studio, the first frame is (int)(start trim * fps / 1000) and the last frame is
 /// (int)((duration - end trim) * fps / 1000), with the times in ms. A trim that leaves no frame does not apply.
@@ -670,7 +705,7 @@ fn gyro_span(trailer: &Trailer) -> Option<(f64, f64)> {
 }
 
 /// The frames that the command stitches: the number of the first frame, and the number of frames.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct FrameRange {
     first: usize,
     count: usize,
@@ -1287,27 +1322,15 @@ fn video(input: &Path, output: &Path, options: &VideoOptions, flow_threads: usiz
     if flat.is_some() {
         bullet_time_rotations(&mut rotations, &levels, probe.fps);
     }
-    let (mut start, mut end) = (start, end);
-    if let Some((first, last)) = cut_bullet_time
+    let cut = cut_bullet_time
         .then(|| gyro_span(&stitcher.trailer))
         .flatten()
-        .and_then(|span| bullet_time_cut(&levels, probe.fps, span))
-    {
+        .and_then(|span| bullet_time_cut(&levels, probe.fps, span));
+    if let Some((first, last)) = cut {
         eprintln!("insta360-stitch: Bullet Time cut as Insta360 Studio: frames {first} to {last} (--no-camera-trim keeps all frames)");
-        start = start.or(Some(first as f64 / probe.fps));
-        end = end.or(Some(last as f64 / probe.fps));
     }
-    let (first, count) = frame_range(probe.fps, probe.frame_count, start, end)?;
-    // To the end of the video, Studio can export one frame more than the file has (see `studio_frame_count`).
-    let repeat_last = match end {
-        None => studio_frame_count(&probe).saturating_sub(probe.frame_count),
-        Some(_) => 0,
-    };
-    let range = FrameRange {
-        first,
-        count,
-        repeat_last,
-    };
+    let trimmed = (start, end) != (options.start, options.end);
+    let range = plan_range(&probe, (start, end), trimmed, cut)?;
     if mode != Stabilization::Off
         && !uses_recorded_frame_times(&stitcher.trailer, probe.frame_count)
     {
@@ -1974,6 +1997,26 @@ mod tests {
         }
         // Without a duration, the frames of the file.
         assert_eq!(studio_frame_count(&probe_of("30000/1001")), 5);
+    }
+
+    #[test]
+    fn the_range_takes_the_cut_only_at_the_ends_without_a_time_and_repeats_only_to_the_end() {
+        // 90 frames at 30 fps, and Studio exports 91 (a duration of exactly 90 frames).
+        let mut probe = probe_of("30/1");
+        (probe.frame_count, probe.duration_us) = (90, Some(3_000_000));
+        let plan = |range, cut| plan_range(&probe, range, false, cut).unwrap();
+        let of = |r: FrameRange| (r.first, r.count, r.repeat_last);
+        // The whole file: the extra frame of Studio.
+        assert_eq!(of(plan((None, None), None)), (0, 90, 1));
+        // A Bullet Time cut with --start: the start stays, the end comes from the cut, no extra frame.
+        assert_eq!(of(plan((Some(1.0), None), Some((10, 59)))), (30, 30, 0));
+        // An end time (the user or the camera trim): no extra frame.
+        assert_eq!(of(plan((None, Some(2.0)), None)), (0, 61, 0));
+        // A range that the camera trim emptied tells it.
+        let error = plan_range(&probe, (Some(2.5), Some(0.5)), true, None).unwrap_err();
+        assert!(error.to_string().contains("--no-camera-trim"), "{error}");
+        let error = plan_range(&probe, (Some(2.5), Some(0.5)), false, None).unwrap_err();
+        assert!(!error.to_string().contains("--no-camera-trim"), "{error}");
     }
 
     #[test]
