@@ -208,8 +208,8 @@ CLI writes the cut on the error output. `--start`, `--end` and `--no-camera-trim
 By default, the CLI does not filter the noise. Use `--denoise` to filter it as the Studio block denoise
 does. The filter averages each frame with the 3 frames before it and the 3 frames after it. A search for each
 block of 16 x 16 pixels finds where the block moved, and a pixel gets less weight when it differs more from
-the pixel of the frame itself. A block that does not match gets no weight. The result stays within 4 levels of
-the original pixel.
+the pixel of the frame itself. A block that does not match gets no weight. The result stays within the limit
+(see below) of the original pixel.
 
 - The CLI uses the setting of Studio for the recording. The knee (the difference below which a pixel of
   another frame has the full weight) and the limit come from the ISO and from a group of the recording: the

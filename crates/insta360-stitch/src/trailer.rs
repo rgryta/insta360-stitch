@@ -53,6 +53,12 @@ const MAX_DIRECTORY_BYTES: u64 = 64 << 10;
 /// The first frame comes some seconds after the IMU start. A later value is not real.
 /// The reader limits it, thus it does not decode the full IMU stream of a long video.
 const MAX_FIRST_FRAME_DELAY_US: f64 = 600e6;
+/// The most samples of the IMU window: the delay and the window at 4 kHz. A file whose times do not increase stops
+/// here and does not fill the memory with the full IMU record.
+const MAX_IMU_WINDOW_SAMPLES: usize =
+    ((MAX_FIRST_FRAME_DELAY_US + IMU_WINDOW_US) / 1e6) as usize * 4000;
+/// The largest side of the preview. The X5 previews are 2560 pixels wide or less.
+const MAX_PREVIEW_SIDE: u32 = 8192;
 
 /// The raw data from the motion sensor.
 /// Each sample has a time (µs) and 6 raw `u16` values: accelerometer x, y, z, then gyroscope x, y, z.
@@ -164,7 +170,7 @@ pub struct Attitude {
 }
 
 /// The sub media type of `PUREVIDEO`, the night video mode: the camera filters this video in time. Insta360 Studio
-/// then filters the noise only a little.
+/// filters it with a smaller knee (see [`crate::DenoiseSettings::studio`]).
 pub const SUB_MEDIA_TYPE_PURE_VIDEO: u64 = 20;
 
 /// The sub media type of Bullet Time: the camera turns around the user on a stick, at 120 or 240 fps.
@@ -180,6 +186,18 @@ impl Trailer {
     /// Whether the file is a `PUREVIDEO` (night video) recording.
     pub fn is_pure_video(&self) -> bool {
         self.sub_media_type == Some(SUB_MEDIA_TYPE_PURE_VIDEO)
+    }
+
+    /// The denoise setting of Insta360 Studio for this video: `lens_size` is the size of a lens stream (the video
+    /// width of the file), `fps` its frame rate. See [`crate::DenoiseSettings::studio`].
+    pub fn denoise_settings(&self, lens_size: usize, fps: f64) -> crate::DenoiseSettings {
+        crate::DenoiseSettings::studio(
+            self.sub_media_type,
+            2 * lens_size,
+            self.hdr_mode == Some(1),
+            fps,
+            self.iso,
+        )
     }
 
     /// Whether the file is a Bullet Time recording.
@@ -280,6 +298,7 @@ pub fn read_trailer<R: Read + Seek>(reader: &mut R) -> Result<Trailer> {
             // NV12 keeps one chroma pair for each 2x2 block. Thus, the width and the height must be even.
             if u32_at(&header, 0) == 1
                 && pixels > 0
+                && width.max(height) <= MAX_PREVIEW_SIDE
                 && width % 2 == 0
                 && height % 2 == 0
                 && pixels
@@ -719,7 +738,7 @@ fn read_imu_window<R: Read + Seek>(
                 let first_frame = first_frame_us.unwrap_or(ts);
                 limit = first_frame.clamp(ts, ts + MAX_FIRST_FRAME_DELAY_US) + IMU_WINDOW_US;
             }
-            if ts > limit {
+            if ts > limit || imu.ts.len() >= MAX_IMU_WINDOW_SAMPLES {
                 break 'chunks;
             }
             imu.ts.push(ts);
@@ -935,6 +954,15 @@ impl<'a> Iterator for ProtobufFields<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_imu_window_of_a_file_whose_times_do_not_increase_stops_at_its_limit() {
+        // A large IMU record with all times 0: the time limit never stops the read.
+        let len = ((MAX_IMU_WINDOW_SAMPLES + 5000) * IMU_SAMPLE_BYTES) as u64;
+        let mut zeros = std::io::Cursor::new(vec![0u8; len as usize]);
+        let imu = read_imu_window(&mut zeros, 0, len, None).unwrap().unwrap();
+        assert_eq!(imu.ts.len(), MAX_IMU_WINDOW_SAMPLES);
+    }
 
     /// ExtraMetadata with a calibration offset and, if `media_type` is not empty, field 26.
     fn metadata(media_type: &[u8]) -> Vec<u8> {

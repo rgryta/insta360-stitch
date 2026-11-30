@@ -159,6 +159,22 @@ fn reads_the_nv12_preview_only_on_request() {
 }
 
 #[test]
+fn ignores_a_preview_larger_than_8192_pixels() {
+    // A consistent header and record, 8194 x 2: a crafted file could make the preview as large as itself.
+    let mut header = Vec::new();
+    for value in [1u32, 40 + 8194 * 2 * 3 / 2, 1, 0, 8194, 2] {
+        header.extend(value.to_le_bytes());
+    }
+    header.resize(40, 0);
+    let preview = [header, vec![128; 8194 * 2 * 3 / 2]].concat();
+    let bytes = trailer(&[
+        record(0x200, &preview),
+        metadata(&[field_bytes(5, OFFSET.as_bytes())]),
+    ]);
+    assert_eq!(parse_trailer(&bytes).unwrap().preview_size(), None);
+}
+
+#[test]
 fn ignores_a_preview_with_an_odd_size() {
     // A 2x3 NV12 image has 9 bytes, but its last chroma row needs one more byte.
     let mut header = Vec::new();

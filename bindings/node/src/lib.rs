@@ -29,6 +29,13 @@ pub struct Size {
     pub height: u32,
 }
 
+/// The setting of `Denoiser`: the knee and the limit, in levels.
+#[napi(object)]
+pub struct DenoiseSettings {
+    pub knee: f64,
+    pub limit: i32,
+}
+
 /// The preview that the camera stitched.
 #[napi(object)]
 pub struct PreviewImage {
@@ -93,8 +100,7 @@ impl Insta360File {
         self.stitcher.trailer.offset_state as u32
     }
 
-    /// Is `true` for a `PUREVIDEO` (night) recording: the camera already filters its noise in time, and `Denoiser`
-    /// is then too strong.
+    /// Is `true` for a `PUREVIDEO` (night) recording: the camera already filters its noise in time.
     #[napi(getter)]
     pub fn is_pure_video(&self) -> bool {
         self.stitcher.trailer.is_pure_video()
@@ -104,6 +110,20 @@ impl Insta360File {
     #[napi(getter)]
     pub fn iso(&self) -> Option<u32> {
         self.stitcher.trailer.iso
+    }
+
+    /// The denoise setting of Insta360 Studio for this video, for `new Denoiser(width, height, strength, settings)`.
+    /// `lensSize` is the width of a lens stream of the file, `fps` its frame rate.
+    #[napi]
+    pub fn denoise_settings(&self, lens_size: u32, fps: f64) -> DenoiseSettings {
+        let s = self
+            .stitcher
+            .trailer
+            .denoise_settings(lens_size as usize, fps);
+        DenoiseSettings {
+            knee: f64::from(s.knee),
+            limit: s.limit,
+        }
     }
 
     /// The width and height of the preview, or null if the trailer has no preview.
@@ -356,15 +376,29 @@ impl Drop for Busy {
 
 #[napi]
 impl Denoiser {
-    /// A denoise for frames of `width` x `height` pixels (even, at least 64). `strength` multiplies the knee and the
-    /// limit of the filter; the default is 1.
+    /// A denoise for frames of `width` x `height` pixels (even, at least 64). `settings` (from
+    /// `Insta360File.denoiseSettings`) is the setting of Studio; without it, a fixed setting near Studio for a normal
+    /// 8K video. `strength` multiplies the knee and the limit; the default is 1.
     #[napi(constructor)]
-    pub fn new(width: u32, height: u32, strength: Option<f64>) -> Result<Denoiser> {
-        let denoiser = core::Denoiser::new(
-            width as usize,
-            height as usize,
-            strength.unwrap_or(1.0) as f32,
-        )
+    pub fn new(
+        width: u32,
+        height: u32,
+        strength: Option<f64>,
+        settings: Option<DenoiseSettings>,
+    ) -> Result<Denoiser> {
+        let strength = strength.unwrap_or(1.0) as f32;
+        let denoiser = match settings {
+            None => core::Denoiser::new(width as usize, height as usize, strength),
+            Some(s) => core::Denoiser::with_settings(
+                width as usize,
+                height as usize,
+                core::DenoiseSettings {
+                    knee: s.knee as f32,
+                    limit: s.limit,
+                }
+                .scaled(strength),
+            ),
+        }
         .map_err(to_js)?;
         Ok(Denoiser {
             frame_bytes: denoiser.frame_bytes() as u32,
@@ -467,8 +501,8 @@ pub fn add_spherical_metadata(input: String, output: String) -> AsyncTask<Spheri
 #[napi]
 pub const FFMPEG_FILTER: &str = core::FFMPEG_FILTER;
 
-/// The strength of `Denoiser` that is close to Insta360 Studio for a video with this ISO: 1 at 100 or less, plus 1 for
-/// each factor of 4, at most 4. It is the default of the command line tool for a video with a manual ISO.
+/// An older rule for the strength of `Denoiser` with a manual ISO: 1 at 100 or less, plus 1 for each factor of 4, at
+/// most 4. `Insta360File.denoiseSettings` gives the setting of Studio, which the command line tool uses.
 #[napi]
 pub fn strength_for_iso(iso: u32) -> f64 {
     f64::from(core::strength_for_iso(iso))

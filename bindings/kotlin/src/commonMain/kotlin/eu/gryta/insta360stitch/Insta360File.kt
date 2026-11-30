@@ -18,8 +18,7 @@ expect class Insta360File : AutoCloseable {
     val offsetState: Int
 
     /**
-     * Is `true` for a `PUREVIDEO` (night) recording: the camera already filters its noise in time, and the
-     * block denoise is then too strong.
+     * Is `true` for a `PUREVIDEO` (night) recording: the camera already filters its noise in time.
      */
     val isPureVideo: Boolean
 

@@ -103,6 +103,18 @@ def test_gives_the_iso_that_was_set_by_hand_else_none(tmp_path, synthetic_x5):
     assert Insta360File(synthetic_x5).iso is None
 
 
+def test_gives_the_denoise_setting_of_studio_and_the_denoiser_takes_it(tmp_path):
+    # 8K normal video at ISO 400: knee 900 / 64, limit 10. PUREVIDEO at automatic exposure: knee 400 / 64, limit 4.
+    manual = Insta360File(write_synthetic_x5(tmp_path / "VID_1.insv", field(109, field(3, 400))))
+    night = Insta360File(write_synthetic_x5(tmp_path / "VID_2.insv", field(26, field(1, 20))))
+    assert manual.denoise_settings(3840, 30.0) == (900 / 64, 10)
+    assert night.denoise_settings(3840, 30.0) == (400 / 64, 4)
+    # The largest strength on the strongest setting is valid (a knee above 255).
+    assert Denoiser(128, 96, 16.0, (1800 / 64, 20)).frame_bytes == 128 * 96 * 3 // 2
+    with pytest.raises(ValueError):
+        Denoiser(128, 96, 1.0, (0.0, 4))
+
+
 def test_gives_the_denoise_strength_for_an_iso():
     # 1 up to an ISO of 100, plus 1 for each factor of 4, at most 4.
     assert [strength_for_iso(iso) for iso in (0, 100, 400, 1600, 6400, 100_000)] == [1, 1, 2, 3, 4, 4]

@@ -8,6 +8,11 @@ export interface Size {
   width: number
   height: number
 }
+/** The setting of `Denoiser`: the knee and the limit, in levels. */
+export interface DenoiseSettings {
+  knee: number
+  limit: number
+}
 /** The preview that the camera stitched. */
 export interface PreviewImage {
   width: number
@@ -41,8 +46,8 @@ export declare function addSphericalMetadata(input: string, output: string): Pro
  */
 export const FFMPEG_FILTER: string
 /**
- * The strength of `Denoiser` that is close to Insta360 Studio for a video with this ISO: 1 at 100 or less, plus 1 for
- * each factor of 4, at most 4. It is the default of the command line tool for a video with a manual ISO.
+ * An older rule for the strength of `Denoiser` with a manual ISO: 1 at 100 or less, plus 1 for each factor of 4, at
+ * most 4. `Insta360File.denoiseSettings` gives the setting of Studio, which the command line tool uses.
  */
 export declare function strengthForIso(iso: number): number
 /**
@@ -68,13 +73,15 @@ export declare class Insta360File {
   get localTime(): string | null
   /** The state of the lens guard or accessory: 0 = none, 5 = premium guard. */
   get offsetState(): number
-  /**
-   * Is `true` for a `PUREVIDEO` (night) recording: the camera already filters its noise in time, and `Denoiser`
-   * is then too strong.
-   */
+  /** Is `true` for a `PUREVIDEO` (night) recording: the camera already filters its noise in time. */
   get isPureVideo(): boolean
   /** The ISO that was set by hand on the camera, or null for auto exposure (the camera does not write the ISO then). */
   get iso(): number | null
+  /**
+   * The denoise setting of Insta360 Studio for this video, for `new Denoiser(width, height, strength, settings)`.
+   * `lensSize` is the width of a lens stream of the file, `fps` its frame rate.
+   */
+  denoiseSettings(lensSize: number, fps: number): DenoiseSettings
   /** The width and height of the preview, or null if the trailer has no preview. */
   get previewSize(): Size | null
   /** Gives the small equirectangular preview that the camera stitched. */
@@ -105,10 +112,11 @@ export declare class Insta360File {
  */
 export declare class Denoiser {
   /**
-   * A denoise for frames of `width` x `height` pixels (even, at least 64). `strength` multiplies the knee and the
-   * limit of the filter; the default is 1.
+   * A denoise for frames of `width` x `height` pixels (even, at least 64). `settings` (from
+   * `Insta360File.denoiseSettings`) is the setting of Studio; without it, a fixed setting near Studio for a normal
+   * 8K video. `strength` multiplies the knee and the limit; the default is 1.
    */
-  constructor(width: number, height: number, strength?: number | undefined | null)
+  constructor(width: number, height: number, strength?: number | undefined | null, settings?: DenoiseSettings | undefined | null)
   /** The number of bytes of a frame: `width * height * 3 / 2`. */
   get frameBytes(): number
   /**

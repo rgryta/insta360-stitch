@@ -150,6 +150,17 @@ test('gives the ISO that was set by hand, else null', async () => {
   assert.equal((await Insta360File.open(syntheticX5())).iso, null);
 });
 
+test('gives the denoise setting of Studio for the mode and the ISO, and the denoiser takes it', async () => {
+  // 8K normal video at ISO 400: knee 900 / 64, limit 10. PUREVIDEO at automatic exposure: knee 400 / 64, limit 4.
+  const manual = await Insta360File.open(syntheticX5(field(109, field(3, 400)), 'VID_1.insv'));
+  const night = await Insta360File.open(syntheticX5(field(26, field(1, 20)), 'VID_2.insv'));
+  assert.deepEqual(manual.denoiseSettings(3840, 30), { knee: 900 / 64, limit: 10 });
+  assert.deepEqual(night.denoiseSettings(3840, 30), { knee: 400 / 64, limit: 4 });
+  const denoiser = new Denoiser(WIDTH, HEIGHT, 16, { knee: 1800 / 64, limit: 20 });
+  assert.equal(denoiser.frameBytes, WIDTH * HEIGHT * 3 / 2);
+  assert.throws(() => new Denoiser(WIDTH, HEIGHT, 1, { knee: 0, limit: 4 }), /invalid argument/);
+});
+
 test('gives the denoise strength for an ISO: 1 up to 100, plus 1 per factor of 4, at most 4', () => {
   const strengths = [0, 100, 400, 1600, 6400, 100_000].map(strengthForIso);
   assert.deepEqual(strengths, [1, 1, 2, 3, 4, 4]);

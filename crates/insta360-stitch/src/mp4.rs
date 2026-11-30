@@ -358,12 +358,15 @@ pub fn write_spherical_mp4<R: Read + Seek, W: Write>(input: &mut R, output: &mut
         moves.push((item.start, item.end(), at));
         at += item.size;
     }
+    // The boxes are in file order and do not overlap: a binary search finds the box of an offset.
     move_chunk_offsets(&mut moov, |offset| {
-        match moves
-            .iter()
-            .find(|&&(start, end, _)| start <= offset && offset < end)
+        let box_of = moves.partition_point(|&(start, _, _)| start <= offset);
+        match box_of
+            .checked_sub(1)
+            .map(|i| moves[i])
+            .filter(|&(_, end, _)| offset < end)
         {
-            Some(&(start, _, new_start)) => Ok(new_start + (offset - start)),
+            Some((start, _, new_start)) => Ok(new_start + (offset - start)),
             None => unsupported("a chunk offset points outside the media data"),
         }
     })?;

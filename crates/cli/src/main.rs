@@ -583,14 +583,9 @@ fn denoise_settings_for(
     lens_size: usize,
     fps: f64,
 ) -> DenoiseSettings {
-    DenoiseSettings::studio(
-        trailer.sub_media_type,
-        2 * lens_size,
-        trailer.hdr_mode == Some(1),
-        fps,
-        trailer.iso,
-    )
-    .scaled(requested.unwrap_or(1.0))
+    trailer
+        .denoise_settings(lens_size, fps)
+        .scaled(requested.unwrap_or(1.0))
 }
 
 /// The tolerance of the time range, in seconds. Studio uses the same value.
