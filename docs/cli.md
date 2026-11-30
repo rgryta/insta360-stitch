@@ -236,6 +236,11 @@ the pixel of the frame itself. A block that does not match gets no weight. The r
 - In version 0.0.3 and earlier, the noise was 1.2 to 1.4 times the noise of Studio. The cause was the block search: in
   a flat area it found the shift whose noise was most similar to the frame, and the average of such blocks keeps the
   noise. Now each block takes the median shift of the 3 x 3 blocks around it.
+- The block search uses the method of Studio: a hexagon search over a pyramid of sizes, with predicted shifts. It
+  stops at the half size, thus the shifts are even, as in Studio. On the 10 clips with the Studio settings, the
+  difference of the fine detail to the Studio frames is 1% smaller on average (up to 3.5% at ISO 6400), and the
+  difference of the full luma is smaller on 9 clips (0.2% larger on one). The noise is 0.97 to 1.18 times the noise of
+  Studio, and the `PUREVIDEO` clips give 0.98 and 1.10. The speed is the same.
 - It is slow at 8K and needs approximately 7 frames of memory. On 12 cores, 63 frames of 8K took 13 s without the
   filter and 27 s with it. The CLI uses the threads of `--threads`.
 
