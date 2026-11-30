@@ -100,7 +100,7 @@ stitched = file.stitch_photo(rgb, width, height)  # decoded pixels in, stitched 
 8. **Denoise (option).** With `--denoise`, the library filters the noise of a video as the Studio block
    denoise does: it averages each frame with the 3 frames before and after it, along the motion of each
    block of 16 x 16 pixels, with a weight that is lower for pixels that differ more. The setting comes from the
-   ISO and the recording mode, as in Studio.
+   ISO and the recording mode, as in Studio. The CLI does it on the GPU when there is one, with the same result.
 
 For the measured difference to Insta360 Studio, see the
 [validated camera matrix](https://github.com/rgryta/insta360-stitch/blob/main/docs/cameras.md).

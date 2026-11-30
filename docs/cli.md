@@ -241,8 +241,13 @@ the pixel of the frame itself. A block that does not match gets no weight. The r
   difference of the fine detail to the Studio frames is 1% smaller on average (up to 3.5% at ISO 6400), and the
   difference of the full luma is smaller on 9 clips (0.2% larger on one). The noise is 0.97 to 1.18 times the noise of
   Studio, and the `PUREVIDEO` clips give 0.98 and 1.10. The speed is the same.
-- It is slow at 8K and needs approximately 7 frames of memory. On 12 cores, 63 frames of 8K took 13 s without the
-  filter and 27 s with it. The CLI uses the threads of `--threads`.
+- The CLI does the filter on the GPU when there is one (with Vulkan, DirectX 12 or Metal), and shows the name of the
+  GPU. The result is the same to the byte as on the processor. An 8K frame takes approximately 55 ms on an RTX 4070 Ti
+  and 330 ms on 24 processor threads; with the GPU, 76 frames of 8K took the same time with and without the filter.
+  Without a GPU, the processor does the filter. To use the processor when there is a GPU, set the environment
+  variable `INSTA360_STITCH_NO_GPU` (to any value).
+- It needs approximately 7 frames of memory (on the GPU, 8 frames). On the processor it is slow at 8K: on 12 cores,
+  63 frames of 8K took 13 s without the filter and 27 s with it. The CLI uses the threads of `--threads`.
 
 ### Output width
 

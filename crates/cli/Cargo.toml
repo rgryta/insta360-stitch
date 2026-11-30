@@ -14,6 +14,11 @@ categories = ["command-line-utilities", "multimedia::images", "multimedia::video
 name = "insta360-stitch"
 path = "src/main.rs"
 
+[features]
+default = ["gpu"]
+# The block denoise on the GPU, with the processor as the fallback.
+gpu = ["insta360-stitch/gpu"]
+
 [dependencies]
 insta360-stitch.workspace = true
 clap = { version = "4", features = ["derive"] }

@@ -14,6 +14,10 @@ categories = ["multimedia::images", "multimedia::video"]
 default = ["parallel"]
 # The rows are independent. This feature uses all processor cores for them.
 parallel = ["dep:rayon"]
+# The block denoise runs on the GPU when one is there (see the module `denoise`), else on the processor.
+gpu = ["dep:wgpu", "dep:pollster"]
 
 [dependencies]
 rayon = { version = "1", optional = true }
+wgpu = { version = "30", optional = true, default-features = false, features = ["std", "dx12", "metal", "vulkan", "wgsl"] }
+pollster = { version = "1", optional = true }
