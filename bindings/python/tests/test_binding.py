@@ -68,12 +68,12 @@ def record(record_id, payload):
     return payload + struct.pack("<HI", record_id, len(payload))
 
 
-def write_synthetic_x5(path, extra_metadata=b""):
+def write_synthetic_x5(path, extra_metadata=b"", extra_records=b""):
     """A synthetic X5 file: a stand-in image, then a trailer with calibration and IMU data."""
     sample = (32768, 32768, 32768 - 1024, 32768, 32768, 32768)
     imu = b"".join(struct.pack("<Q6H", 1_000_000 + i * 1000, *sample) for i in range(2))
     metadata = field(5, OFFSET.encode()) + field(7, 20260821105307) + extra_metadata
-    trailer = bytearray(record(0x300, imu) + record(0x101, metadata) + bytes(72))
+    trailer = bytearray(extra_records + record(0x300, imu) + record(0x101, metadata) + bytes(72))
     struct.pack_into("<I", trailer, len(trailer) - 78 + 38, len(trailer))
     trailer[-32:] = b"8db42d694ccc418790edff439fe026bf"
     path.write_bytes(b"stand-in image" + bytes(trailer))
@@ -240,6 +240,16 @@ def test_async_forms_give_the_same_results_without_stopping_the_event_loop(synth
         assert b"sv3d" in target.read_bytes()
 
     asyncio.run(main())
+
+
+def test_reads_the_preview_with_the_sync_and_the_async_form(tmp_path):
+    # A 2 x 2 NV12 preview: 4 bytes of Y (black, white, two greys), then one U V pair (neutral).
+    header = bytearray(struct.pack("<6I", 1, 46, 1, 0, 2, 2)) + bytes(16)
+    path = write_synthetic_x5(tmp_path / "VID_1.insv", extra_records=record(0x200, bytes(header) + bytes([0, 255, 128, 128, 128, 128])))
+    file = Insta360File(path)
+    width, height, rgb = file.preview()
+    assert (width, height) == (2, 2) and rgb[:6] == bytes([0, 0, 0, 255, 255, 255])
+    assert asyncio.run(file.preview_async()) == (width, height, rgb)
 
 
 @pytest.mark.skipif(not FIXTURES, reason="set INSTA360_FIXTURES")

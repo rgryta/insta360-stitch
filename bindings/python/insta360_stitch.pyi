@@ -52,7 +52,9 @@ class Insta360File:
     def preview_size(self) -> tuple[int, int] | None:
         """The width and height of the preview, or ``None`` if the trailer has no preview."""
     def preview(self) -> tuple[int, int, bytes]:
-        """Gives the small preview that the camera stitched, as ``(width, height, rgb_bytes)``."""
+        """Gives the small preview that the camera stitched, as ``(width, height, rgb_bytes)``. It releases the GIL."""
+    async def preview_async(self) -> tuple[int, int, bytes]:
+        """The async form of ``preview``. The event loop does not wait while the preview is read and converted."""
     def stitch_photo(self, raw: Buffer, width: int, height: int, channels: int = 3) -> bytes:
         """Stitches the decoded raw pixels into an equirectangular image.
 
