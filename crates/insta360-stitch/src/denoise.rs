@@ -18,10 +18,9 @@
 //!
 //! The chroma planes use the same shifts and limits with blocks of 8 x 8 pixels.
 //!
-//! The Studio filter takes `t` and `limit` from a table for the ISO of the frame. The library has no such table and
-//! does not read the ISO. It uses one setting ([`KNEE`] and [`LIMIT`]) that we tuned on five clips of the X5, so that the
-//! noise in flat areas is near the noise of the Studio export. Clips with a high ISO need a higher strength: see
-//! [`strength_for_iso`].
+//! The Studio filter takes `t`, `limit` and the number of frames from a setting for the recording mode, the frame
+//! size and the ISO. [`DenoiseSettings::studio`] gives the same values. [`Denoiser::new`] uses one fixed setting
+//! ([`KNEE`] and [`LIMIT`]), which is near the Studio setting of a normal 8K video at a low ISO.
 
 use std::collections::VecDeque;
 
@@ -43,6 +42,98 @@ pub fn strength_for_iso(iso: u32) -> f32 {
 
 /// The number of frames on each side of a frame in its average.
 pub const RADIUS: usize = 3;
+
+/// The settings of the denoise.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DenoiseSettings {
+    /// The knee `t` of the weight table (levels).
+    pub knee: f32,
+    /// The limit of the change of a pixel (levels).
+    pub limit: i32,
+}
+
+impl Default for DenoiseSettings {
+    fn default() -> Self {
+        DenoiseSettings {
+            knee: KNEE,
+            limit: LIMIT,
+        }
+    }
+}
+
+/// The ISO values of the Studio settings, and at each ISO the knee of the strongest setting (in 1/64 levels) and
+/// the limit (levels). Between two ISO values, each number changes linearly; outside, the nearest values apply.
+const STUDIO_ISO: [(u32, i32, i32); 7] = [
+    (100, 600, 4),
+    (200, 800, 8),
+    (400, 900, 10),
+    (800, 1000, 12),
+    (1600, 1200, 15),
+    (2200, 1400, 15),
+    (5000, 1800, 20),
+];
+
+impl DenoiseSettings {
+    /// The setting of Insta360 Studio for a video of the X5.
+    ///
+    /// - `sub_media_type`: the recording mode (ExtraMetadata field 26); `None` is a normal video.
+    /// - `long_side`: the long side of the stitched frame of the recording (two times the lens size).
+    /// - `hdr_off`: the HDR field (97) is 1.
+    /// - `fps`: the frame rate of the recording.
+    /// - `iso`: the ISO of the clip; `None` (automatic exposure) gives the values of the lowest ISO.
+    ///
+    /// The knee is 1/64 of a value that is smaller by 0, 100 or 200 for the three groups of recordings below. A
+    /// `PUREVIDEO` recording (the camera already filters it in time) uses the smallest knee. Studio averages
+    /// [`RADIUS`] frames on each side for all recordings (its export log shows this also for `PUREVIDEO`).
+    pub fn studio(
+        sub_media_type: Option<u64>,
+        long_side: usize,
+        hdr_off: bool,
+        fps: f64,
+        iso: Option<u32>,
+    ) -> DenoiseSettings {
+        let m = long_side;
+        let full = m == 7680 || (m == 5760 && hdr_off);
+        let mid = matches!(m, 5760 | 4000 | 3840);
+        let less = match sub_media_type.unwrap_or(0) {
+            20 => 200,
+            0 | 6 if full => 0,
+            0 | 6 if mid => 100,
+            12 | 23 if full => 0,
+            12 | 23 if mid && fps > 30.0 => 100,
+            24 if full => 0,
+            2 | 8 if m == 7680 || m == 11264 => 0,
+            11 | 1003 if matches!(m, 4000 | 3840) || (m == 2720 && fps <= 30.0) => 0,
+            18 | 1006 if matches!(m, 4000 | 3840) => 0,
+            _ => 200,
+        };
+        let iso = iso.unwrap_or(0);
+        let at = |pick: fn(&(u32, i32, i32)) -> i32| -> i32 {
+            let last = STUDIO_ISO.len() - 1;
+            match STUDIO_ISO.iter().position(|r| r.0 >= iso) {
+                Some(0) => pick(&STUDIO_ISO[0]),
+                None => pick(&STUDIO_ISO[last]),
+                Some(i) => {
+                    let (a, b) = (&STUDIO_ISO[i - 1], &STUDIO_ISO[i]);
+                    let f = f64::from(iso - a.0) / f64::from(b.0 - a.0);
+                    (f64::from(pick(a)) + f * f64::from(pick(b) - pick(a))).round() as i32
+                }
+            }
+        };
+        DenoiseSettings {
+            knee: (at(|r| r.1) - less) as f32 / 64.0,
+            limit: at(|r| r.2),
+        }
+    }
+
+    /// The setting with the knee and the limit multiplied by `strength`.
+    pub fn scaled(self, strength: f32) -> DenoiseSettings {
+        DenoiseSettings {
+            knee: self.knee * strength,
+            limit: ((self.limit as f32 * strength).round() as i32).max(1),
+        }
+    }
+}
 /// The size of a block of the luma plane.
 const BLOCK: usize = 16;
 /// The weight of the frame itself, and the weight of a pixel that is equal to it.
@@ -572,7 +663,7 @@ impl Stack<'_> {
 pub struct Denoiser {
     width: usize,
     height: usize,
-    strength: f32,
+    settings: DenoiseSettings,
     frames: VecDeque<Frame>,
     /// The index of `frames[0]`, and of the next frame to give.
     first: usize,
@@ -585,6 +676,18 @@ impl Denoiser {
     /// A denoise for frames of `width` x `height` pixels. `strength` multiplies the knee and the limit; 1 is the
     /// setting of the library.
     pub fn new(width: usize, height: usize, strength: f32) -> Result<Denoiser> {
+        if !(strength > 0.0 && strength <= 16.0) {
+            return invalid("the strength of the denoise must be more than 0 and at most 16");
+        }
+        Denoiser::with_settings(width, height, DenoiseSettings::default().scaled(strength))
+    }
+
+    /// A denoise for frames of `width` x `height` pixels with `settings`.
+    pub fn with_settings(
+        width: usize,
+        height: usize,
+        settings: DenoiseSettings,
+    ) -> Result<Denoiser> {
         if width < 4 * BLOCK
             || height < 4 * BLOCK
             || !width.is_multiple_of(2)
@@ -592,13 +695,13 @@ impl Denoiser {
         {
             return invalid(format!("the denoise needs an even frame size of at least {} pixels, not {width} x {height}", 4 * BLOCK));
         }
-        if !(strength > 0.0 && strength <= 16.0) {
-            return invalid("the strength of the denoise must be more than 0 and at most 16");
+        if !(settings.knee > 0.0 && settings.knee <= 256.0 && settings.limit >= 1) {
+            return invalid(format!("the denoise settings are not valid: {settings:?}"));
         }
         Ok(Denoiser {
             width,
             height,
-            strength,
+            settings,
             frames: VecDeque::new(),
             first: 0,
             next: 0,
@@ -650,8 +753,7 @@ impl Denoiser {
         let (start, end) = (c.saturating_sub(RADIUS), (c + RADIUS + 1).min(self.pushed));
         let reach = (c - start).max(end - c - 1);
         let window: Vec<usize> = (start..end).collect();
-        let t = KNEE * self.strength;
-        let limit = ((LIMIT as f32 * self.strength).round() as i32).max(1);
+        let (t, limit) = (self.settings.knee, self.settings.limit);
         let table = weight_table(t);
         let centre = &self.frames[c - self.first];
         let (w, h) = (self.width, self.height);
@@ -968,6 +1070,43 @@ mod tests {
             );
             last = strength;
         }
+    }
+
+    #[test]
+    fn the_studio_setting_follows_the_mode_the_size_and_the_iso() {
+        let s = DenoiseSettings::studio;
+        let knee = |v: i32| v as f32 / 64.0;
+        // A normal 8K video with automatic exposure: the values of the lowest ISO.
+        assert_eq!(
+            s(Some(0), 7680, true, 30.0, None),
+            DenoiseSettings {
+                knee: knee(600),
+                limit: 4,
+            }
+        );
+        // PUREVIDEO: the smallest knee.
+        assert_eq!(
+            s(Some(20), 7680, true, 30.0, None),
+            DenoiseSettings {
+                knee: knee(400),
+                limit: 4,
+            }
+        );
+        // 5.7K: the strongest knee only with the HDR off; 4K and 5.7K with HDR are 100 lower.
+        assert_eq!(s(Some(0), 5760, true, 24.0, None).knee, knee(600));
+        assert_eq!(s(Some(6), 5760, false, 60.0, None).knee, knee(500));
+        assert_eq!(s(None, 3840, true, 120.0, None).knee, knee(500));
+        // A 5.7K timelapse and an unknown mode are 200 lower.
+        assert_eq!(s(Some(2), 5760, true, 30.0, None).knee, knee(400));
+        assert_eq!(s(Some(1), 2880, true, 120.0, None).knee, knee(400));
+        // Between two ISO values, linear and rounded; above the last value, the last values.
+        let i = |iso| s(Some(0), 7680, true, 30.0, Some(iso));
+        assert_eq!((i(1900).knee, i(1900).limit), (knee(1300), 15));
+        assert_eq!((i(300).knee, i(300).limit), (knee(850), 9));
+        assert_eq!((i(6400).knee, i(6400).limit), (knee(1800), 20));
+        assert_eq!(i(100), i(50));
+        let scaled = i(100).scaled(2.0);
+        assert_eq!((scaled.knee, scaled.limit), (knee(1200), 8));
     }
 
     #[test]

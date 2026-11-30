@@ -118,6 +118,8 @@ pub struct Trailer {
     /// The ISO that the user set by hand (ExtraMetadata field 109, value 3). `None` if the exposure was automatic: the
     /// camera then writes 0 and does not give the ISO of the frames.
     pub iso: Option<u32>,
+    /// The HDR field of the recording (ExtraMetadata field 97): 1 when the HDR is off.
+    pub hdr_mode: Option<u64>,
     /// The time on the camera clock when the camera made the file, as `YYYYMMDDhhmmss` digits.
     pub local_time: Option<String>,
     /// The time when the camera exposed the first frame, on the IMU clock (µs).
@@ -736,6 +738,7 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
         offset_state: 0,
         sub_media_type: None,
         iso: None,
+        hdr_mode: None,
         local_time: None,
         first_frame_us: None,
         acc_range: 8.0,
@@ -769,6 +772,7 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
             }
             (28, Value::Fixed64(value)) if value.is_finite() => trailer.gyro_delay_ms = value,
             (68, Value::Varint(value)) => trailer.offset_state = value,
+            (97, Value::Varint(value)) => trailer.hdr_mode = Some(value),
             (154, Value::Varint(value)) => trailer.trim_ms[0] = value,
             (155, Value::Varint(value)) => trailer.trim_ms[1] = value,
             (26, Value::Bytes(bytes)) => {

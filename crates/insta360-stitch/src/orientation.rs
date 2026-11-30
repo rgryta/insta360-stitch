@@ -818,6 +818,7 @@ mod attitude_tests {
             offset_state: 0,
             sub_media_type: Some(2),
             iso: None,
+            hdr_mode: None,
             local_time: None,
             first_frame_us: Some(1_000_000.0),
             acc_range: 8.0,
