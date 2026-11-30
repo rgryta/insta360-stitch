@@ -544,6 +544,7 @@ fn tone(t: &Plane) -> Plane {
     low.sort_by(f32::total_cmp);
     high.sort_by(f32::total_cmp);
     let i_low = (low.len() as f32 * 0.001) as isize;
+    // As Insta360 Studio: the index of the high end subtracts 0.1% of the LOW count (read from its code, not a typo).
     let i_high = ((high.len() as f32 - 1.0) - low.len() as f32 * 0.001) as isize;
     let lo = if i_low >= 0 && (i_low as usize) < low.len() {
         low[i_low as usize]
