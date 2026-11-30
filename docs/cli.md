@@ -11,6 +11,9 @@ Use `insta360-stitch <command> --help` for all the options of a command. `--thre
 of all commands: it sets the threads of the stitch. The default is one thread for each CPU core.
 Use fewer threads to keep CPU time for other services on the same computer.
 
+The output replaces a file that has the same name. The CLI refuses an output that is the input, or that has the
+extension of a camera file (`.insv`, `.insp`, `.lrv`): thus a mistake in the command does not replace a recording.
+
 ## Photo
 
 The `photo` command keeps the full resolution. It adds an XMP GPano packet, thus other viewers
