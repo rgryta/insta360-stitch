@@ -18,6 +18,7 @@
 //! With a lens model, each other exposure is first turned onto the reference (see `align`), as Studio does
 //! before step 2. Not done: brackets of two exposures.
 
+use crate::dis::{reflect101, resize_linear};
 use crate::error::{invalid, unsupported, Result};
 use crate::lens::LensModel;
 use crate::stitch::Image;
@@ -32,22 +33,7 @@ const SIGMA: f32 = 51.0;
 const E: f32 = 2.71828;
 
 /// A plane of 32-bit floats.
-#[derive(Clone)]
-struct Plane {
-    w: usize,
-    h: usize,
-    v: Vec<f32>,
-}
-
-impl Plane {
-    fn new(w: usize, h: usize) -> Self {
-        Plane {
-            w,
-            h,
-            v: vec![0.0; w * h],
-        }
-    }
-}
+type Plane = crate::dis::Plane<f32>;
 
 /// The result of [`merge_bracket`].
 pub struct Merged {
@@ -191,23 +177,6 @@ pub(crate) fn resize_area(data: &[u8], w: usize, h: usize, nw: usize, nh: usize)
     out
 }
 
-/// The index of `i` in `0..n` with the border reflected without the edge sample (`gfedcb|abcdefgh|gfedcba`).
-fn reflect101(mut i: isize, n: usize) -> usize {
-    let n = n as isize;
-    if n == 1 {
-        return 0;
-    }
-    loop {
-        if i < 0 {
-            i = -i;
-        } else if i >= n {
-            i = 2 * n - 2 - i;
-        } else {
-            return i as usize;
-        }
-    }
-}
-
 /// The mean of the `k` x `k` box around each sample (`k` odd), with the border reflected without the edge sample.
 fn box_blur(p: &Plane, k: usize) -> Plane {
     if k <= 1 {
@@ -217,7 +186,7 @@ fn box_blur(p: &Plane, k: usize) -> Plane {
     let (w, h) = (p.w, p.h);
     let mut tmp = vec![0f64; w * h];
     for y in 0..h {
-        let row = &p.v[y * w..(y + 1) * w];
+        let row = &p.data[y * w..(y + 1) * w];
         let mut sum: f64 = (-r..=r).map(|d| f64::from(row[reflect101(d, w)])).sum();
         for x in 0..w {
             tmp[y * w + x] = sum;
@@ -237,7 +206,7 @@ fn box_blur(p: &Plane, k: usize) -> Plane {
     }
     for y in 0..h {
         for x in 0..w {
-            out.v[y * w + x] = (sum[x] * scale) as f32;
+            out.data[y * w + x] = (sum[x] * scale) as f32;
         }
         let (add, sub) = (
             reflect101(y as isize + r + 1, h),
@@ -262,52 +231,12 @@ fn median3(p: &Plane) -> Plane {
                 for dx in -1isize..=1 {
                     let yy = (y as isize + dy).clamp(0, h as isize - 1) as usize;
                     let xx = (x as isize + dx).clamp(0, w as isize - 1) as usize;
-                    n[i] = p.v[yy * w + xx];
+                    n[i] = p.data[yy * w + xx];
                     i += 1;
                 }
             }
             n.sort_by(f32::total_cmp);
-            out.v[y * w + x] = n[4];
-        }
-    }
-    out
-}
-
-/// Bilinear resize with the sample centres at half pixels, as `cv::resize(INTER_LINEAR)` for floats.
-fn resize_linear(p: &Plane, nw: usize, nh: usize) -> Plane {
-    let coeffs = |n: usize, src: usize| -> Vec<(usize, f32)> {
-        let scale = src as f64 / n as f64;
-        (0..n)
-            .map(|d| {
-                let f = ((d as f64 + 0.5) * scale - 0.5) as f32;
-                let s = f.floor();
-                let (mut i, mut t) = (s as isize, f - s);
-                if i < 0 {
-                    i = 0;
-                    t = 0.0;
-                }
-                if i as usize >= src - 1 {
-                    i = src as isize - 1;
-                    t = 0.0;
-                }
-                (i as usize, t)
-            })
-            .collect()
-    };
-    let (cx, cy) = (coeffs(nw, p.w), coeffs(nh, p.h));
-    let mut out = Plane::new(nw, nh);
-    let mut rows = [vec![0f32; nw], vec![0f32; nw]];
-    for (y, &(sy, ty)) in cy.iter().enumerate() {
-        for (k, row) in rows.iter_mut().enumerate() {
-            let yy = (sy + k).min(p.h - 1);
-            let src = &p.v[yy * p.w..(yy + 1) * p.w];
-            for (x, &(sx, tx)) in cx.iter().enumerate() {
-                let x1 = (sx + 1).min(p.w - 1);
-                row[x] = src[sx] * (1.0 - tx) + src[x1] * tx;
-            }
-        }
-        for x in 0..nw {
-            out.v[y * nw + x] = rows[0][x] * (1.0 - ty) + rows[1][x] * ty;
+            out.data[y * w + x] = n[4];
         }
     }
     out
@@ -402,7 +331,7 @@ fn consistency(reference: &[u8], image: &mut [u8], w: usize, h: usize) {
             };
             v += (1.0 - v) * ramp;
         }
-        weight.v[i] = v;
+        weight.data[i] = v;
     }
     let weight = resize_linear(&median3(&weight), w, h);
     for (i, (px, rp)) in image
@@ -412,7 +341,7 @@ fn consistency(reference: &[u8], image: &mut [u8], w: usize, h: usize) {
         .zip(reference.as_chunks::<3>().0)
         .enumerate()
     {
-        let keep = weight.v[i];
+        let keep = weight.data[i];
         let gain = if kr < ki {
             None
         } else {
@@ -441,7 +370,7 @@ fn weights(small: &[u8], w: usize, h: usize, mu: f32, sigma: f32) -> Plane {
         *l = E.powf(-d * d / two_s2) * 255.0;
     }
     let mut p = Plane::new(w, h);
-    for (o, px) in p.v.iter_mut().zip(small.as_chunks::<3>().0) {
+    for (o, px) in p.data.iter_mut().zip(small.as_chunks::<3>().0) {
         let (a, b, c) = (u32::from(px[0]), u32::from(px[1]), u32::from(px[2]));
         let spread = a.max(b).max(c) - a.min(b).min(c);
         *o = spread as f32 + lut[((a + b + c) / 3) as usize];
@@ -467,8 +396,8 @@ fn blend(grays: &[Plane], weights: &[Plane]) -> Plane {
             let p = prev.take().unwrap_or_else(|| box_blur(g, r0));
             let wide = box_blur(g, r1);
             let wb = box_blur(wt, r0);
-            for i in 0..t.v.len() {
-                t.v[i] += (p.v[i] - wide.v[i]) * wb.v[i];
+            for i in 0..t.data.len() {
+                t.data[i] += (p.data[i] - wide.data[i]) * wb.data[i];
             }
             prev = Some(wide);
             level += 1;
@@ -478,8 +407,8 @@ fn blend(grays: &[Plane], weights: &[Plane]) -> Plane {
         }
         let low = prev.unwrap_or_else(|| box_blur(g, r0));
         let wb = box_blur(wt, r0);
-        for i in 0..t.v.len() {
-            t.v[i] += low.v[i] * wb.v[i];
+        for i in 0..t.data.len() {
+            t.data[i] += low.data[i] * wb.data[i];
         }
     }
     t
@@ -493,7 +422,8 @@ fn tone(t: &Plane) -> Plane {
     let x = Plane {
         w,
         h,
-        v: t.v
+        data: t
+            .data
             .iter()
             .map(|&v| (f64::from(v) * (1.0 / 255.0)) as f32)
             .collect(),
@@ -501,21 +431,21 @@ fn tone(t: &Plane) -> Plane {
     let xx = Plane {
         w,
         h,
-        v: x.v.iter().map(|&v| v * v).collect(),
+        data: x.data.iter().map(|&v| v * v).collect(),
     };
     let (m, mm) = (box_blur(&x, 43), box_blur(&xx, 43));
     let mut a = Plane::new(w, h);
     let mut b = Plane::new(w, h);
-    for i in 0..m.v.len() {
-        let var = mm.v[i] - m.v[i] * m.v[i];
-        a.v[i] = var / (var + 0.01);
-        b.v[i] = m.v[i] - a.v[i] * m.v[i];
+    for i in 0..m.data.len() {
+        let var = mm.data[i] - m.data[i] * m.data[i];
+        a.data[i] = var / (var + 0.01);
+        b.data[i] = m.data[i] - a.data[i] * m.data[i];
     }
     let (ma, mb) = (box_blur(&a, 43), box_blur(&b, 43));
-    let mut base: Vec<f32> = (0..m.v.len())
-        .map(|i| ((ma.v[i] * x.v[i] + mb.v[i]) as f64 * 255.0) as f32)
+    let mut base: Vec<f32> = (0..m.data.len())
+        .map(|i| ((ma.data[i] * x.data[i] + mb.data[i]) as f64 * 255.0) as f32)
         .collect();
-    let mut detail: Vec<f32> = t.v.iter().zip(&base).map(|(&v, &b)| v - b).collect();
+    let mut detail: Vec<f32> = t.data.iter().zip(&base).map(|(&v, &b)| v - b).collect();
     for (d, b) in detail.iter_mut().zip(base.iter_mut()) {
         let c = if *d > 15.0 {
             (*d - 15.0) * 0.33 + 15.0
@@ -528,19 +458,21 @@ fn tone(t: &Plane) -> Plane {
         *d = c;
     }
     // The range of t, from the values below 0 and above 255 of a sample.
-    let step = (t.v.len() / 120000).max(1);
-    let mut low: Vec<f32> =
-        t.v.iter()
-            .step_by(step)
-            .copied()
-            .filter(|&v| v < 0.0)
-            .collect();
-    let mut high: Vec<f32> =
-        t.v.iter()
-            .step_by(step)
-            .copied()
-            .filter(|&v| v > 255.0)
-            .collect();
+    let step = (t.data.len() / 120000).max(1);
+    let mut low: Vec<f32> = t
+        .data
+        .iter()
+        .step_by(step)
+        .copied()
+        .filter(|&v| v < 0.0)
+        .collect();
+    let mut high: Vec<f32> = t
+        .data
+        .iter()
+        .step_by(step)
+        .copied()
+        .filter(|&v| v > 255.0)
+        .collect();
     low.sort_by(f32::total_cmp);
     high.sort_by(f32::total_cmp);
     let i_low = (low.len() as f32 * 0.001) as isize;
@@ -577,7 +509,7 @@ fn tone(t: &Plane) -> Plane {
             b = b * c2 + d2;
         }
         let lift = (b * 0.1 + 1.0).ln() / shadow * 255.0 * 0.3;
-        out.v[i] =
+        out.data[i] =
             boost[(b as i32).clamp(0, 255) as usize] * detail[i] + if lift > b { lift } else { b };
     }
     out
@@ -597,7 +529,7 @@ fn fuse(images: &[Vec<u8>], w: usize, h: usize, many: bool) -> Vec<u8> {
         .map(|s| Plane {
             w: sw,
             h: sh,
-            v: gray(s).into_iter().map(f32::from).collect(),
+            data: gray(s).into_iter().map(f32::from).collect(),
         })
         .collect();
     let mut wts: Vec<Plane> = if many {
@@ -617,21 +549,21 @@ fn fuse(images: &[Vec<u8>], w: usize, h: usize, many: bool) -> Vec<u8> {
     for i in 0..sw * sh {
         let mut sum = eps;
         for wt in &wts {
-            sum += wt.v[i];
+            sum += wt.data[i];
         }
         for wt in &mut wts {
-            wt.v[i] /= sum;
+            wt.data[i] /= sum;
         }
     }
     let t = tone(&blend(&grays, &wts));
     for i in 0..sw * sh {
         let mut den = eps;
         for (g, wt) in grays.iter().zip(&wts) {
-            den += (g.v[i] / SCALE + OFFSET) * wt.v[i];
+            den += (g.data[i] / SCALE + OFFSET) * wt.data[i];
         }
-        let k = (t.v[i] / SCALE + OFFSET) / den;
+        let k = (t.data[i] / SCALE + OFFSET) / den;
         for wt in &mut wts {
-            wt.v[i] *= k;
+            wt.data[i] *= k;
         }
     }
     let (fy_scale, fx_scale) = (sh as f32 / h as f32, sw as f32 / w as f32);
@@ -654,7 +586,7 @@ fn fuse(images: &[Vec<u8>], w: usize, h: usize, many: bool) -> Vec<u8> {
             );
             let mut acc = [0f32; 3];
             for (im, wt) in images.iter().zip(&wts) {
-                let v = &wt.v;
+                let v = &wt.data;
                 let wv = a * v[y0 * sw + x0]
                     + b * v[y0 * sw + x1]
                     + c * v[y1 * sw + x0]
@@ -693,7 +625,7 @@ mod tests {
         let p = Plane {
             w: 7,
             h: 5,
-            v: (0..35).map(|i| ((i * 37) % 11) as f32).collect(),
+            data: (0..35).map(|i| ((i * 37) % 11) as f32).collect(),
         };
         let b = box_blur(&p, 5);
         for y in 0..5 {
@@ -701,11 +633,11 @@ mod tests {
                 let mut s = 0.0;
                 for dy in -2..=2 {
                     for dx in -2..=2 {
-                        s += p.v
+                        s += p.data
                             [reflect101(y as isize + dy, 5) * 7 + reflect101(x as isize + dx, 7)];
                     }
                 }
-                assert!((b.v[y * 7 + x] - s / 25.0).abs() < 1e-5);
+                assert!((b.data[y * 7 + x] - s / 25.0).abs() < 1e-5);
             }
         }
     }

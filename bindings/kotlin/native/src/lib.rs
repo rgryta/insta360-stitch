@@ -279,12 +279,7 @@ impl DenoiseHandle {
     /// Pushes `frame`, or finishes for `None`. Gives the filtered frame when one is ready.
     fn step(&self, frame: Option<&[u8]>) -> Result<Option<Vec<u8>>, Failure> {
         let mut denoiser = self.denoiser.lock().map_err(|_| Failure::Panic)?;
-        let mut out = Vec::new();
-        let ready = match frame {
-            Some(frame) => denoiser.push(frame, &mut out)?,
-            None => denoiser.finish(&mut out),
-        };
-        Ok(ready.then_some(out))
+        Ok(denoiser.step(frame)?)
     }
 }
 

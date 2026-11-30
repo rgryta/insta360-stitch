@@ -452,12 +452,7 @@ impl Task for DenoiseStep {
             let mut denoiser = self.denoiser.lock().map_err(|_| {
                 Error::from_reason("internal error: the denoiser stopped after a panic")
             })?;
-            let mut out = Vec::new();
-            let ready = match &self.frame {
-                Some(frame) => denoiser.push(frame, &mut out).map_err(to_js)?,
-                None => denoiser.finish(&mut out),
-            };
-            Ok(ready.then_some(out))
+            denoiser.step(self.frame.as_deref()).map_err(to_js)
         })
     }
 

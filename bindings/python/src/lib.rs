@@ -408,12 +408,7 @@ fn denoise_step(
     let mut denoiser = denoiser.lock().map_err(|_| {
         core::Error::InvalidArgument("the denoiser stopped after an internal error".into())
     })?;
-    let mut out = Vec::new();
-    let ready = match frame {
-        Some(frame) => denoiser.push(frame, &mut out)?,
-        None => denoiser.finish(&mut out),
-    };
-    Ok(ready.then_some(out))
+    denoiser.step(frame)
 }
 
 /// The block denoise of a stitched video. Push the frames in order and take the filtered frames in the same order.
