@@ -163,7 +163,7 @@ fn half(src: &Plane<u8>) -> Plane<u8> {
 
 /// A border index for OpenCV BORDER_REFLECT_101.
 #[inline]
-fn reflect101(i: isize, n: usize) -> usize {
+pub(crate) fn reflect101(i: isize, n: usize) -> usize {
     let n = n as isize;
     if n == 1 {
         return 0;

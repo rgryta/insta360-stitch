@@ -16,7 +16,7 @@
 //! not 1.
 
 use crate::error::{invalid, unsupported, Result};
-use crate::fusion::{fusion_maps, FusionMaps};
+use crate::fusion::{FusionHistory, FusionMaps};
 use crate::lens::{blend_weight, LensModel};
 use crate::math::{apply, Mat3};
 use crate::seamflow::{Flows, SeamFlow, Strips};
@@ -248,20 +248,7 @@ impl FrameStitcher {
     /// Studio export ("Chromatic Calibration"), it matches the colours of the two lenses at the seam. Studio
     /// calculates it for each frame. See [`FrameStitcher::stitch_yuv420_full`].
     pub fn frame_fusion(&self, src: &[u8]) -> Result<FrameFusion> {
-        if src.len() != self.input_frame_bytes() {
-            return invalid(format!(
-                "a frame must have {} input bytes, not {}",
-                self.input_frame_bytes(),
-                src.len()
-            ));
-        }
-        let size = self.lens_size;
-        let lenses = Lenses::new(src, size);
-        Ok(FrameFusion(fusion_maps(&self.model, size, |l, u, v| {
-            lenses
-                .rgb(l, u as f32, v as f32)
-                .map(|c| c.clamp(0.0, 255.0))
-        })))
+        self.frame_fusion_after(src, &mut FusionHistory::default())
     }
 
     /// As [`FrameStitcher::frame_fusion`], for the next frame of a video: as Insta360 Studio, the solve starts from
@@ -269,7 +256,7 @@ impl FrameStitcher {
     pub fn frame_fusion_after(
         &self,
         src: &[u8],
-        history: &mut crate::FusionHistory,
+        history: &mut FusionHistory,
     ) -> Result<FrameFusion> {
         if src.len() != self.input_frame_bytes() {
             return invalid(format!(

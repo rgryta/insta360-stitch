@@ -749,6 +749,17 @@ impl Denoiser {
         }
     }
 
+    /// Pushes `frame`, or finishes for `None`, and gives the filtered frame when one is ready. This is the step of
+    /// the bindings, which give each frame as a new buffer.
+    pub fn step(&mut self, frame: Option<&[u8]>) -> Result<Option<Vec<u8>>> {
+        let mut out = Vec::new();
+        let ready = match frame {
+            Some(frame) => self.push(frame, &mut out)?,
+            None => self.finish(&mut out),
+        };
+        Ok(ready.then_some(out))
+    }
+
     fn filter(&mut self, out: &mut Vec<u8>) {
         let c = self.next;
         let (start, end) = (c.saturating_sub(RADIUS), (c + RADIUS + 1).min(self.pushed));
