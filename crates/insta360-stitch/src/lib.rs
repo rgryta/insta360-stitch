@@ -110,6 +110,22 @@ fn reason(error: Error) -> String {
     }
 }
 
+/// The number of bytes of the stitched photo, or of the band `(first_row, rows)`. It checks the arguments.
+pub fn photo_len(source: &Image, band: Option<(usize, usize)>) -> Result<usize> {
+    stitch::check_source(source)?;
+    let (first_row, rows) = band.unwrap_or((0, source.height));
+    if first_row
+        .checked_add(rows)
+        .is_none_or(|end| end > source.height)
+    {
+        return Err(Error::InvalidArgument(format!(
+            "rows {first_row}..{first_row}+{rows} are outside the photo"
+        )));
+    }
+    // check_source made sure that width * height * channels does not overflow, and rows <= height.
+    Ok(rows * source.width * source.channels)
+}
+
 impl Stitcher {
     pub fn new(trailer: Trailer) -> Self {
         let level = orientation(&trailer).map_err(reason);
@@ -154,16 +170,15 @@ impl Stitcher {
     /// Stitches the full photo, or only the band `(first_row, rows)`, into a new buffer.
     /// It checks all the arguments before the allocation.
     pub fn photo(&self, source: &Image, band: Option<(usize, usize)>) -> Result<Vec<u8>> {
-        stitch::check_source(source)?;
-        let (first_row, rows) = band.unwrap_or((0, source.height));
-        if first_row
-            .checked_add(rows)
-            .is_none_or(|end| end > source.height)
-        {
-            return Err(Error::InvalidArgument(format!(
-                "rows {first_row}..{first_row}+{rows} are outside the photo"
-            )));
-        }
+        let mut out = vec![0; photo_len(source, band)?];
+        self.photo_into(source, band.map_or(0, |b| b.0), &mut out)?;
+        Ok(out)
+    }
+
+    /// As [`Stitcher::photo`], into `out`: the rows from `first_row`, as many as `out` holds (full rows). A caller
+    /// that owns the output buffer (a Python `bytes`, a bitmap) then needs no second copy.
+    pub fn photo_into(&self, source: &Image, first_row: usize, out: &mut [u8]) -> Result<()> {
+        stitch::check_band(source, first_row, out)?;
         let key = PhotoKey::of(source);
         // The lock stays while the seam is calculated: parallel band calls of one photo then calculate it one
         // time. The `Stitcher` is for one file, thus only calls for that file wait.
@@ -180,10 +195,7 @@ impl Stitcher {
                 }
             }
         };
-        // check_source made sure that width * height * channels does not overflow, and rows <= height.
-        let mut out = vec![0; rows * source.width * source.channels];
-        stitch_photo_band_with(source, &plan.0, &plan.1, first_row, &mut out)?;
-        Ok(out)
+        stitch_photo_band_with(source, &plan.0, &plan.1, first_row, out)
     }
 
     /// Makes the per-frame stitcher for lens streams of `lens_size` x `lens_size` and an output of `width` pixels.

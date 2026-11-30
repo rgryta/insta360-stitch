@@ -62,6 +62,38 @@ fn photo(
     stitcher.photo(&source, band)
 }
 
+/// Stitches the full photo, or the band `(first_row, rows)`, straight into a new ``bytes`` object: the output exists
+/// one time in memory, not as a Rust buffer and a copy. The stitch releases the GIL.
+#[allow(clippy::too_many_arguments)]
+fn photo_bytes<'py>(
+    py: Python<'py>,
+    stitcher: &core::Stitcher,
+    raw: &[u8],
+    width: usize,
+    height: usize,
+    channels: usize,
+    band: Option<(usize, usize)>,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let source = core::Image {
+        width,
+        height,
+        channels,
+        data: raw,
+    };
+    let len = core::photo_len(&source, band).map_err(to_py)?;
+    let first_row = band.map_or(0, |b| b.0);
+    PyBytes::new_with(py, len, |out| {
+        py.detach(|| guarded(|| stitcher.photo_into(&source, first_row, out)))
+    })
+}
+
+/// Reads the preview of the file at `path` and converts it to RGB.
+fn preview_of(path: &PathBuf, stitcher: &core::Stitcher) -> core::Result<(u32, u32, Vec<u8>)> {
+    let mut reader = BufReader::new(File::open(path)?);
+    let preview = core::read_preview(&mut reader, &stitcher.trailer)?;
+    Ok((preview.width, preview.height, core::preview_rgb(&preview)))
+}
+
 /// The width, the height, the x0, y0, x1 and y1 planes as little-endian bytes, and the mask.
 type MapBytes = (usize, usize, [Vec<u8>; 4], Vec<u8>);
 
@@ -211,16 +243,20 @@ impl Insta360File {
         self.stitcher.trailer.preview_size()
     }
 
-    /// Gives the small preview that the camera stitched, as ``(width, height, rgb_bytes)``.
+    /// Gives the small preview that the camera stitched, as ``(width, height, rgb_bytes)``. It releases the GIL.
     fn preview<'py>(&self, py: Python<'py>) -> PyResult<(u32, u32, Bound<'py, PyBytes>)> {
-        let file = File::open(&self.path).map_err(|e| to_py(core::Error::Io(e)))?;
-        let preview =
-            core::read_preview(&mut BufReader::new(file), &self.stitcher.trailer).map_err(to_py)?;
-        Ok((
-            preview.width,
-            preview.height,
-            PyBytes::new(py, &core::preview_rgb(&preview)),
-        ))
+        let (width, height, rgb) =
+            py.detach(|| guarded(|| preview_of(&self.path, &self.stitcher)))?;
+        Ok((width, height, PyBytes::new(py, &rgb)))
+    }
+
+    /// The async form of ``preview``. The event loop does not wait while the preview is read and converted.
+    async fn preview_async(&self) -> PyResult<(u32, u32, Py<PyBytes>)> {
+        let (path, stitcher) = (self.path.clone(), Arc::clone(&self.stitcher));
+        let (width, height, rgb) = on_worker(move || preview_of(&path, &stitcher)).await?;
+        Ok(Python::attach(|py| {
+            (width, height, PyBytes::new(py, &rgb).unbind())
+        }))
     }
 
     /// Stitches the decoded raw pixels into an equirectangular image.
@@ -235,10 +271,15 @@ impl Insta360File {
         channels: usize,
     ) -> PyResult<Bound<'py, PyBytes>> {
         check_contiguous(&raw)?;
-        let raw = bytes_of(&raw);
-        let out =
-            py.detach(|| guarded(|| photo(&self.stitcher, raw, width, height, channels, None)))?;
-        Ok(PyBytes::new(py, &out))
+        photo_bytes(
+            py,
+            &self.stitcher,
+            bytes_of(&raw),
+            width,
+            height,
+            channels,
+            None,
+        )
     }
 
     /// The async form of ``stitch_photo``. The event loop does not wait while the photo is stitched.
@@ -274,11 +315,16 @@ impl Insta360File {
         channels: usize,
     ) -> PyResult<Bound<'py, PyBytes>> {
         check_contiguous(&raw)?;
-        let raw = bytes_of(&raw);
         let band = Some((first_row, rows));
-        let out =
-            py.detach(|| guarded(|| photo(&self.stitcher, raw, width, height, channels, band)))?;
-        Ok(PyBytes::new(py, &out))
+        photo_bytes(
+            py,
+            &self.stitcher,
+            bytes_of(&raw),
+            width,
+            height,
+            channels,
+            band,
+        )
     }
 
     /// The async form of ``stitch_photo_band``.

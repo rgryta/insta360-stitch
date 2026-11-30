@@ -152,7 +152,7 @@ fn stitch_row(
     }
 }
 
-fn check_band(source: &Image, first_row: usize, out: &[u8]) -> Result<()> {
+pub(crate) fn check_band(source: &Image, first_row: usize, out: &[u8]) -> Result<()> {
     check_source(source)?;
     let row_len = source.width * source.channels;
     let end = first_row.checked_add(out.len() / row_len);
