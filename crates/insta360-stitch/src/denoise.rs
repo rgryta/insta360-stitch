@@ -834,11 +834,8 @@ fn v_of(frame: &Frame) -> &[u8] {
 /// Runs the stack for all rows of blocks. A row of blocks writes `block` rows of the plane.
 fn run_rows(stack: &Stack, centre: &[u8], out: &mut [u8], rows: usize) {
     let band = stack.block * stack.width;
-    let task = |(by, chunk): (usize, &mut [u8])| {
-        let mut temp = vec![0u8; band];
-        stack.row(by, centre, &mut temp);
-        chunk.copy_from_slice(&temp[..chunk.len()]);
-    };
+    // A row of blocks writes only its own rows, also the shorter last chunk.
+    let task = |(by, chunk): (usize, &mut [u8])| stack.row(by, centre, chunk);
     #[cfg(feature = "parallel")]
     out.par_chunks_mut(band)
         .enumerate()

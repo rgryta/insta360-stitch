@@ -137,8 +137,8 @@ fn stitch_row(
         let valid1 = sample(source, 1, uv[1].0, uv[1].1, &mut b);
         if let Some(fusion) = &seam.fusion {
             // As the Insta360 shader: c' = (c + 1) * gain - 1 on colours of 0 to 1, before the blend.
-            for (l, c) in [(0, &mut a), (1, &mut b)] {
-                let g = fusion.gain_at(l, &d);
+            let gains = fusion.gains_at(&d);
+            for (g, c) in gains.iter().zip([&mut a, &mut b]) {
                 for k in 0..3 {
                     c[k] = ((c[k] + 255.0) * g[k] - 255.0).clamp(0.0, 255.0);
                 }
