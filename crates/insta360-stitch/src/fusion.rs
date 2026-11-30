@@ -51,6 +51,11 @@ impl FusionMaps {
 
     /// Gives the gain of lens `l` for the direction `d` in the camera frame (bilinear).
     pub fn gain_at(&self, l: usize, d: &Vec3) -> [f32; 3] {
+        self.gains_at(d)[l]
+    }
+
+    /// The gains of both lenses at direction `d`: [`FusionMaps::gain_at`] with one position lookup.
+    pub fn gains_at(&self, d: &Vec3) -> [[f32; 3]; 2] {
         let p = pano_from_camera(d);
         let theta = p[2].clamp(-1.0, 1.0).acos();
         let phi = p[1].atan2(p[0]).rem_euclid(std::f64::consts::TAU);
@@ -59,11 +64,13 @@ impl FusionMaps {
         let (r0, c0) = (r.floor() as usize, c.floor() as usize);
         let (fr, fc) = ((r - r0 as f64) as f32, (c - c0 as f64) as f32);
         let r1 = (r0 + 1).min(H - 1);
-        let at = |r: usize, c: usize| self.gain[l][r * W + c % W];
-        std::array::from_fn(|k| {
-            let top = at(r0, c0)[k] * (1.0 - fc) + at(r0, c0 + 1)[k] * fc;
-            let bottom = at(r1, c0)[k] * (1.0 - fc) + at(r1, c0 + 1)[k] * fc;
-            top * (1.0 - fr) + bottom * fr
+        std::array::from_fn(|l| {
+            let at = |r: usize, c: usize| self.gain[l][r * W + c % W];
+            std::array::from_fn(|k| {
+                let top = at(r0, c0)[k] * (1.0 - fc) + at(r0, c0 + 1)[k] * fc;
+                let bottom = at(r1, c0)[k] * (1.0 - fc) + at(r1, c0 + 1)[k] * fc;
+                top * (1.0 - fr) + bottom * fr
+            })
         })
     }
 }
