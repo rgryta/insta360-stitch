@@ -90,6 +90,17 @@ fn maps_dict<'py>(py: Python<'py>, maps: &MapBytes) -> PyResult<Bound<'py, PyDic
     Ok(dict)
 }
 
+/// Runs `work` and turns a panic into ``RuntimeError``, as the async forms do. Without it, pyo3 raises
+/// ``PanicException``, which is not an ``Exception``, and ``except Exception`` does not catch it.
+fn guarded<T>(work: impl FnOnce() -> core::Result<T>) -> PyResult<T> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+        Ok(result) => result.map_err(to_py),
+        Err(_) => Err(PyRuntimeError::new_err(
+            "internal error: the stitcher panicked",
+        )),
+    }
+}
+
 /// Runs `work` on a new thread and waits for its result without the event loop.
 /// When the result is ready, the waker continues the coroutine on the event loop.
 async fn on_worker<T, F>(work: F) -> PyResult<T>
@@ -140,7 +151,7 @@ impl Insta360File {
     /// Reads the trailer. The read and the level rotation release the GIL.
     #[new]
     fn new(py: Python<'_>, path: PathBuf) -> PyResult<Self> {
-        py.detach(|| Insta360File::read(path)).map_err(to_py)
+        py.detach(|| guarded(|| Insta360File::read(path)))
     }
 
     /// The async form of the constructor. The event loop does not wait while the trailer is read.
@@ -173,8 +184,7 @@ impl Insta360File {
         self.stitcher.trailer.offset_state
     }
 
-    /// Is ``True`` for a ``PUREVIDEO`` (night) recording: the camera already filters its noise in time, and
-    /// ``Denoiser`` is then too strong.
+    /// Is ``True`` for a ``PUREVIDEO`` (night) recording: the camera already filters its noise in time.
     #[getter]
     fn is_pure_video(&self) -> bool {
         self.stitcher.trailer.is_pure_video()
@@ -185,6 +195,14 @@ impl Insta360File {
     #[getter]
     fn iso(&self) -> Option<u32> {
         self.stitcher.trailer.iso
+    }
+
+    /// The denoise setting of Insta360 Studio for this video, as ``(knee, limit)``, for
+    /// ``Denoiser(width, height, strength, settings)``. ``lens_size`` is the width of a lens stream of the file,
+    /// ``fps`` its frame rate.
+    fn denoise_settings(&self, lens_size: usize, fps: f64) -> (f32, i32) {
+        let s = self.stitcher.trailer.denoise_settings(lens_size, fps);
+        (s.knee, s.limit)
     }
 
     /// The width and height of the preview, or ``None`` if the trailer has no preview.
@@ -218,9 +236,8 @@ impl Insta360File {
     ) -> PyResult<Bound<'py, PyBytes>> {
         check_contiguous(&raw)?;
         let raw = bytes_of(&raw);
-        let out = py
-            .detach(|| photo(&self.stitcher, raw, width, height, channels, None))
-            .map_err(to_py)?;
+        let out =
+            py.detach(|| guarded(|| photo(&self.stitcher, raw, width, height, channels, None)))?;
         Ok(PyBytes::new(py, &out))
     }
 
@@ -259,9 +276,8 @@ impl Insta360File {
         check_contiguous(&raw)?;
         let raw = bytes_of(&raw);
         let band = Some((first_row, rows));
-        let out = py
-            .detach(|| photo(&self.stitcher, raw, width, height, channels, band))
-            .map_err(to_py)?;
+        let out =
+            py.detach(|| guarded(|| photo(&self.stitcher, raw, width, height, channels, band)))?;
         Ok(PyBytes::new(py, &out))
     }
 
@@ -298,9 +314,8 @@ impl Insta360File {
         lens_height: usize,
         width: Option<usize>,
     ) -> PyResult<Bound<'py, PyDict>> {
-        let maps = py
-            .detach(|| map_bytes(&self.stitcher, lens_width, lens_height, width))
-            .map_err(to_py)?;
+        let maps =
+            py.detach(|| guarded(|| map_bytes(&self.stitcher, lens_width, lens_height, width)))?;
         maps_dict(py, &maps)
     }
 
@@ -367,11 +382,25 @@ struct Denoiser {
 #[pymethods]
 impl Denoiser {
     /// A denoise for frames of ``width`` x ``height`` pixels (even, at least 64). ``strength`` multiplies the knee and
-    /// the limit of the filter.
+    /// the limit of the filter. ``settings`` (from ``Insta360File.denoise_settings``) is the setting of Studio;
+    /// without it, a fixed setting near Studio for a normal 8K video.
     #[new]
-    #[pyo3(signature = (width, height, strength = 1.0))]
-    fn new(width: usize, height: usize, strength: f32) -> PyResult<Self> {
-        let denoiser = core::Denoiser::new(width, height, strength).map_err(to_py)?;
+    #[pyo3(signature = (width, height, strength = 1.0, settings = None))]
+    fn new(
+        width: usize,
+        height: usize,
+        strength: f32,
+        settings: Option<(f32, i32)>,
+    ) -> PyResult<Self> {
+        let denoiser = match settings {
+            None => core::Denoiser::new(width, height, strength),
+            Some((knee, limit)) => core::Denoiser::with_settings(
+                width,
+                height,
+                core::DenoiseSettings { knee, limit }.scaled(strength),
+            ),
+        }
+        .map_err(to_py)?;
         Ok(Denoiser {
             frame_bytes: denoiser.frame_bytes(),
             inner: Arc::new(Mutex::new(denoiser)),
@@ -395,9 +424,7 @@ impl Denoiser {
         check_contiguous(&frame)?;
         let _busy = Busy::acquire(&self.busy)?;
         let frame = bytes_of(&frame);
-        let out = py
-            .detach(|| denoise_step(&self.inner, Some(frame)))
-            .map_err(to_py)?;
+        let out = py.detach(|| guarded(|| denoise_step(&self.inner, Some(frame))))?;
         Ok(out.map(|out| PyBytes::new(py, &out)))
     }
 
@@ -421,9 +448,7 @@ impl Denoiser {
     /// Call it until it gives ``None``. It releases the GIL.
     fn finish<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyBytes>>> {
         let _busy = Busy::acquire(&self.busy)?;
-        let out = py
-            .detach(|| denoise_step(&self.inner, None))
-            .map_err(to_py)?;
+        let out = py.detach(|| guarded(|| denoise_step(&self.inner, None)))?;
         Ok(out.map(|out| PyBytes::new(py, &out)))
     }
 
@@ -449,8 +474,7 @@ impl Denoiser {
 /// It refuses a fragmented MP4 file.
 #[pyfunction]
 fn add_spherical_metadata(py: Python<'_>, input: PathBuf, output: PathBuf) -> PyResult<()> {
-    py.detach(|| core::write_spherical_mp4_file(&input, &output))
-        .map_err(to_py)
+    py.detach(|| guarded(|| core::write_spherical_mp4_file(&input, &output)))
 }
 
 /// The async form of ``add_spherical_metadata``. The event loop does not wait while the file is copied.
@@ -459,8 +483,8 @@ async fn add_spherical_metadata_async(input: PathBuf, output: PathBuf) -> PyResu
     on_worker(move || core::write_spherical_mp4_file(&input, &output)).await
 }
 
-/// The strength of ``Denoiser`` that is close to Insta360 Studio for a video with this ISO: 1 at 100 or less, plus 1
-/// for each factor of 4, at most 4. It is the default of the command line tool for a video with a manual ISO.
+/// An older rule for the strength of ``Denoiser`` with a manual ISO: 1 at 100 or less, plus 1 for each factor of 4,
+/// at most 4. ``Insta360File.denoise_settings`` gives the setting of Studio, which the command line tool uses.
 #[pyfunction]
 fn strength_for_iso(iso: u32) -> f32 {
     core::strength_for_iso(iso)

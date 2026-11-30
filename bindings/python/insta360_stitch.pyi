@@ -38,10 +38,16 @@ class Insta360File:
         """The state of the lens guard or accessory: 0 = none, 5 = premium guard."""
     @property
     def is_pure_video(self) -> bool:
-        """Is ``True`` for a ``PUREVIDEO`` (night) recording: the camera already filters its noise in time, and ``Denoiser`` is then too strong."""
+        """Is ``True`` for a ``PUREVIDEO`` (night) recording: the camera already filters its noise in time."""
     @property
     def iso(self) -> int | None:
         """The ISO that was set by hand on the camera, or ``None`` for auto exposure (the camera does not write the ISO then)."""
+    def denoise_settings(self, lens_size: int, fps: float) -> tuple[float, int]:
+        """The denoise setting of Insta360 Studio for this video, as ``(knee, limit)``.
+
+        Give it to ``Denoiser(width, height, strength, settings)``. ``lens_size`` is the width of a lens stream of the
+        file, ``fps`` its frame rate. The setting follows the recording mode, the frame size and the ISO.
+        """
     @property
     def preview_size(self) -> tuple[int, int] | None:
         """The width and height of the preview, or ``None`` if the trailer has no preview."""
@@ -101,10 +107,10 @@ def add_spherical_metadata(input: str | PathLike[str], output: str | PathLike[st
     """
 
 def strength_for_iso(iso: int) -> float:
-    """The strength of ``Denoiser`` that is close to Insta360 Studio for a video with this ISO.
+    """An older rule for the strength of ``Denoiser`` with a manual ISO.
 
-    It is 1 at an ISO of 100 or less, plus 1 for each factor of 4, at most 4. It is the default of the command line
-    tool for a video with a manual ISO.
+    It is 1 at an ISO of 100 or less, plus 1 for each factor of 4, at most 4. ``Insta360File.denoise_settings`` gives
+    the setting of Studio, which the command line tool uses.
     """
 
 def camera_utc_offset_minutes(local_time: str, utc_unix_seconds: int) -> int | None:
@@ -123,11 +129,14 @@ class Denoiser:
     a call during another call raises ``ValueError``.
     """
 
-    def __init__(self, width: int, height: int, strength: float = 1.0) -> None:
+    def __init__(
+        self, width: int, height: int, strength: float = 1.0, settings: tuple[float, int] | None = None
+    ) -> None:
         """A denoise for frames of ``width`` x ``height`` pixels (even, at least 64).
 
-        ``strength`` multiplies the knee and the limit of the filter. It raises ``ValueError`` for a wrong size or
-        strength.
+        ``settings`` (from ``Insta360File.denoise_settings``) is the setting of Studio; without it, a fixed setting
+        near Studio for a normal 8K video. ``strength`` multiplies the knee and the limit of the filter. It raises
+        ``ValueError`` for a wrong size, strength or setting.
         """
     @property
     def frame_bytes(self) -> int:

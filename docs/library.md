@@ -65,14 +65,16 @@ for (let last; (last = await denoiser.finish()); ) encode(last);
 Await each call before the next call: a call during another call is an error, because the frames have an order. Each
 call uses a thread of the libuv pool. The optional third argument is the strength (1 by default).
 
-Insta360 Studio filters a video with a high ISO more strongly. If you set the ISO by hand on the camera, `file.iso`
-gives it, and `strengthForIso` gives the strength that is close to Studio: 1 at an ISO of 100 or less, 2 at 400, 3 at
-1600 and 4 at 6400 (at most 4). With auto exposure, `file.iso` is `null`: use 1, as the CLI does.
+Insta360 Studio sets the filter from the recording mode, the frame size and the ISO. `file.denoiseSettings(lensSize,
+fps)` gives the same setting (`lensSize` is the width of a lens stream of the file), as the CLI uses it. Give it as
+the fourth argument; the third argument (the strength) then multiplies it.
 
 ```js
-const strength = file.iso === null ? 1 : strengthForIso(file.iso); // file is an Insta360File
-const denoiser = new Denoiser(7680, 3840, strength);
+const settings = file.denoiseSettings(3840, 29.97); // file is an Insta360File
+const denoiser = new Denoiser(7680, 3840, 1, settings);
 ```
+
+`strengthForIso` is an older rule for a manual ISO. It is less near to Studio than `denoiseSettings`.
 
 ## Python
 
@@ -131,16 +133,16 @@ while (last := denoiser.finish()) is not None:
 same time: a call during another call raises `ValueError`, because the frames have an order. The optional third
 argument is the strength (1 by default).
 
-Insta360 Studio filters a video with a high ISO more strongly. If you set the ISO by hand on the camera, `file.iso`
-gives it, and `strength_for_iso` gives the strength that is close to Studio: 1 at an ISO of 100 or less, 2 at 400, 3
-at 1600 and 4 at 6400 (at most 4). With auto exposure, `file.iso` is `None`: use 1, as the CLI does.
+Insta360 Studio sets the filter from the recording mode, the frame size and the ISO.
+`file.denoise_settings(lens_size, fps)` gives the same setting as `(knee, limit)` (`lens_size` is the width of a lens
+stream of the file), as the CLI uses it. Give it as `settings`; `strength` then multiplies it.
 
 ```python
-from insta360_stitch import strength_for_iso
-
-strength = 1.0 if file.iso is None else strength_for_iso(file.iso)  # file is an Insta360File
-denoiser = Denoiser(7680, 3840, strength)
+settings = file.denoise_settings(3840, 29.97)  # file is an Insta360File
+denoiser = Denoiser(7680, 3840, settings=settings)
 ```
+
+`strength_for_iso` is an older rule for a manual ISO. It is less near to Studio than `denoise_settings`.
 
 ## Kotlin
 
@@ -222,10 +224,11 @@ The calls must be one after the other: a call during another call throws `Illega
 frames have an order. The optional third argument is the strength (1 by default). A `Denoiser` holds native memory:
 close it after use.
 
-Insta360 Studio filters a video with a high ISO more strongly. If you set the ISO by hand on the camera, `file.iso`
-gives it (an `Int`, in Java an `Integer`), and `strengthForIso` gives the strength that is close to Studio: 1 at an ISO
-of 100 or less, 2 at 400, 3 at 1600 and 4 at 6400 (at most 4). With auto exposure, `file.iso` is `null`: use 1, as the
-CLI does. `iso` and `strengthForIso` are on iOS too.
+If you set the ISO by hand on the camera, `file.iso` gives it (an `Int`, in Java an `Integer`), and `strengthForIso`
+gives a strength for it: 1 at an ISO of 100 or less, 2 at 400, 3 at 1600 and 4 at 6400 (at most 4). With auto
+exposure, `file.iso` is `null`: use 1. This is an older rule. The CLI, Node and Python use the setting of Studio for
+the recording mode, the frame size and the ISO, which the Kotlin library does not have yet. `iso` and
+`strengthForIso` are on iOS too.
 
 ```kotlin
 val strength = file.iso?.let(::strengthForIso) ?: 1f // file is an Insta360File

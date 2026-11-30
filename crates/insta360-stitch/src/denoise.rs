@@ -29,7 +29,8 @@ use rayon::prelude::*;
 
 use crate::error::{invalid, Result};
 
-/// The strength of the denoise for a clip that the user recorded with a manual ISO.
+/// The strength of the denoise for a clip that the user recorded with a manual ISO. This is an older rule:
+/// [`DenoiseSettings::studio`] gives the setting of Studio, which the CLI uses.
 ///
 /// Insta360 Studio filters a clip with a high ISO more strongly. We compared our output with Studio exports of one
 /// still scene at ISO 100, 400, 1600 and 6400: the noise in flat areas comes nearer to the noise of Studio when the
@@ -695,7 +696,7 @@ impl Denoiser {
         {
             return invalid(format!("the denoise needs an even frame size of at least {} pixels, not {width} x {height}", 4 * BLOCK));
         }
-        if !(settings.knee > 0.0 && settings.knee <= 256.0 && settings.limit >= 1) {
+        if !(settings.knee > 0.0 && settings.knee.is_finite() && settings.limit >= 1) {
             return invalid(format!("the denoise settings are not valid: {settings:?}"));
         }
         Ok(Denoiser {
@@ -1070,6 +1071,24 @@ mod tests {
             );
             last = strength;
         }
+    }
+
+    #[test]
+    fn a_strong_setting_of_a_high_iso_is_valid() {
+        // ISO 5000 (knee 28.1) with the largest strength of the CLI: a knee above 255 gives every near pixel the
+        // full weight, and the filter still works.
+        let settings = DenoiseSettings::studio(None, 7680, true, 30.0, Some(5000)).scaled(16.0);
+        assert!(settings.knee > 255.0);
+        assert!(Denoiser::with_settings(W, H, settings).is_ok());
+        assert!(Denoiser::with_settings(
+            W,
+            H,
+            DenoiseSettings {
+                knee: f32::INFINITY,
+                limit: 4
+            }
+        )
+        .is_err());
     }
 
     #[test]

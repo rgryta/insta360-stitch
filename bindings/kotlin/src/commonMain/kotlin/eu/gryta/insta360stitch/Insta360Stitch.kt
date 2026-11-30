@@ -10,9 +10,9 @@ package eu.gryta.insta360stitch
 expect suspend fun addSphericalMetadata(input: String, output: String)
 
 /**
- * The `strength` of [Denoiser] that is close to Insta360 Studio for a video with this [iso] (see [Insta360File.iso]):
- * 1 at 100 or less, plus 1 for each factor of 4, at most 4. It is the default of the command line tool for a video with
- * a manual ISO.
+ * An older rule for the `strength` of [Denoiser] with a manual [iso] (see [Insta360File.iso]): 1 at 100 or less, plus
+ * 1 for each factor of 4, at most 4. The command line tool now uses the setting of Insta360 Studio for the recording
+ * mode, the frame size and the ISO.
  */
 expect fun strengthForIso(iso: Int): Float
 
