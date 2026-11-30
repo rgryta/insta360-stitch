@@ -412,6 +412,24 @@ fn decode_photo(path: &Path) -> Result<image::RgbImage> {
     Ok(decoded)
 }
 
+/// Refuses an output that is the input, or that has the extension of a camera file: a slip of the keyboard must not
+/// replace a recording.
+fn check_output(input: &Path, output: &Path) -> Result<()> {
+    check_different_files(input, output)?;
+    let extension = output.extension().and_then(|e| e.to_str()).unwrap_or("");
+    if ["insv", "insp", "lrv"]
+        .iter()
+        .any(|e| extension.eq_ignore_ascii_case(e))
+    {
+        return Err(format!(
+            "the output {} has the extension of a camera file; give a .jpg or .mp4 output",
+            output.display()
+        )
+        .into());
+    }
+    Ok(())
+}
+
 fn photo(
     input: &Path,
     output: &Path,
@@ -419,7 +437,7 @@ fn photo(
     level_from: Option<&Path>,
     bracket: &[PathBuf],
 ) -> Result<()> {
-    check_different_files(input, output)?;
+    check_output(input, output)?;
     for other in bracket {
         check_different_files(other, output)
             .map_err(|_| "the output must be a different file than the --bracket photos")?;
@@ -494,7 +512,7 @@ fn photo(
 }
 
 fn preview(input: &Path, output: &Path) -> Result<()> {
-    check_different_files(input, output)?;
+    check_output(input, output)?;
     let mut reader = BufReader::new(File::open(input)?);
     let trailer = read_trailer(&mut reader)?;
     let preview = read_preview(&mut reader, &trailer)?;
@@ -740,6 +758,8 @@ fn probe(ffprobe: &str, input: &Path) -> Result<Probe> {
         .args(["-v", "error", "-select_streams", "v", "-show_entries"])
         .arg("stream=width,height,r_frame_rate,nb_frames,color_space,color_primaries,color_transfer,color_range:format=duration")
         .args(["-of", "compact=p=0"])
+        // With -i, a path that starts with "-" is a file, not an option.
+        .arg("-i")
         .arg(input)
         .output()?;
     if !out.status.success() {
@@ -1247,12 +1267,17 @@ fn encoder_command(
         .args(["-map_metadata", "1"])
         .args(encoder_args(options, probe))
         // ffmpeg writes moov at the end. finish_video moves it to the start and adds the 360 video metadata.
-        .arg(stitched);
+        // "file:" makes a path that starts with "-" a file, not an option.
+        .arg({
+            let mut path = std::ffi::OsString::from("file:");
+            path.push(stitched);
+            path
+        });
     command
 }
 
 fn video(input: &Path, output: &Path, options: &VideoOptions, flow_threads: usize) -> Result<()> {
-    check_different_files(input, output)?;
+    check_output(input, output)?;
     let mut reader = BufReader::new(File::open(input)?);
     let trailer = read_trailer(&mut reader)?;
     let probe = probe(&options.ffprobe, input)?;
@@ -2141,6 +2166,19 @@ mod tests {
         assert_eq!(args.iter().filter(|a| *a == "-color_range").count(), 1);
         // The audio of an X5 clip ends before the last frame: -shortest would remove the last frames.
         assert!(!args.iter().any(|a| a == "-shortest"), "{args:?}");
+        // The output is the last argument, as a file: a folder name with "-" first is not an option.
+        assert_eq!(args.last().unwrap(), "file:out.mp4");
+    }
+
+    #[test]
+    fn the_output_must_not_be_the_input_or_a_camera_file() {
+        let dir = std::env::temp_dir();
+        let input = dir.join("VID_1_00_001.insv");
+        assert!(check_output(&input, &dir.join("out.mp4")).is_ok());
+        assert!(check_output(&input, &input).is_err());
+        for other in ["VID_2_00_002.insv", "IMG_1.INSP", "LRV_1_01_001.lrv"] {
+            assert!(check_output(&input, &dir.join(other)).is_err(), "{other}");
+        }
     }
 
     #[test]
