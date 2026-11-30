@@ -6,6 +6,9 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** The setting of [Denoiser]: the knee and the limit, in levels. See [Insta360File.denoiseSettings]. */
+data class DenoiseSettings(val knee: Float, val limit: Int)
+
 /**
  * The block denoise of a stitched video: the temporal filter of Insta360 Studio. Push the frames in order and take
  * the filtered frames in the same order.
@@ -25,15 +28,25 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * @param width the width of a frame in pixels (even, at least 64).
  * @param height the height of a frame in pixels (even, at least 64).
- * @param strength multiplies the knee and the limit of the filter; 1 is the setting of the library.
- * @throws IllegalArgumentException if the size or the strength is wrong.
+ * @param strength multiplies the knee and the limit of the filter; the default is 1.
+ * @param settings the setting of Insta360 Studio ([Insta360File.denoiseSettings]); without it, a fixed setting near
+ *   Studio for a normal 8K video.
+ * @throws IllegalArgumentException if the size, the strength or the setting is wrong.
  */
 class Denoiser @JvmOverloads constructor(
     val width: Int,
     val height: Int,
     strength: Float = 1.0f,
+    settings: DenoiseSettings? = null,
 ) : AutoCloseable {
-    private val handle = NativeHandle(Native.denoiserNew(width, height, strength), "denoiser", Native::denoiserFree)
+    private val handle = NativeHandle(
+        when (settings) {
+            null -> Native.denoiserNew(width, height, strength)
+            else -> Native.denoiserWithSettings(width, height, strength, settings.knee, settings.limit)
+        },
+        "denoiser",
+        Native::denoiserFree,
+    )
     private val cleanable = cleaner.register(this, handle)
     private val busy = AtomicBoolean(false)
 

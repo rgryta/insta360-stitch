@@ -224,16 +224,17 @@ The calls must be one after the other: a call during another call throws `Illega
 frames have an order. The optional third argument is the strength (1 by default). A `Denoiser` holds native memory:
 close it after use.
 
-If you set the ISO by hand on the camera, `file.iso` gives it (an `Int`, in Java an `Integer`), and `strengthForIso`
-gives a strength for it: 1 at an ISO of 100 or less, 2 at 400, 3 at 1600 and 4 at 6400 (at most 4). With auto
-exposure, `file.iso` is `null`: use 1. This is an older rule. The CLI, Node and Python use the setting of Studio for
-the recording mode, the frame size and the ISO, which the Kotlin library does not have yet. `iso` and
-`strengthForIso` are on iOS too.
+Insta360 Studio sets the filter from the recording mode, the frame size and the ISO. `file.denoiseSettings(lensSize,
+fps)` gives the same setting (`lensSize` is the width of a lens stream of the file), as the CLI uses it. Give it as
+the fourth argument; the third argument (the strength) then multiplies it. The denoiser is on the JVM and Android.
 
 ```kotlin
-val strength = file.iso?.let(::strengthForIso) ?: 1f // file is an Insta360File
-val denoiser = Denoiser(7680, 3840, strength)
+val settings = file.denoiseSettings(3840, 29.97) // file is an Insta360File
+val denoiser = Denoiser(7680, 3840, 1f, settings)
 ```
+
+`strengthForIso` (with `file.iso`, an `Int`, in Java an `Integer`) is an older rule for a manual ISO. It is less near
+to Studio than `denoiseSettings`. `iso` and `strengthForIso` are on iOS too.
 
 ## Java
 

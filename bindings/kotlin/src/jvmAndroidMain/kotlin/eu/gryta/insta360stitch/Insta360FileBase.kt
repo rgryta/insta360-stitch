@@ -31,6 +31,14 @@ abstract class Insta360FileBase internal constructor(value: Long) : AutoCloseabl
     val offsetState: Int get() = handle.use { Native.offsetState(it) }
     val isPureVideo: Boolean get() = handle.use { Native.isPureVideo(it) }
     val iso: Int? get() = handle.use { Native.iso(it) }.takeIf { it > 0 }
+
+    /**
+     * The denoise setting of Insta360 Studio for this video, for `Denoiser(width, height, strength, settings)`.
+     * [lensSize] is the width of a lens stream of the file, [fps] its frame rate. The setting follows the recording
+     * mode, the frame size and the ISO.
+     */
+    fun denoiseSettings(lensSize: Int, fps: Double): DenoiseSettings =
+        handle.use { Native.denoiseSettings(it, lensSize, fps) }.let { DenoiseSettings(it[0], it[1].toInt()) }
     val previewSize: Size? get() = handle.use { Native.previewSize(it) }?.let { Size(it[0], it[1]) }
 
     @JvmSynthetic
