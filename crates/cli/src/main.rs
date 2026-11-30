@@ -779,6 +779,9 @@ fn parse_probe(text: &str) -> Result<Probe> {
         (Some(a), Some(b)) => a.min(b),
         _ => return Err("ffprobe gives no frame count for the lens streams".into()),
     };
+    if frame_count == 0 {
+        return Err("the lens streams have no frames".into());
+    }
     let mut colour_args = Vec::new();
     for (key, option) in [
         ("color_space", "-colorspace"),
@@ -1066,6 +1069,14 @@ fn stabilization_for(requested: Option<StabilizationArg>, time_shift: bool) -> S
 
 /// Gives the frame rotations of `mode`. Lock and follow need orientations from the IMU stream. Without them,
 /// the video uses off, with a warning.
+/// The IMU data, or no data if the file has none (the "unsupported" error). Other errors stop the command.
+fn imu_or_empty(imu: insta360_stitch::Result<Imu>) -> Result<Imu> {
+    match imu {
+        Err(insta360_stitch::Error::Unsupported(_)) => Ok(Imu::default()),
+        imu => Ok(imu?),
+    }
+}
+
 fn stabilize<T>(
     mode: Stabilization,
     rotations: impl Fn(Stabilization) -> insta360_stitch::Result<Vec<T>>,
@@ -1250,23 +1261,26 @@ fn video(input: &Path, output: &Path, options: &VideoOptions, flow_threads: usiz
     // trailer for its orientation.
     let imu = match (mode, rolling) {
         // The Bullet Time view needs the level of each frame.
-        _ if options.bullet_time_view || cut_bullet_time => {
-            read_imu(&mut reader, &stitcher.trailer)?
-        }
-        (Stabilization::Off, false) => Imu::default(),
-        // Without IMU data, the video has no rolling shutter correction; a read error stops the command.
-        (Stabilization::Off, true) => match read_imu(&mut reader, &stitcher.trailer) {
-            Err(insta360_stitch::Error::Unsupported(_)) => Imu::default(),
-            imu => imu?,
-        },
-        _ => read_imu(&mut reader, &stitcher.trailer)?,
+        _ if options.bullet_time_view => read_imu(&mut reader, &stitcher.trailer)?,
+        (Stabilization::Off, false) if !cut_bullet_time => Imu::default(),
+        // Without IMU data, the video has no stabilization (`stabilize` shows a warning), no rolling shutter
+        // correction and no Bullet Time cut. A read error stops the command.
+        _ => imu_or_empty(read_imu(&mut reader, &stitcher.trailer))?,
     };
     let (mode, mut rotations) = stabilize(mode, |mode| {
         stitcher.frame_motions(&imu, probe.frame_count, probe.fps, mode, rolling)
     })?;
     let levels = match flat.is_some() || cut_bullet_time {
         true => {
-            stitcher.frame_rotations(&imu, probe.frame_count, probe.fps, Stabilization::Lock)?
+            match stitcher.frame_rotations(&imu, probe.frame_count, probe.fps, Stabilization::Lock)
+            {
+                // The cut is a default, not a request: without the level of the frames, the clip is not cut.
+                Err(insta360_stitch::Error::Unsupported(why)) if flat.is_none() => {
+                    eprintln!("insta360-stitch: {why}. The Bullet Time clip is not cut");
+                    Vec::new()
+                }
+                levels => levels?,
+            }
         }
         false => Vec::new(),
     };
@@ -1323,6 +1337,17 @@ fn video(input: &Path, output: &Path, options: &VideoOptions, flow_threads: usiz
     let folder = new_temp_folder(parent)?;
     let stitched = folder.join("stitched.mp4");
     let result = (|| -> Result<()> {
+        // All the steps that can fail on the arguments run before ffmpeg starts: an error after the start leaves
+        // the two processes running.
+        let denoiser = options
+            .denoise
+            .then(|| Denoiser::with_settings(frames.width(), frames.height(), denoise))
+            .transpose()?;
+        // The seam flow of the next frame runs on its own threads while the stitch uses the global pool. In one
+        // pool, its work waits for the stitch, and the two steps do not overlap.
+        let flow_pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(flow_threads)
+            .build()?;
         let mut decoder = decoder_command(options, &probe, lens_size, band, input, range)
             .stdout(Stdio::piped())
             .spawn()?;
@@ -1339,18 +1364,11 @@ fn video(input: &Path, output: &Path, options: &VideoOptions, flow_threads: usiz
         .spawn()?;
         let decoded = decoder.stdout.take().ok_or("no decoder output")?;
         let encoded = BufWriter::new(encoder.stdin.take().ok_or("no encoder input")?);
-        let encoded: Box<dyn Write + Send> = if options.denoise {
-            let denoiser = Denoiser::with_settings(frames.width(), frames.height(), denoise)?;
-            Box::new(DenoiseWriter::new(encoded, denoiser))
-        } else {
-            Box::new(encoded)
+        let encoded: Box<dyn Write + Send> = match denoiser {
+            Some(denoiser) => Box::new(DenoiseWriter::new(encoded, denoiser)),
+            None => Box::new(encoded),
         };
 
-        // The seam flow of the next frame runs on its own threads while the stitch uses the global pool. In one
-        // pool, its work waits for the stitch, and the two steps do not overlap.
-        let flow_pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(flow_threads)
-            .build()?;
         // The colour fusion converts the frames to RGB as full-range BT.709, as the X5 records.
         let color_fusion = !options.no_color_fusion && probe.full_range;
         if !options.no_color_fusion && !probe.full_range {
@@ -1925,6 +1943,8 @@ mod tests {
             "width=1920|height=3840|r_frame_rate=24/1|nb_frames=80\n".repeat(2),
             "width=64|height=64|r_frame_rate=0/1|nb_frames=5\n".repeat(2),
             "width=64|height=64|r_frame_rate=24/1|nb_frames=N/A\n".repeat(2),
+            // An aborted recording: no frames.
+            "width=64|height=64|r_frame_rate=24/1|nb_frames=0\n".repeat(2),
         ] {
             assert!(parse_probe(&bad).is_err(), "{bad}");
         }
@@ -2603,6 +2623,17 @@ mod tests {
         assert!(stabilize(Stabilization::Follow, rotations(invalid)).is_err());
         let lock = stabilize(Stabilization::Lock, |_| Ok(vec![IDENTITY; 2])).unwrap();
         assert_eq!(lock.0, Stabilization::Lock);
+    }
+
+    #[test]
+    fn a_file_without_imu_data_gives_no_imu_data_and_other_errors_stop() {
+        let none = imu_or_empty(Err(insta360_stitch::Error::Unsupported(
+            "no IMU record in trailer".into(),
+        )))
+        .unwrap();
+        assert!(none.is_empty());
+        let io = std::io::Error::other("disk");
+        assert!(imu_or_empty(Err(insta360_stitch::Error::Io(io))).is_err());
     }
 
     #[test]
