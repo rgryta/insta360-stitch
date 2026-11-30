@@ -10,10 +10,9 @@ use image::{ImageFormat, ImageReader};
 use insta360_stitch::math::{apply, cross, dot, mul, norm, normalize, transpose, Mat3, IDENTITY};
 use insta360_stitch::{
     band_offset, check_different_files, check_photo_layout, merge_bracket, preview_rgb, read_imu,
-    read_preview, read_trailer, stitch_photo_band_with, strength_for_iso,
-    uses_recorded_frame_times, write_spherical_mp4_file, Denoiser, FrameFlow, FrameFusion,
-    FrameRotation, Image, Imu, LensModel, PhotoSeam, Stabilization, Stitcher, Trailer,
-    MAX_VIDEO_WIDTH,
+    read_preview, read_trailer, stitch_photo_band_with, uses_recorded_frame_times,
+    write_spherical_mp4_file, DenoiseSettings, Denoiser, FrameFlow, FrameFusion, FrameRotation,
+    Image, Imu, LensModel, PhotoSeam, Stabilization, Stitcher, Trailer, MAX_VIDEO_WIDTH,
 };
 use jpeg_encoder::{rgb_to_ycbcr, Encoder, ImageBuffer, JpegColorType};
 
@@ -576,10 +575,22 @@ fn parse_strength(text: &str) -> std::result::Result<f32, String> {
     }
 }
 
-/// The strength of the denoise: the one that the user asked for, else the one for the ISO that the user set by hand,
-/// else 1.
-fn denoise_strength_for(requested: Option<f32>, iso: Option<u32>) -> f32 {
-    requested.unwrap_or_else(|| iso.map_or(1.0, strength_for_iso))
+/// The denoise setting of Studio for the recording, with the knee and the limit multiplied by the strength that the
+/// user asked for (default 1).
+fn denoise_settings_for(
+    requested: Option<f32>,
+    trailer: &Trailer,
+    lens_size: usize,
+    fps: f64,
+) -> DenoiseSettings {
+    DenoiseSettings::studio(
+        trailer.sub_media_type,
+        2 * lens_size,
+        trailer.hdr_mode == Some(1),
+        fps,
+        trailer.iso,
+    )
+    .scaled(requested.unwrap_or(1.0))
 }
 
 /// The tolerance of the time range, in seconds. Studio uses the same value.
@@ -1294,18 +1305,16 @@ fn video(input: &Path, output: &Path, options: &VideoOptions, flow_threads: usiz
         eprintln!("insta360-stitch: the file does not have the time of all frames, the frame times use the frame rate");
     }
     drop(imu);
-    if options.denoise && stitcher.trailer.is_pure_video() {
-        eprintln!("insta360-stitch: this is a PUREVIDEO (night) recording, the camera already filters its noise in time; --denoise is then too strong");
-    }
-
-    let denoise_strength = denoise_strength_for(options.denoise_strength, stitcher.trailer.iso);
-    if let (true, None, Some(iso)) = (
-        options.denoise,
+    let denoise = denoise_settings_for(
         options.denoise_strength,
-        stitcher.trailer.iso,
-    ) {
+        &stitcher.trailer,
+        probe.lens_size,
+        probe.fps,
+    );
+    if options.denoise {
         eprintln!(
-            "insta360-stitch: denoise strength {denoise_strength:.1} for the ISO {iso} that was set on the camera (--denoise-strength changes it)"
+            "insta360-stitch: denoise as Studio: knee {:.1} levels, limit {} levels",
+            denoise.knee, denoise.limit
         );
     }
 
@@ -1336,7 +1345,7 @@ fn video(input: &Path, output: &Path, options: &VideoOptions, flow_threads: usiz
         let decoded = decoder.stdout.take().ok_or("no decoder output")?;
         let encoded = BufWriter::new(encoder.stdin.take().ok_or("no encoder input")?);
         let encoded: Box<dyn Write + Send> = if options.denoise {
-            let denoiser = Denoiser::new(frames.width(), frames.height(), denoise_strength)?;
+            let denoiser = Denoiser::with_settings(frames.width(), frames.height(), denoise)?;
             Box::new(DenoiseWriter::new(encoded, denoiser))
         } else {
             Box::new(encoded)
@@ -2018,14 +2027,6 @@ mod tests {
         assert!(parse(&["--studio-encode", "--preset", "fast"]).is_ok());
         assert!(parse(&["--studio-encode", "--encoder", "libx264"]).is_err());
         assert!(parse(&["--studio-encode", "--crf", "18"]).is_err());
-    }
-
-    #[test]
-    fn the_denoise_strength_is_the_requested_one_else_the_one_for_the_manual_iso_else_1() {
-        assert_eq!(denoise_strength_for(Some(2.5), Some(6400)), 2.5);
-        assert_eq!(denoise_strength_for(Some(2.5), None), 2.5);
-        assert!((denoise_strength_for(None, Some(1600)) - 3.0).abs() < 1e-4);
-        assert_eq!(denoise_strength_for(None, None), 1.0);
     }
 
     #[test]

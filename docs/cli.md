@@ -211,22 +211,22 @@ block of 16 x 16 pixels finds where the block moved, and a pixel gets less weigh
 the pixel of the frame itself. A block that does not match gets no weight. The result stays within 4 levels of
 the original pixel.
 
-- Insta360 Studio filters the clips that the camera has not filtered in time. The CLI does not check this: it
-  filters when you ask. Do not use it for a clip that the camera filters in time (the `PUREVIDEO` mode of a night
-  video): Studio filters such a clip only a little, and `--denoise` is then too strong. The CLI shows a warning when
-  you use `--denoise` on such a clip (`info` shows the `subMediaType` of the file: 20 is `PUREVIDEO`).
-- The default strength is 1. We tuned it on five X5 clips (8K at 24 and 30 fps, 5.7K, 4K at 120 fps, and a night
-  clip). Studio filters a video with a high ISO more strongly. If you set the ISO by hand (manual exposure), the
-  CLI takes the strength from it and shows both numbers: 1 at ISO 100 or less, 2 at ISO 400, 3 at ISO 1600 and 4
-  at ISO 6400 (and 4 above that), and the values between follow the same line against the logarithm of the ISO.
-  With automatic exposure the camera does not give the ISO of the frames (`info` shows `iso` as `null`), thus the
-  strength is 1. `--denoise-strength` sets the strength: a factor of the default, more than 0 and at most 16. A
-  larger factor filters more noise, and it changes the pixels more.
+- The CLI uses the setting of Studio for the recording. The knee (the difference below which a pixel of
+  another frame has the full weight) and the limit come from the ISO and from a group of the recording: the
+  recording mode, the size of the frame and the HDR field. A normal 8K video at ISO 100 has a knee of 9.4 levels
+  and a limit of 4 levels; both increase with the ISO (at ISO 5000 and more: 28 and 20 levels). 4K, 5.7K HDR and
+  some other modes have a lower knee, and `PUREVIDEO` (the night mode, which the camera filters in time) has the
+  lowest knee. With automatic exposure the camera does not give the ISO (`info` shows `iso` as `null`), and the
+  CLI uses the values of the lowest ISO, as Studio does for an ISO of 0. The CLI shows the knee and the limit.
+- `--denoise-strength` multiplies the knee and the limit: more than 0 and at most 16, 1 by default. A larger
+  factor filters more noise, and it changes the pixels more.
 - We checked the filter with Studio exports of 15 clips: one still scene at automatic exposure (two clips) and at ISO
   100, 400, 1600 and 6400, four older clips at automatic exposure (8K at 24 fps, 5.7K at 24 and 60 fps, and 4K at 120
   fps), one more still scene at ISO 1600 (at 25 and at 29.97 fps), and three clips with fast camera motion (ISO 1600
   at 25 and at 29.97 fps, and ISO 6400 at 25 fps). We used 14 frames of each, encoded as Studio encodes. With the
-  strengths above, the noise in flat areas is 0.93 to 1.14 times the noise of Studio. The difference of the fine
+  strengths of the earlier ISO rule, the noise in flat areas is 0.93 to 1.14 times the noise of Studio. With the
+  Studio settings, 10 of these clips give the same values (within 0.01), and two `PUREVIDEO` clips give 0.98 and
+  1.12. A clip that Studio does not filter gives 1.1, because the encoder also changes the noise. The difference of the fine
   detail (high-pass) to the Studio frames is smaller than with the earlier versions of the filter on all clips. The
   difference of the full luma is up to 2% larger on two clips with fast motion. We looked at the parts with the
   fastest motion by eye and found no ghosts.
