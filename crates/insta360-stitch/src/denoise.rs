@@ -5,10 +5,11 @@
 //! Insta360 Studio (see the issue "Block denoise" of this project). The steps for one frame:
 //!
 //! 1. **Block flow.** For each block of 16 x 16 pixels and each other frame of the window, a search finds the
-//!    shift and the sum of absolute differences (SAD) of the best match. The search has three levels (1/4, 1/2 and
-//!    the full size), with integer shifts. It is our own search, not a copy of an existing one. Then each block takes
-//!    the median shift of the 3 x 3 blocks around it: in a flat area, the search finds shifts that only match the
-//!    noise, and these are random from block to block.
+//!    shift and the sum of absolute differences (SAD) of the best match. As in Studio, the search goes down a
+//!    pyramid of sizes from the smallest to the half size, starts each block from predicted shifts, and moves a
+//!    hexagon pattern. It is our own code, not a copy of an existing one. The shifts are even, because the search
+//!    stops at the half size. Then each block takes the median shift of the 3 x 3 blocks around it: in a flat area,
+//!    the search finds shifts that only match the noise, and these are random from block to block.
 //! 2. **Stack.** Each pixel is a weighted mean of the frame itself and of the shifted pixels of the other frames.
 //!    The weight of a pixel `v` for a pixel `c` is the smaller of two numbers: a table value that is 256 for
 //!    `|v - c| < t`, falls to 0 at `3t`, and a limit of the block. The limit is `256 (C^2 - S^2) / (C^2 + S^2)` for a
@@ -149,10 +150,12 @@ const CHROMA_LIMIT: f32 = 0.5;
 pub const KNEE: f32 = 9.0;
 /// The limit of the change of a pixel (levels).
 pub const LIMIT: i32 = 4;
-/// The search range at the coarse level (a quarter of the frame size), in pixels of that level.
-const COARSE_RANGE: i32 = 4;
-/// A zero shift wins against a better shift when its SAD is less than this value higher.
-const ZERO_BIAS: u32 = 16;
+/// The block size of the search levels (the half size and smaller). A block of the half size is a block of the full
+/// frame.
+const SEARCH_BLOCK: usize = 8;
+/// The zero shift and each new shift of the search cost their SAD plus this many 256ths of it. Thus a new shift must
+/// be clearly better than a predicted one.
+const PENALTY: u32 = 50;
 
 /// A plane of 8 bit samples.
 #[derive(Clone, Copy)]
@@ -325,171 +328,177 @@ struct Motion {
     sad: u32,
 }
 
-/// The exhaustive search for the block (bx, by) of 4 x 4 samples of `a`: the shift of `b` (at most
-/// [`COARSE_RANGE`] in each direction) with the least SAD plus the length of the shift.
+/// The shifts of all blocks of `other` against `centre`.
 ///
-/// The search copies the samples of `b` that all shifts use into one small window first. A sample outside `b` is
-/// the nearest sample, as for [`sad`].
-fn coarse_shift(a: Plane, b: Plane, bx: usize, by: usize) -> (i32, i32) {
-    const SIZE: usize = 4;
-    const SPAN: usize = SIZE + 2 * COARSE_RANGE as usize;
-    let (x0, y0) = (bx * SIZE, by * SIZE);
-    let (x1, y1) = ((x0 + SIZE).min(a.width), (y0 + SIZE).min(a.height));
-    let (bw, bh) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
-    let mut window = [[0u8; SPAN]; SPAN];
-    for (wy, row) in window
-        .iter_mut()
-        .enumerate()
-        .take(bh + 2 * COARSE_RANGE as usize)
-    {
-        for (wx, sample) in row
-            .iter_mut()
-            .enumerate()
-            .take(bw + 2 * COARSE_RANGE as usize)
-        {
-            *sample = b.at(
-                x0 as i32 - COARSE_RANGE + wx as i32,
-                y0 as i32 - COARSE_RANGE + wy as i32,
-            );
+/// The search goes from the smallest level of a pyramid (each level half the size of the level before) to the half
+/// size. At each level, a block starts from the best of its predictors: no shift, the median shift of the level before,
+/// the shift of the same block and of its 4 neighbours at the level before, and the shift of the block to its left.
+/// From there, a hexagon of 6 shifts at a distance of 2 moves until its centre is the best, and then the 8 nearest
+/// shifts are tried. This is the method of Studio (a hexagon search over a pyramid with predictors). It is our own
+/// code. As in Studio, the shifts at the full size are thus even. Last, a median of the 3 x 3 blocks.
+fn flow(centre: &Frame, other: &Frame) -> Vec<Motion> {
+    let (cols, rows) = (centre.size.0.div_ceil(BLOCK), centre.size.1.div_ceil(BLOCK));
+    let mut small: Vec<(Vec<u8>, Vec<u8>, usize, usize)> = Vec::new();
+    loop {
+        let (a, b) = match small.last() {
+            Some((a, b, w, h)) => (plane(a, *w, *h), plane(b, *w, *h)),
+            None => (centre.quarter(), other.quarter()),
+        };
+        if a.width / SEARCH_BLOCK < 4 || a.height / SEARCH_BLOCK < 4 {
+            break;
         }
+        let ((a, w, h), (b, _, _)) = (halve(a), halve(b));
+        small.push((a, b, w, h));
     }
-    let mut best = (u32::MAX, 0, 0);
-    for dy in -COARSE_RANGE..=COARSE_RANGE {
-        for dx in -COARSE_RANGE..=COARSE_RANGE {
-            let penalty = dx.unsigned_abs() + dy.unsigned_abs();
-            let bound = best.0.saturating_sub(penalty);
-            let mut sum = 0u32;
-            for r in 0..bh {
-                let own = &a.data[(y0 + r) * a.width + x0..(y0 + r) * a.width + x1];
-                let at = (r as i32 + dy + COARSE_RANGE) as usize;
-                let other = &window[at][(dx + COARSE_RANGE) as usize..][..bw];
-                sum += own
-                    .iter()
-                    .zip(other)
-                    .map(|(p, q)| u32::from(p.abs_diff(*q)))
-                    .sum::<u32>();
-                if sum >= bound {
+    let mut levels = vec![
+        (centre.half(), other.half()),
+        (centre.quarter(), other.quarter()),
+    ];
+    levels.extend(
+        small
+            .iter()
+            .map(|(a, b, w, h)| (plane(a, *w, *h), plane(b, *w, *h))),
+    );
+    let mut coarser: Option<Shifts> = None;
+    for (index, &(a, b)) in levels.iter().enumerate().rev() {
+        let grid = if index == 0 {
+            (cols, rows)
+        } else {
+            (
+                a.width.div_ceil(SEARCH_BLOCK),
+                a.height.div_ceil(SEARCH_BLOCK),
+            )
+        };
+        let shifts = search_level(a, b, grid, coarser.as_ref());
+        coarser = Some((shifts, grid.0, grid.1));
+    }
+    let half = coarser.map(|(v, _, _)| v).unwrap_or_default();
+    let full = |i: usize| {
+        let block = ((i % cols) * BLOCK, (i / cols) * BLOCK, BLOCK);
+        let (dx, dy) = (2 * half[i].0, 2 * half[i].1);
+        Motion {
+            dx,
+            dy,
+            sad: sad(centre.full(), other.full(), block, (dx, dy), u32::MAX),
+        }
+    };
+    #[cfg(feature = "parallel")]
+    let found: Vec<Motion> = (0..rows * cols).into_par_iter().map(full).collect();
+    #[cfg(not(feature = "parallel"))]
+    let found: Vec<Motion> = (0..rows * cols).map(full).collect();
+    median3(centre, other, &found, cols, rows)
+}
+
+/// The shifts of one level of the search, with the columns and rows of its grid of blocks.
+type Shifts = (Vec<(i32, i32)>, usize, usize);
+
+/// The 8 nearest shifts.
+const NEIGHBOURS: [(i32, i32); 8] = [
+    (-1, -1),
+    (0, -1),
+    (1, -1),
+    (-1, 0),
+    (1, 0),
+    (-1, 1),
+    (0, 1),
+    (1, 1),
+];
+
+fn plane(data: &[u8], width: usize, height: usize) -> Plane<'_> {
+    Plane {
+        data,
+        width,
+        height,
+    }
+}
+
+/// The SAD of a shift plus the [`PENALTY`].
+fn with_penalty(value: u32) -> u32 {
+    value + ((value * PENALTY) >> 8)
+}
+
+/// The shifts of the grid of `cols` x `rows` blocks of one level (see [`flow`]). `coarser` holds the shifts of the
+/// level before and its grid.
+fn search_level(
+    a: Plane,
+    b: Plane,
+    (cols, rows): (usize, usize),
+    coarser: Option<&Shifts>,
+) -> Vec<(i32, i32)> {
+    let range = (a.width.max(a.height) / 4) as i32;
+    let limit = |(x, y): (i32, i32)| (x.clamp(-range, range), y.clamp(-range, range));
+    let global = coarser.map_or((0, 0), |(v, _, _)| {
+        let (mut xs, mut ys): (Vec<i32>, Vec<i32>) = v.iter().copied().unzip();
+        xs.sort_unstable();
+        ys.sort_unstable();
+        (2 * xs[xs.len() / 2], 2 * ys[ys.len() / 2])
+    });
+    let row = |by: usize| -> Vec<(i32, i32)> {
+        let mut out: Vec<(i32, i32)> = Vec::with_capacity(cols);
+        for bx in 0..cols {
+            let block = (bx * SEARCH_BLOCK, by * SEARCH_BLOCK, SEARCH_BLOCK);
+            let mut best = (with_penalty(sad(a, b, block, (0, 0), u32::MAX)), (0, 0));
+            let mut predictors = vec![global];
+            if let Some((v, ccols, crows)) = coarser {
+                let (cx, cy) = ((bx / 2) as i32, (by / 2) as i32);
+                for (nx, ny) in [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)] {
+                    let (x, y) = (cx + nx, cy + ny);
+                    if x >= 0 && y >= 0 {
+                        let p =
+                            v[(y as usize).min(crows - 1) * ccols + (x as usize).min(ccols - 1)];
+                        predictors.push((2 * p.0, 2 * p.1));
+                    }
+                }
+            }
+            predictors.extend(out.last());
+            for shift in predictors.into_iter().map(limit) {
+                let value = sad(a, b, block, shift, best.0);
+                if value < best.0 {
+                    best = (value, shift);
+                }
+            }
+            // The predicted shift has no penalty, thus a new shift is never the same shift.
+            let start = best.1;
+            let try_new = |shift: (i32, i32), best: &mut (u32, (i32, i32))| {
+                let shift = limit(shift);
+                if shift != start {
+                    let value = with_penalty(sad(a, b, block, shift, best.0));
+                    if value < best.0 {
+                        *best = (value, shift);
+                    }
+                }
+            };
+            for _ in 0..8 {
+                let (x, y) = best.1;
+                for (hx, hy) in [(-2, 0), (-1, -2), (1, -2), (2, 0), (1, 2), (-1, 2)] {
+                    try_new((x + hx, y + hy), &mut best);
+                }
+                if best.1 == (x, y) {
                     break;
                 }
             }
-            if sum + penalty < best.0 {
-                best = (sum + penalty, dx, dy);
+            let (x, y) = best.1;
+            for (sx, sy) in NEIGHBOURS {
+                try_new((x + sx, y + sy), &mut best);
             }
+            out.push(best.1);
         }
-    }
-    (best.1, best.2)
+        out
+    };
+    #[cfg(feature = "parallel")]
+    return (0..rows).into_par_iter().flat_map(row).collect();
+    #[cfg(not(feature = "parallel"))]
+    (0..rows).flat_map(row).collect()
 }
 
-/// The shifts of all blocks of `other` against `centre`.
-fn flow(centre: &Frame, other: &Frame) -> Vec<Motion> {
-    let (cols, rows) = (centre.size.0.div_ceil(BLOCK), centre.size.1.div_ceil(BLOCK));
-    // Level 1: the exhaustive search at a quarter of the size.
-    let coarse_row = |by: usize| -> Vec<(i32, i32)> {
-        (0..cols)
-            .map(|bx| coarse_shift(centre.quarter(), other.quarter(), bx, by))
-            .collect()
-    };
-    #[cfg(feature = "parallel")]
-    let coarse: Vec<Vec<(i32, i32)>> = (0..rows).into_par_iter().map(coarse_row).collect();
-    #[cfg(not(feature = "parallel"))]
-    let coarse: Vec<Vec<(i32, i32)>> = (0..rows).map(coarse_row).collect();
-    let coarse_at = |bx: i32, by: i32| {
-        coarse[by.clamp(0, rows as i32 - 1) as usize][bx.clamp(0, cols as i32 - 1) as usize]
-    };
-    // Levels 2 and 3: a local search around the vectors of the block and of its neighbours.
-    let fine_row = |by: usize| -> Vec<Motion> {
-        (0..cols)
-            .map(|bx| {
-                let (own_x, own_y) = coarse_at(bx as i32, by as i32);
-                // The cost of a shift, exact when it is less than `above`.
-                let cost_half = |dx: i32, dy: i32, above: u32| {
-                    let penalty =
-                        4 * ((dx - 2 * own_x).unsigned_abs() + (dy - 2 * own_y).unsigned_abs());
-                    let bound = above.saturating_sub(penalty);
-                    sad(
-                        centre.half(),
-                        other.half(),
-                        (bx * 8, by * 8, 8),
-                        (dx, dy),
-                        bound,
-                    ) + penalty
-                };
-                let mut best = (u32::MAX, 0, 0);
-                let (bxi, byi) = (bx as i32, by as i32);
-                for (nx, ny) in [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)] {
-                    let (cx, cy) = coarse_at(bxi + nx, byi + ny);
-                    let cost = cost_half(2 * cx, 2 * cy, best.0);
-                    if cost < best.0 {
-                        best = (cost, 2 * cx, 2 * cy);
-                    }
-                }
-                for _ in 0..2 {
-                    let centre_of_step = (best.1, best.2);
-                    for (sx, sy) in [
-                        (-1, 0),
-                        (1, 0),
-                        (0, -1),
-                        (0, 1),
-                        (-1, -1),
-                        (1, -1),
-                        (-1, 1),
-                        (1, 1),
-                    ] {
-                        let (dx, dy) = (centre_of_step.0 + sx, centre_of_step.1 + sy);
-                        let cost = cost_half(dx, dy, best.0);
-                        if cost < best.0 {
-                            best = (cost, dx, dy);
-                        }
-                    }
-                    if (best.1, best.2) == centre_of_step {
-                        break;
-                    }
-                }
-                // The SAD of the block at full size, exact when it is less than `bound`.
-                let at_full = |dx: i32, dy: i32, bound: u32| {
-                    sad(
-                        centre.full(),
-                        other.full(),
-                        (bx * BLOCK, by * BLOCK, BLOCK),
-                        (dx, dy),
-                        bound,
-                    )
-                };
-                let mut result = Motion {
-                    dx: 2 * best.1,
-                    dy: 2 * best.2,
-                    sad: u32::MAX,
-                };
-                for sy in -1..=1 {
-                    for sx in -1..=1 {
-                        let (dx, dy) = (2 * best.1 + sx, 2 * best.2 + sy);
-                        let penalty = 2 * (sx.unsigned_abs() + sy.unsigned_abs());
-                        let value = at_full(dx, dy, result.sad.saturating_sub(penalty));
-                        if value + penalty < result.sad {
-                            result = Motion { dx, dy, sad: value };
-                        }
-                    }
-                }
-                // Noise gives small differences between shifts. Then the frame is more likely still.
-                if (result.dx, result.dy) != (0, 0) {
-                    let zero = at_full(0, 0, result.sad + ZERO_BIAS + 1);
-                    if zero <= result.sad + ZERO_BIAS {
-                        result = Motion {
-                            dx: 0,
-                            dy: 0,
-                            sad: zero,
-                        };
-                    }
-                }
-                result
-            })
-            .collect()
-    };
-    #[cfg(feature = "parallel")]
-    let rows_of_motion: Vec<Vec<Motion>> = (0..rows).into_par_iter().map(fine_row).collect();
-    #[cfg(not(feature = "parallel"))]
-    let rows_of_motion: Vec<Vec<Motion>> = (0..rows).map(fine_row).collect();
-    let found: Vec<Motion> = rows_of_motion.into_iter().flatten().collect();
+/// Each block of `found` with the median shift of the 3 x 3 blocks around it, and the SAD at that shift.
+fn median3(
+    centre: &Frame,
+    other: &Frame,
+    found: &[Motion],
+    cols: usize,
+    rows: usize,
+) -> Vec<Motion> {
     // In a flat area, the search finds the shift whose noise is most similar to the centre, and the average of such
     // blocks keeps the noise. Those shifts are random from block to block, and a real motion is not: thus each block
     // takes the median shift of the 3 x 3 blocks around it, and the SAD at that shift.
@@ -1053,12 +1062,60 @@ mod tests {
     fn the_flow_finds_a_shift_of_a_block() {
         let mut rng = Rng(19);
         let a = Frame::new(&frame_of(&scene(0), 0.0, &mut rng), W, H);
-        let b = Frame::new(&frame_of(&scene(5), 0.0, &mut rng), W, H);
+        let b = Frame::new(&frame_of(&scene(6), 0.0, &mut rng), W, H);
         let motion = flow(&a, &b);
-        // The scene moves 5 pixels to the right, thus the pixel x of the first frame is at x + 5 in the other frame.
+        // The scene moves 6 pixels to the right, thus the pixel x of the first frame is at x + 6 in the other frame.
         let inner = &motion[W / BLOCK + 2];
-        assert_eq!((inner.dx, inner.dy), (5, 0), "{inner:?}");
+        assert_eq!((inner.dx, inner.dy), (6, 0), "{inner:?}");
         assert!(inner.sad < 300);
+    }
+
+    #[test]
+    fn the_flow_finds_a_large_shift_through_the_levels() {
+        // 24 pixels: more than the search at the half size reaches from no shift. The frame is large enough for 3
+        // levels, and the texture is random (no period).
+        const WIDTH: usize = 512;
+        const HEIGHT: usize = 256;
+        const PAD: usize = 32;
+        let mut rng = Rng(23);
+        let raw: Vec<f32> = (0..(WIDTH + 2 * PAD) * HEIGHT)
+            .map(|_| rng.normal())
+            .collect();
+        // A 3 x 3 mean gives a texture that a search at a smaller size still sees.
+        let texture = |x: usize, y: usize| -> f32 {
+            let mut sum = 0.0;
+            for (dx, dy) in [
+                (0, 0),
+                (1, 0),
+                (2, 0),
+                (0, 1),
+                (1, 1),
+                (2, 1),
+                (0, 2),
+                (1, 2),
+                (2, 2),
+            ] {
+                let (sx, sy) = ((x + dx).min(WIDTH + 2 * PAD - 1), (y + dy).min(HEIGHT - 1));
+                sum += raw[sy * (WIDTH + 2 * PAD) + sx];
+            }
+            sum / 9.0
+        };
+        let frame = |shift: usize| {
+            let mut bytes: Vec<u8> = (0..WIDTH * HEIGHT)
+                .map(|i| {
+                    (128.0 + 120.0 * texture(i % WIDTH + PAD - shift, i / WIDTH)).clamp(0.0, 255.0)
+                        as u8
+                })
+                .collect();
+            bytes.extend(std::iter::repeat_n(128u8, WIDTH * HEIGHT / 2));
+            Frame::new(&bytes, WIDTH, HEIGHT)
+        };
+        let motion = flow(&frame(0), &frame(24));
+        let cols = WIDTH / BLOCK;
+        for index in [5 * cols + 10, 8 * cols + 12, 10 * cols + 20] {
+            let m = &motion[index];
+            assert_eq!((m.dx, m.dy), (24, 0), "block {index}: {m:?}");
+        }
     }
 
     #[test]
