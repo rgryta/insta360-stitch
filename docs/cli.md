@@ -249,6 +249,13 @@ the pixel of the frame itself. A block that does not match gets no weight. The r
 - It needs approximately 7 frames of memory (on the GPU, 8 frames). On the processor it is slow at 8K: on 12 cores,
   63 frames of 8K took 13 s without the filter and 27 s with it. The CLI uses the threads of `--threads`.
 
+### Anti-flicker
+
+The library does not have the anti-flicker option of Insta360 Studio. The filter of Studio aligns the frames with a
+neural flow model, which the library cannot use. `info` shows where the camera found flicker: `flickerSpansMs` is a
+list of `[start, end]` spans in ms from the first frame. Studio filters only the frames in these spans (cut to the
+exported range), and offers the option only for a file with spans.
+
 ### Output width
 
 The video output is two times as wide as one lens stream, for example 7680x3840 for the 8K video of

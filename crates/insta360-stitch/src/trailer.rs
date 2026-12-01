@@ -30,11 +30,20 @@ const RECORD_EXPOSURE_LENS1: u16 = 0xc00;
 const RECORD_EXPOSURE: u16 = 0x400;
 const RECORD_FRAME_TIMES: u16 = 0x600;
 const RECORD_ATTITUDE: u16 = 0x1800;
+/// The flicker flags of the camera (Insta360 `EXTRA_TYPE_AEFLICKER`).
+const RECORD_FLICKER: u16 = 0x1d00;
 /// One exposure entry: `[u64 exposure start, us on the IMU clock][f64 exposure duration, s]`.
 const EXPOSURE_BYTES: u64 = 16;
 /// The exposure table of one hour at 120 fps has 432 000 entries (6.9 MB).
 const MAX_EXPOSURE_BYTES: u64 = 16 << 20;
 const MAX_FRAME_TIMES_BYTES: u64 = 16 << 20;
+/// An entry of record 0x1d00: the time (`u64`, µs on the IMU clock) and a flag (`u8`, 1 = flicker).
+const FLICKER_ENTRY_BYTES: u64 = 9;
+/// The camera writes an entry approximately each 0.2 s. 4 MiB is more than 25 hours.
+const MAX_FLICKER_BYTES: u64 = 4 << 20;
+/// Insta360 Studio starts a flicker span this time before the first flagged entry (ms). It agrees with the spans in
+/// the Studio export log to 0.1 ms (one clip, see issue #74).
+const FLICKER_LEAD_MS: f64 = 5000.0;
 const MAX_ATTITUDE_BYTES: u64 = 64 << 20;
 /// `read_imu` averages the IMU samples down to this rate. The gyroscope changes slowly compared with it.
 const IMU_FULL_MAX_RATE_HZ: f64 = 250.0;
@@ -146,6 +155,9 @@ pub struct Trailer {
     pub frame_times: Option<Vec<f64>>,
     /// The attitude that the camera calculated (record 0x1800), for a file without an IMU record (a timelapse).
     pub attitude: Option<Vec<Attitude>>,
+    /// The flicker flags of the camera (record 0x1d00): the time (µs, IMU clock) and the flag of each entry. See
+    /// [`Trailer::flicker_spans_ms`].
+    pub flicker: Option<Vec<(f64, bool)>>,
     /// The time from the first to the last row of a frame (rolling shutter, ExtraMetadata field 25
     /// `rolling_shutter_time`, ms). 0 if the file does not give it.
     pub rolling_shutter_ms: f64,
@@ -183,6 +195,33 @@ pub const SUB_MEDIA_TYPE_TIME_SHIFT: u64 = 9;
 pub const V6_LENS_VALUES: usize = 27;
 
 impl Trailer {
+    /// The time spans in which the camera found flicker, in ms from the first frame. Insta360 Studio applies its
+    /// anti-flicker filter only to the frames in these spans. A span starts 5 s before the first flagged entry of a
+    /// run (not before the first frame) and ends at the first entry without the flag (or at the last entry). Studio
+    /// cuts the spans to the exported range. Empty if the file has no flags or no first frame time.
+    pub fn flicker_spans_ms(&self) -> Vec<[f64; 2]> {
+        let (Some(flicker), Some(first)) = (&self.flicker, self.first_frame_us) else {
+            return Vec::new();
+        };
+        let ms = |us: f64| (us - first) / 1000.0;
+        let mut spans = Vec::new();
+        let mut start = None;
+        for &(time, flag) in flicker {
+            match (flag, start) {
+                (true, None) => start = Some(time),
+                (false, Some(from)) => {
+                    spans.push([(ms(from) - FLICKER_LEAD_MS).max(0.0), ms(time)]);
+                    start = None;
+                }
+                _ => {}
+            }
+        }
+        if let (Some(from), Some(&(last, _))) = (start, flicker.last()) {
+            spans.push([(ms(from) - FLICKER_LEAD_MS).max(0.0), ms(last)]);
+        }
+        spans
+    }
+
     /// Whether the file is a `PUREVIDEO` (night video) recording.
     pub fn is_pure_video(&self) -> bool {
         self.sub_media_type == Some(SUB_MEDIA_TYPE_PURE_VIDEO)
@@ -287,6 +326,7 @@ pub fn read_trailer<R: Read + Seek>(reader: &mut R) -> Result<Trailer> {
     trailer.exposures = read_exposures(reader, records.get(&RECORD_EXPOSURE))?;
     trailer.exposures_lens1 = read_exposures(reader, records.get(&RECORD_EXPOSURE_LENS1))?;
     trailer.frame_times = read_frame_times(reader, records.get(&RECORD_FRAME_TIMES))?;
+    trailer.flicker = read_flicker(reader, records.get(&RECORD_FLICKER))?;
 
     if let Some(&(preview_at, preview_len)) = records.get(&RECORD_PREVIEW) {
         if preview_len >= PREVIEW_HEADER_BYTES {
@@ -684,6 +724,36 @@ fn read_frame_times<R: Read + Seek>(
     Ok(times.windows(2).all(|w| w[1] > w[0]).then_some(times))
 }
 
+/// Reads the flicker flags (record 0x1d00). A record that is not whole entries, or with times that do not increase,
+/// is not used.
+fn read_flicker<R: Read + Seek>(
+    reader: &mut R,
+    location: Option<&(u64, u64)>,
+) -> Result<Option<Vec<(f64, bool)>>> {
+    let Some(&(at, len)) = location else {
+        return Ok(None);
+    };
+    if len == 0 || !len.is_multiple_of(FLICKER_ENTRY_BYTES) || len > MAX_FLICKER_BYTES {
+        return Ok(None);
+    }
+    let bytes = read_at(reader, at, len as usize)?;
+    let entries: Vec<(f64, bool)> = bytes
+        .as_chunks::<{ FLICKER_ENTRY_BYTES as usize }>()
+        .0
+        .iter()
+        .map(|e| {
+            (
+                u64::from_le_bytes(e[..8].try_into().unwrap()) as f64,
+                e[8] != 0,
+            )
+        })
+        .collect();
+    Ok(entries
+        .windows(2)
+        .all(|w| w[1].0 > w[0].0)
+        .then_some(entries))
+}
+
 /// Reads the attitude of the camera: time (f64 s) and quaternion (4 f64) for each sample. A sample that is not a unit
 /// quaternion, or with a time that does not increase, is not used. Gives `None` with fewer than 2 samples.
 fn read_attitude<R: Read + Seek>(
@@ -767,6 +837,7 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
         exposures_lens1: None,
         frame_times: None,
         attitude: None,
+        flicker: None,
         rolling_shutter_ms: 0.0,
         gyro_delay_ms: 0.0,
         trim_ms: [0, 0],
@@ -962,6 +1033,62 @@ mod tests {
         let mut zeros = std::io::Cursor::new(vec![0u8; len as usize]);
         let imu = read_imu_window(&mut zeros, 0, len, None).unwrap().unwrap();
         assert_eq!(imu.ts.len(), MAX_IMU_WINDOW_SAMPLES);
+    }
+
+    #[test]
+    fn the_flicker_spans_start_5_s_before_the_first_flag_and_end_at_the_first_entry_without_it() {
+        // The flags of clip VID_20181009_004734_00_002 (times in ms from the first frame), and the spans that the
+        // Studio export log gives for them (cut to its range of 3000 to 10320 ms).
+        let first = 248_799_756u64;
+        let entries = [
+            (2134.441, 0),
+            (2338.654, 1),
+            (4209.103, 1),
+            (4409.098, 0),
+            (12452.101, 1),
+            (14063.0, 1),
+        ];
+        let mut bytes = Vec::new();
+        for (ms, flag) in entries {
+            bytes.extend((first + (ms * 1000.0) as u64).to_le_bytes());
+            bytes.push(flag);
+        }
+        let len = bytes.len() as u64;
+        let flicker = read_flicker(&mut std::io::Cursor::new(bytes), Some(&(0, len))).unwrap();
+        let mut trailer = parse_metadata(&metadata(&[])).unwrap();
+        trailer.flicker = flicker;
+        assert!(
+            trailer.flicker_spans_ms().is_empty(),
+            "no first frame time, no spans"
+        );
+        trailer.first_frame_us = Some(first as f64);
+        let spans = trailer.flicker_spans_ms();
+        assert_eq!(spans.len(), 2);
+        let near = |a: f64, b: f64| (a - b).abs() < 0.01;
+        assert!(
+            near(spans[0][0], 0.0) && near(spans[0][1], 4409.098),
+            "{spans:?}"
+        );
+        assert!(
+            near(spans[1][0], 7452.101) && near(spans[1][1], 14063.0),
+            "{spans:?}"
+        );
+    }
+
+    #[test]
+    fn a_flicker_record_that_is_not_whole_entries_or_goes_back_in_time_is_not_used() {
+        let mut odd = std::io::Cursor::new(vec![0u8; 10]);
+        assert!(read_flicker(&mut odd, Some(&(0, 10))).unwrap().is_none());
+        let mut back = Vec::new();
+        for t in [2000u64, 1000] {
+            back.extend(t.to_le_bytes());
+            back.push(1);
+        }
+        assert!(
+            read_flicker(&mut std::io::Cursor::new(back), Some(&(0, 18)))
+                .unwrap()
+                .is_none()
+        );
     }
 
     /// ExtraMetadata with a calibration offset and, if `media_type` is not empty, field 26.
