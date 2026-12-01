@@ -11,6 +11,6 @@ name = "insta360_stitch"
 crate-type = ["cdylib"]
 
 [dependencies]
-insta360-stitch.workspace = true
+insta360-stitch = { workspace = true, features = ["gpu"] }
 pyo3 = { version = "0.30", features = ["abi3-py311", "experimental-async"] }
 futures-channel = "0.3"

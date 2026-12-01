@@ -6,7 +6,9 @@ each decoded frame with its own rotation (Rust and the CLI only for now). The co
 remap planes that you give to your own ffmpeg, for a video without stabilization. The Node.js and
 Python packages have only the remap planes for now. The `Denoiser` filters the noise of stitched
 video frames, in every language except iOS. Thus, the core stays small, and your
-application keeps its image pipeline and its transcode settings.
+application keeps its image pipeline and its transcode settings. The `Denoiser` runs on the GPU when there is
+one, with the same bytes as on the processor. To use the processor, set the environment variable
+`INSTA360_STITCH_NO_GPU`.
 
 ## Node.js
 
