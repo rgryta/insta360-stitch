@@ -10,7 +10,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-insta360-stitch.workspace = true
+insta360-stitch = { workspace = true, features = ["gpu"] }
 napi = { version = "2", default-features = false, features = ["napi6"] }
 napi-derive = "2"
 
