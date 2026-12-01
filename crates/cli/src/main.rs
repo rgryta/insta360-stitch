@@ -246,6 +246,7 @@ fn info(path: &Path) -> Result<()> {
         "localTime": trailer.local_time,
         "firstFrameUs": trailer.first_frame_us,
         "imuSamples": trailer.imu.as_ref().map_or(0, |imu| imu.len()),
+        "flickerSpansMs": trailer.flicker_spans_ms(),
         "preview": trailer.preview_size().map(|(width, height)| serde_json::json!({ "width": width, "height": height })),
     });
     println!("{}", serde_json::to_string_pretty(&json)?);
