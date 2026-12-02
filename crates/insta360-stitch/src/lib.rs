@@ -24,6 +24,7 @@ mod denoise;
 mod dis;
 mod error;
 mod fusion;
+mod gps;
 mod hdr;
 mod lens;
 pub mod math;
@@ -43,6 +44,7 @@ pub use denoise::{
 };
 pub use error::{Error, Result};
 pub use fusion::FusionHistory;
+pub use gps::{gps_track, gpx};
 pub use hdr::{merge_bracket, Merged};
 pub use lens::{band_offset, blend_weight, Lens, LensModel, Mei, RaySample, RowMaps};
 pub use mp4::{check_different_files, write_spherical_mp4, write_spherical_mp4_file};
@@ -57,8 +59,8 @@ pub use stitch::{
 };
 pub use trailer::{
     frame_times_us, lens_frame_times_us, parse_trailer, read_imu, read_preview, read_trailer,
-    trailer_length, uses_exposure_table, uses_recorded_frame_times, Attitude, Exposure, Imu,
-    Preview, Trailer, SUB_MEDIA_TYPE_BULLET_TIME, SUB_MEDIA_TYPE_PURE_VIDEO,
+    trailer_length, uses_exposure_table, uses_recorded_frame_times, Attitude, Exposure, GpsFix,
+    Imu, Preview, Trailer, SUB_MEDIA_TYPE_BULLET_TIME, SUB_MEDIA_TYPE_PURE_VIDEO,
     SUB_MEDIA_TYPE_TIME_SHIFT, TAIL_LENGTH,
 };
 pub use video::{FrameFlow, FrameFusion, FrameRotation, FrameStitcher};

@@ -9,8 +9,8 @@ use clap::{Parser, Subcommand, ValueEnum};
 use image::{ImageFormat, ImageReader};
 use insta360_stitch::math::{apply, cross, dot, mul, norm, normalize, transpose, Mat3, IDENTITY};
 use insta360_stitch::{
-    band_offset, check_different_files, check_photo_layout, merge_bracket, preview_rgb, read_imu,
-    read_preview, read_trailer, stitch_photo_band_with, uses_recorded_frame_times,
+    band_offset, check_different_files, check_photo_layout, gps_track, merge_bracket, preview_rgb,
+    read_imu, read_preview, read_trailer, stitch_photo_band_with, uses_recorded_frame_times,
     write_spherical_mp4_file, DenoiseSettings, Denoiser, FrameFlow, FrameFusion, FrameRotation,
     Image, Imu, LensModel, PhotoSeam, Stabilization, Stitcher, Trailer, MAX_VIDEO_WIDTH,
 };
@@ -38,6 +38,8 @@ struct Cli {
 // The video command has many options. The command is parsed one time, thus a large variant costs nothing.
 #[allow(clippy::large_enum_variant)]
 enum Commands {
+    /// Writes the GPS track of a .insv or .insp file as a GPX file, one point for each second
+    Gpx { input: PathBuf, output: PathBuf },
     /// Shows the data in the trailer of a file, as JSON
     Info { file: PathBuf },
     /// Stitches a .insp photo into an equirectangular JPEG
@@ -203,6 +205,7 @@ fn main() -> ExitCode {
             .expect("the thread pool is not in use yet");
     }
     let result = match cli.command {
+        Commands::Gpx { input, output } => gpx(&input, &output),
         Commands::Info { file } => info(&file),
         Commands::Photo {
             input,
@@ -229,6 +232,13 @@ fn main() -> ExitCode {
 
 fn trailer_of(path: &Path) -> Result<Trailer> {
     Ok(read_trailer(&mut BufReader::new(File::open(path)?))?)
+}
+
+fn gpx(input: &Path, output: &Path) -> Result<()> {
+    check_output(input, output)?;
+    let fixes = trailer_of(input)?.gps.ok_or("the file has no GPS data")?;
+    std::fs::write(output, insta360_stitch::gpx(&gps_track(&fixes)))?;
+    Ok(())
 }
 
 fn info(path: &Path) -> Result<()> {
