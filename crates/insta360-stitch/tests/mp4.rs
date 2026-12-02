@@ -96,6 +96,9 @@ fn adds_360_metadata_and_moves_moov_before_the_media_data() {
         (1, 1, 1)
     );
     assert_eq!(count(&out, b"GSpherical:Spherical>true"), 1);
+    // The V1 fields that the Insta360 Studio export also writes.
+    assert_eq!(count(&out, b"<GSpherical:StereoMode>mono<"), 1);
+    assert_eq!(count(&out, b"<GSpherical:SourceCount>2<"), 1);
     // The V2 boxes are in the video sample entry, not in the audio track.
     let avc1 = out.windows(4).position(|w| w == b"avc1").unwrap();
     let mp4a = out.windows(4).position(|w| w == b"mp4a").unwrap();

@@ -161,6 +161,12 @@ video). On four clips, the Studio export had this bitrate within 1.4%; the sum o
 streams was up to 5% too low. `--preset` still sets the speed. `--studio-encode` does not go with `--encoder` or
 `--crf`; `--encoder-arg` options come last and can change the result.
 
+`--studio-encode=hevc_nvenc` uses the NVIDIA encoder, as Studio does on a computer with an NVIDIA GPU. It has
+the settings that Studio sets (the bitrate, no B-frames, the GOP); all other settings are the ffmpeg defaults.
+The file is not the same size as the Studio export: Studio has its own ffmpeg 6 build. On one clip, the Studio
+frames encoded with these settings and ffmpeg 8 were 16% smaller than the Studio export. `--preset` has no
+effect with `hevc_nvenc`.
+
 The encoder aims for the bitrate over the whole video, thus a short clip can end a few percent under it (a clip
 of 4 s ended 4% under). The file is large: approximately 150 Mbit/s for an X5 clip at 8K, as the Studio export.
 

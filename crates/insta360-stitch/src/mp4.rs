@@ -27,7 +27,9 @@ const V1_XML: &str = concat!(
     r#"xmlns:GSpherical="http://ns.google.com/videos/1.0/spherical/">"#,
     "<GSpherical:Spherical>true</GSpherical:Spherical><GSpherical:Stitched>true</GSpherical:Stitched>",
     "<GSpherical:StitchingSoftware>insta360-stitch</GSpherical:StitchingSoftware>",
-    "<GSpherical:ProjectionType>equirectangular</GSpherical:ProjectionType></rdf:SphericalVideo>"
+    "<GSpherical:ProjectionType>equirectangular</GSpherical:ProjectionType>",
+    "<GSpherical:StereoMode>mono</GSpherical:StereoMode><GSpherical:SourceCount>2</GSpherical:SourceCount>",
+    "</rdf:SphericalVideo>"
 );
 
 /// A box: the start, the full size and the header size, from the start of a buffer or a file.
