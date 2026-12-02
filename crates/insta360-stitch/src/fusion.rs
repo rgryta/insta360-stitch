@@ -109,7 +109,8 @@ pub fn fusion_maps_after(
         [(ray.u[0], ray.v[0]), (ray.u[1], ray.v[1])]
     };
     let invalid = invalid_mask(model, size);
-    // The band images: 800 x 16 bilinear samples (rounded to 8 bits), then the mean of each 4 x 4 block.
+    // The band images: 800 x 16 bilinear samples (rounded to 8 bits, aligned corners), then the mean of each 4 x 4
+    // block.
     let (bw, bh) = BAND_SAMPLES;
     let mut band = [
         vec![[0u8; 3]; BAND.len() * W],
@@ -120,10 +121,8 @@ pub fn fusion_maps_after(
         vec![[0u32; 3]; BAND.len() * W],
     ];
     for y in 0..bh {
-        let sy = ((y as f64 + 0.5) * BAND.len() as f64 / bh as f64 - 0.5)
-            .clamp(0.0, (BAND.len() - 1) as f64);
         for x in 0..bw {
-            let sx = ((x as f64 + 0.5) * W as f64 / bw as f64 - 0.5).clamp(0.0, (W - 1) as f64);
+            let (sx, sy) = video_band_position(x, y);
             let p = lens_position(&seam_direction(BAND[0] as f64 + sy, sx));
             let cell = (y * BAND.len() / bh) * W + x * W / bw;
             for l in 0..2 {
@@ -141,6 +140,17 @@ pub fn fusion_maps_after(
         }
     }
     mgp(&band, &invalid, history)
+}
+
+/// The seam-sphere position (column, band row) of band pixel (x, y) of a video frame: aligned corners, as the photo
+/// band (see [`band_image`]). Studio samples the video band through the neural flow (#33), which the library does not
+/// have.
+fn video_band_position(x: usize, y: usize) -> (f64, f64) {
+    let (bw, bh) = BAND_SAMPLES;
+    (
+        x as f64 * (W - 1) as f64 / (bw - 1) as f64,
+        y as f64 * (BAND.len() - 1) as f64 / (bh - 1) as f64,
+    )
 }
 
 /// The invalid mask: a band position outside one of the two lens images.
@@ -696,6 +706,19 @@ fn conjugate_gradient(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_video_band_uses_aligned_corners() {
+        // Band pixel (x, y) of 800 x 16 is at seam-sphere column x 199 / 799 and band row y 3 / 15, as the photo band.
+        // With pixel centres, (400, 8) would be at (100.125, 1.625).
+        let (sx, sy) = video_band_position(400, 8);
+        assert!(
+            (sx - 400.0 * 199.0 / 799.0).abs() < 1e-12 && (sy - 1.6).abs() < 1e-12,
+            "({sx}, {sy})"
+        );
+        assert_eq!(video_band_position(0, 0), (0.0, 0.0));
+        assert_eq!(video_band_position(799, 15), (199.0, 3.0));
+    }
 
     #[test]
     fn the_band_map_is_an_opencv_remap_of_the_lens_map() {
