@@ -407,6 +407,12 @@ fn write_atomically(
     output: &Path,
     write: impl FnOnce(&mut BufWriter<File>) -> Result<()>,
 ) -> Result<()> {
+    // A pipe or a device (for example /dev/stdout) has no directory for a temporary file: write to it directly.
+    if output.exists() && !output.is_file() {
+        let mut out = BufWriter::new(std::fs::OpenOptions::new().write(true).open(output)?);
+        write(&mut out)?;
+        return Ok(out.flush()?);
+    }
     let mut part = output.as_os_str().to_owned();
     part.push(format!(".{}.part", std::process::id()));
     let result = (|| -> Result<()> {
@@ -650,12 +656,18 @@ fn denoise_settings_for(
         .scaled(requested.unwrap_or(1.0))
 }
 
-/// The first frame where the step from the frame before it in the video (`video_s`, s) and in the camera times
-/// (`camera_us`, µs) differ by more than half a frame. The frames of a video take the camera times in order, thus
-/// a frame that only one of them has moves the times of all frames after it by one frame.
-fn first_unmatched_frame(video_s: &[f64], camera_us: &[f64], fps: f64) -> Option<usize> {
+/// The first frame before `end` where the step from the frame before it in the video (`video_s`, s) and in the camera
+/// times (`camera_us`, µs) differ by more than half a frame. The frames of a video take the camera times in order,
+/// thus a frame that only one of them has moves the times of all frames after it by one frame. A step at or after
+/// `end` (the first frame that is not stitched) does not change the stitched frames.
+fn first_unmatched_frame(
+    video_s: &[f64],
+    camera_us: &[f64],
+    fps: f64,
+    end: usize,
+) -> Option<usize> {
     let half = 0.5e6 / fps;
-    (1..video_s.len().min(camera_us.len())).find(|&n| {
+    (1..video_s.len().min(camera_us.len()).min(end)).find(|&n| {
         let video = (video_s[n] - video_s[n - 1]) * 1e6;
         ((camera_us[n] - camera_us[n - 1]) - video).abs() > half
     })
@@ -1445,9 +1457,9 @@ fn video(input: &Path, output: &Path, options: &VideoOptions, flow_threads: usiz
             .ok()
             .and_then(|file| video_sample_times(&mut BufReader::new(file)).ok().flatten());
         let camera_times = frame_times_us(&stitcher.trailer, probe.frame_count, probe.fps);
-        if let Some(frame) =
-            video_times.and_then(|video| first_unmatched_frame(&video, &camera_times, probe.fps))
-        {
+        if let Some(frame) = video_times.and_then(|video| {
+            first_unmatched_frame(&video, &camera_times, probe.fps, range.first + range.count)
+        }) {
             eprintln!("insta360-stitch: the time step before frame {frame} of the video is not in the camera frame times (a dropped frame?). The stabilization from this frame can be one frame early or late");
         }
     }
@@ -2245,22 +2257,35 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn an_output_that_is_a_device_gets_the_data_directly() {
+        // A temporary file next to /dev/null cannot be made by a normal user.
+        let result = write_atomically(Path::new("/dev/null"), |out| Ok(out.write_all(b"gpx")?));
+        assert!(result.is_ok(), "{result:?}");
+    }
+
     #[test]
     fn a_step_of_the_video_that_the_camera_times_do_not_have_is_found() {
         let fps = 30.0;
         let video: Vec<f64> = [0, 1, 2, 4, 5].iter().map(|&n| n as f64 / fps).collect();
         // The camera times have the same gap, with some jitter: the frames agree.
         let camera = [0.0, 33_400.0, 66_600.0, 133_300.0, 166_700.0];
-        assert_eq!(first_unmatched_frame(&video, &camera, fps), None);
+        assert_eq!(first_unmatched_frame(&video, &camera, fps, 5), None);
         // The camera times have no gap: from frame 3, each frame gets the times of the frame before it.
         let camera = [0.0, 33_333.0, 66_667.0, 100_000.0, 133_333.0];
-        assert_eq!(first_unmatched_frame(&video, &camera, fps), Some(3));
+        assert_eq!(first_unmatched_frame(&video, &camera, fps, 5), Some(3));
         // A gap in the camera times only.
         let video = [0.0, 1.0 / fps, 2.0 / fps];
         assert_eq!(
-            first_unmatched_frame(&video, &[0.0, 66_667.0, 100_000.0], fps),
+            first_unmatched_frame(&video, &[0.0, 66_667.0, 100_000.0], fps, 3),
             Some(1)
         );
+        // A step after the last stitched frame does not change the stitched frames.
+        let video = [0.0, 1.0 / fps, 2.0 / fps, 4.0 / fps];
+        let camera = [0.0, 33_333.0, 66_667.0, 100_000.0];
+        assert_eq!(first_unmatched_frame(&video, &camera, fps, 3), None);
+        assert_eq!(first_unmatched_frame(&video, &camera, fps, 4), Some(3));
     }
 
     #[test]
