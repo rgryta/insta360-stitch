@@ -84,7 +84,8 @@ stitched = file.stitch_photo(rgb, width, height)  # decoded pixels in, stitched 
    the ramp meets a masked part, the image uses a ramp of 50 degrees.
 6. **Colour fusion.** As Studio ("Chromatic Calibration"), the library compares the two
    lenses in a band of 4 degrees at the seam and corrects the colour of each lens near the seam,
-   so that they agree. A video gets its own correction for each frame, as in Studio. Use
+   so that they agree. For a photo, the band samples go through the seam flow (step 7), as in
+   Studio. A video gets its own correction for each frame, as in Studio. Use
    `--no-color-fusion` to stitch a video without this step.
 7. **Seam flow.** As the Studio photo export, the library finds the parallax between the
    two lenses at the seam: an object near the camera is at a different position in each lens.

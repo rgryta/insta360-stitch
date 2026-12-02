@@ -9,7 +9,7 @@
 //! colour c (0 to 255) before the seam blend: c' = (c + 255) * gain - 255. Away from the seam, the gain is 1.
 //! The panorama has the camera frame: lens 0 at its centre direction, the zenith at the top.
 
-use crate::blend::{camera_from_pano, pano_from_camera};
+use crate::blend::{camera_from_pano, grid_position, pano_from_camera};
 use crate::lens::LensModel;
 use crate::math::*;
 
@@ -93,18 +93,10 @@ pub struct FusionHistory {
     threshold: Option<f64>,
 }
 
-/// Computes the gain maps for one image. `sample(lens, u, v)` gives the colour [r, g, b] (0 to 255) at the lens
-/// pixel position (u, v), bilinear. `size` is the lens image size (pixels). The model must have its level
-/// rotation; the module uses the camera frame.
-pub fn fusion_maps(
-    model: &LensModel,
-    size: usize,
-    sample: impl Fn(usize, f64, f64) -> [f32; 3],
-) -> FusionMaps {
-    fusion_maps_after(model, size, sample, &mut FusionHistory::default())
-}
-
-/// As [`fusion_maps`], for the next frame of a video: it starts from `history` and updates it.
+/// Computes the gain maps for one video frame (the photo uses [`photo_fusion_maps`]). `sample(lens, u, v)` gives the
+/// colour [r, g, b] (0 to 255) at the lens pixel position (u, v), bilinear. `size` is the lens image size (pixels).
+/// The model must have its level rotation; the module uses the camera frame. It starts from `history` and updates
+/// it.
 pub fn fusion_maps_after(
     model: &LensModel,
     size: usize,
@@ -116,17 +108,7 @@ pub fn fusion_maps_after(
         let ray = model.ray(&apply(&unlevel, &camera_from_pano(d)));
         [(ray.u[0], ray.v[0]), (ray.u[1], ray.v[1])]
     };
-    // The invalid mask: a band position outside one of the two lens images.
-    let inside = |(u, v): (f64, f64)| {
-        (0.0..=1.0).contains(&(u / size as f64)) && (0.0..=1.0).contains(&(v / size as f64))
-    };
-    let mut invalid = vec![false; BAND.len() * W];
-    for (i, &row) in BAND.iter().enumerate() {
-        for col in 0..W {
-            let p = lens_position(&seam_direction(row as f64, col as f64));
-            invalid[i * W + col] = !(inside(p[0]) && inside(p[1]));
-        }
-    }
+    let invalid = invalid_mask(model, size);
     // The band images: 800 x 16 bilinear samples (rounded to 8 bits), then the mean of each 4 x 4 block.
     let (bw, bh) = BAND_SAMPLES;
     let mut band = [
@@ -159,6 +141,167 @@ pub fn fusion_maps_after(
         }
     }
     mgp(&band, &invalid, history)
+}
+
+/// The invalid mask: a band position outside one of the two lens images.
+fn invalid_mask(model: &LensModel, size: usize) -> Vec<bool> {
+    let unlevel = transpose(&model.level);
+    let inside = |u: f64, v: f64| {
+        (0.0..=1.0).contains(&(u / size as f64)) && (0.0..=1.0).contains(&(v / size as f64))
+    };
+    (0..BAND.len() * W)
+        .map(|k| {
+            let d = seam_direction(BAND[k / W] as f64, (k % W) as f64);
+            let ray = model.ray(&apply(&unlevel, &camera_from_pano(&d)));
+            !(inside(ray.u[0], ray.v[0]) && inside(ray.u[1], ray.v[1]))
+        })
+        .collect()
+}
+
+/// The gain maps of a photo, as Studio (`FisheyeImageFusion`): the band images come from the lens maps of the seam
+/// flow (`lens`, see [`crate::seamflow::SeamFlow`]: frame position / frame size on the 200 x 100 grid of each lens).
+/// `pixel(x, y)` gives the colour [r, g, b] of frame pixel (x, y), with the two lens images side by side.
+pub(crate) fn photo_fusion_maps(
+    model: &LensModel,
+    size: usize,
+    lens: &[Vec<[f32; 2]>; 2],
+    pixel: impl Fn(usize, usize) -> [u8; 3],
+) -> FusionMaps {
+    let (fw, fh) = (2 * size, size);
+    let mut band = [Vec::new(), Vec::new()];
+    for (l, out) in band.iter_mut().enumerate() {
+        // The 4 x 200 band map: a remap of the lens map (one column of wrap on each side) at the grid position of
+        // each band cell.
+        let padded: Vec<[f32; 2]> = (0..crate::blend::H)
+            .flat_map(|r| {
+                let row = &lens[l][r * crate::blend::W..(r + 1) * crate::blend::W];
+                std::iter::once(row[crate::blend::W - 1])
+                    .chain(row.iter().copied())
+                    .chain(std::iter::once(row[0]))
+            })
+            .collect();
+        let m4: Vec<[f32; 2]> = (0..BAND.len() * W)
+            .map(|k| {
+                let d = camera_from_pano(&seam_direction(BAND[k / W] as f64, (k % W) as f64));
+                let (r, c) = grid_position(&d);
+                cv_remap(
+                    &padded,
+                    crate::blend::W + 2,
+                    crate::blend::H,
+                    (c + 1.0) as f32,
+                    r as f32,
+                )
+            })
+            .collect();
+        // The 16 x 800 band image, then the mean of each 4 x 4 block.
+        let image = band_image(&m4, &pixel, fw, fh);
+        let (bw, bh) = BAND_SAMPLES;
+        let block = ((bw / W) * (bh / BAND.len())) as f32;
+        *out = (0..BAND.len() * W)
+            .map(|k| {
+                let (r, c) = (k / W, k % W);
+                let mut sum = [0u32; 3];
+                for y in 0..bh / BAND.len() {
+                    for x in 0..bw / W {
+                        let p = image[(r * bh / BAND.len() + y) * bw + c * bw / W + x];
+                        for i in 0..3 {
+                            sum[i] += u32::from(p[i]);
+                        }
+                    }
+                }
+                sum.map(|v| (v as f32 / block).round_ties_even() as u8)
+            })
+            .collect();
+    }
+    mgp(
+        &band,
+        &invalid_mask(model, size),
+        &mut FusionHistory::default(),
+    )
+}
+
+/// OpenCV `remap` (INTER_LINEAR, float map, BORDER_REPLICATE) of a 2-channel float map of `w` x `h` at (x, y): the
+/// position is rounded to 1/32 of a cell.
+fn cv_remap(m: &[[f32; 2]], w: usize, h: usize, x: f32, y: f32) -> [f32; 2] {
+    let (ix, iy) = (
+        (x * 32.0).round_ties_even() as i64,
+        (y * 32.0).round_ties_even() as i64,
+    );
+    let (fx, fy) = ((ix & 31) as f32 / 32.0, (iy & 31) as f32 / 32.0);
+    let (x0, y0) = (ix >> 5, iy >> 5);
+    let at = |x: i64, y: i64| {
+        m[y.clamp(0, h as i64 - 1) as usize * w + x.clamp(0, w as i64 - 1) as usize]
+    };
+    let wt = [
+        (1.0 - fy) * (1.0 - fx),
+        (1.0 - fy) * fx,
+        fy * (1.0 - fx),
+        fy * fx,
+    ];
+    let p = [
+        at(x0, y0),
+        at(x0 + 1, y0),
+        at(x0, y0 + 1),
+        at(x0 + 1, y0 + 1),
+    ];
+    [0, 1].map(|ch| p[0][ch] * wt[0] + p[1][ch] * wt[1] + p[2][ch] * wt[2] + p[3][ch] * wt[3])
+}
+
+/// The Studio sample of an 8-bit colour frame (`fw` x `fh`) at frame position (x, y): on each of the two rows,
+/// round(p0 (1 - fx)) + round(p1 fx); then round(top (1 - fy)) + round(bottom fy), each sum limited to 255.
+fn band_sample(
+    pixel: &impl Fn(usize, usize) -> [u8; 3],
+    fw: usize,
+    fh: usize,
+    x: f32,
+    y: f32,
+) -> [u8; 3] {
+    let x = x.min((fw - 1) as f32).max(0.0);
+    let y = y.min((fh - 1) as f32).max(0.0);
+    let (x0, y0) = (x as usize, y as usize);
+    let (x1, y1) = ((x0 + 1).min(fw - 1), (y0 + 1).min(fh - 1));
+    let (fx, fy) = (x - x0 as f32, y - y0 as f32);
+    let mix = |a: [u8; 3], b: [u8; 3], t: f32| {
+        std::array::from_fn(|i| {
+            let v = (f32::from(a[i]) * (1.0 - t)).round_ties_even()
+                + (f32::from(b[i]) * t).round_ties_even();
+            v.min(255.0) as u8
+        })
+    };
+    mix(
+        mix(pixel(x0, y0), pixel(x1, y0), fx),
+        mix(pixel(x0, y1), pixel(x1, y1), fx),
+        fy,
+    )
+}
+
+/// The 16 x 800 band image of the 4 x 200 band map `m4` (frame / frame size), as Studio: aligned corners (band
+/// pixel (x, y) is at map position (x 199 / 799, y 3 / 15)). A position that is not above 0 gives black.
+fn band_image(
+    m4: &[[f32; 2]],
+    pixel: &impl Fn(usize, usize) -> [u8; 3],
+    fw: usize,
+    fh: usize,
+) -> Vec<[u8; 3]> {
+    let (bw, bh) = BAND_SAMPLES;
+    let sx = ((W - 1) as f64 / (bw - 1) as f64) as f32;
+    let sy = ((BAND.len() - 1) as f64 / (bh - 1) as f64) as f32;
+    (0..bw * bh)
+        .map(|k| {
+            let n = crate::seamflow::studio_lerp(
+                m4,
+                W,
+                BAND.len(),
+                (k % bw) as f32 * sx,
+                (k / bw) as f32 * sy,
+            );
+            if n[0] > 0.0 && n[1] > 0.0 {
+                band_sample(pixel, fw, fh, fw as f32 * n[0], fh as f32 * n[1])
+            } else {
+                [0; 3]
+            }
+        })
+        .collect()
 }
 
 /// The MGP colour correction (`ImageFusionMGPCpu::GetRatioMapFast`) of the two band images [r, g, b] (4 x 200,
@@ -553,6 +696,64 @@ fn conjugate_gradient(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_band_map_is_an_opencv_remap_of_the_lens_map() {
+        // OpenCV INTER_LINEAR with a float map rounds the position to 1/32 of a cell (values from OpenCV 4.7).
+        let m = [
+            [0.0, 0.0],
+            [10.0, 1.0],
+            [30.0, 2.0],
+            [100.0, 3.0],
+            [150.0, 4.0],
+            [400.0, 5.0],
+        ];
+        for (x, y, want) in [
+            (0.51, 0.0, [5.0, 0.5]),
+            (1.4, 0.3, [91.07422, 2.34375]),
+            (1.99, 0.99, [400.0, 5.0]),
+            (2.5, 1.5, [400.0, 5.0]),
+            (0.015, 0.0, [0.0, 0.0]),
+        ] {
+            assert_eq!(cv_remap(&m, 3, 2, x, y), want, "({x}, {y})");
+        }
+    }
+
+    #[test]
+    fn the_band_sampler_rounds_each_product_as_studio() {
+        // Each row: round(p0 (1 - fx)) + round(p1 fx) = 6 + 11 and 16 + 22; then round(17 / 2) + round(38 / 2) = 27. A
+        // float bilinear sample, or one rounding for each row, gives 28.
+        let frame = [13u8, 22, 33, 44];
+        let pixel = |x: usize, y: usize| [frame[y * 2 + x]; 3];
+        assert_eq!(band_sample(&pixel, 2, 2, 0.5, 0.5), [27; 3]);
+        // The last row and column clamp.
+        assert_eq!(band_sample(&pixel, 2, 2, 1.0, 1.0), [44; 3]);
+    }
+
+    #[test]
+    fn the_band_image_reaches_the_last_map_cell_and_skips_positions_outside() {
+        // A 4 x 200 map that points to frame pixel (1, 0), except the last cell (pixel (0, 1)) and the first cell
+        // (x = 0: no sample). A position must be above 0, thus y is 1e-6 and not 0.
+        let (fw, fh) = (2usize, 2usize);
+        let frame = [[10u8, 20, 30], [40, 50, 60], [70, 80, 90], [100, 110, 120]];
+        let pixel = |x: usize, y: usize| frame[y * fw + x];
+        let mut m4 = vec![[0.5f32, 1e-6]; BAND.len() * W];
+        m4[BAND.len() * W - 1] = [0.0 + 1e-6, 0.5];
+        m4[0] = [0.0, 0.0];
+        let band = band_image(&m4, &pixel, fw, fh);
+        let (bw, bh) = BAND_SAMPLES;
+        assert_eq!(band[bh * bw - 1], frame[2]);
+        assert_eq!(band[0], [0, 0, 0]);
+        assert_eq!(band[bw / 2], frame[1]);
+        // Aligned corners: band pixel 400 is at map position 400 x 199 / 799 = 99.6, between frame columns 99 (0)
+        // and 100 (255). With pixel centres (400 / 4 = 100) it would be at column 100.
+        let edge = |x: usize, _: usize| if x >= 100 { [255u8; 3] } else { [0; 3] };
+        let m4: Vec<[f32; 2]> = (0..BAND.len() * W)
+            .map(|k| [(k % W) as f32 / 200.0, 1e-6])
+            .collect();
+        let v = band_image(&m4, &edge, 200, 2)[400][0];
+        assert!(0 < v && v < 255, "{v}");
+    }
 
     /// A textured band: the same scene in both lenses, lens 1 with a colour change.
     fn bands(change: impl Fn([u8; 3]) -> [u8; 3]) -> [Vec<[u8; 3]>; 2] {
