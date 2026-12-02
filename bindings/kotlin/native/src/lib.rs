@@ -286,14 +286,8 @@ impl DenoiseHandle {
         settings: Option<(f32, i32)>,
     ) -> Result<DenoiseHandle, Failure> {
         let (width, height) = (size(width, "width")?, size(height, "height")?);
-        let denoiser = match settings {
-            None => core::Denoiser::new(width, height, strength)?,
-            Some((knee, limit)) => core::Denoiser::with_settings(
-                width,
-                height,
-                core::DenoiseSettings { knee, limit }.scaled(strength),
-            )?,
-        };
+        let settings = settings.map(|(knee, limit)| core::DenoiseSettings { knee, limit });
+        let denoiser = core::Denoiser::with_strength(width, height, strength, settings)?;
         Ok(DenoiseHandle {
             denoiser: Mutex::new(denoiser),
         })

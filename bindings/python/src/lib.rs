@@ -428,20 +428,17 @@ impl Denoiser {
     #[new]
     #[pyo3(signature = (width, height, strength = 1.0, settings = None))]
     fn new(
+        py: Python<'_>,
         width: usize,
         height: usize,
         strength: f32,
         settings: Option<(f32, i32)>,
     ) -> PyResult<Self> {
-        let denoiser = match settings {
-            None => core::Denoiser::new(width, height, strength),
-            Some((knee, limit)) => core::Denoiser::with_settings(
-                width,
-                height,
-                core::DenoiseSettings { knee, limit }.scaled(strength),
-            ),
-        }
-        .map_err(to_py)?;
+        let settings = settings.map(|(knee, limit)| core::DenoiseSettings { knee, limit });
+        // The start of the GPU can take seconds: other threads run meanwhile.
+        let denoiser = py.detach(|| {
+            guarded(|| core::Denoiser::with_strength(width, height, strength, settings))
+        })?;
         Ok(Denoiser {
             frame_bytes: denoiser.frame_bytes(),
             inner: Arc::new(Mutex::new(denoiser)),

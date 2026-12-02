@@ -117,6 +117,11 @@ export declare class Denoiser {
    * 8K video. `strength` multiplies the knee and the limit; the default is 1.
    */
   constructor(width: number, height: number, strength?: number | undefined | null, settings?: DenoiseSettings | undefined | null)
+  /**
+   * The async form of the constructor. The start of the GPU can take seconds; it runs on the libuv thread pool,
+   * thus it does not stop the event loop.
+   */
+  static create(width: number, height: number, strength?: number | undefined | null, settings?: DenoiseSettings | undefined | null): Promise<Denoiser>
   /** The number of bytes of a frame: `width * height * 3 / 2`. */
   get frameBytes(): number
   /**

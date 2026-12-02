@@ -101,11 +101,7 @@ impl PhotoSeam {
         let flow = SeamFlow::new(model, source.height as f64, |x, y| {
             let p = &source.data[(y * source.width + x) * source.channels..];
             if source.channels >= 3 {
-                ((u32::from(p[0]) * 4899
-                    + u32::from(p[1]) * 9617
-                    + u32::from(p[2]) * 1868
-                    + (1 << 13))
-                    >> 14) as u8
+                crate::hdr::luma(p)
             } else {
                 p[0]
             }

@@ -86,6 +86,15 @@ test('the denoiser refuses a wrong size, a wrong strength and overlapping calls'
   assert.equal(await denoiser.push(yuvFrame(102)), null);
 });
 
+test('creates a denoiser off the event loop', async () => {
+  const creating = Denoiser.create(WIDTH, HEIGHT, 2);
+  assert.ok(creating instanceof Promise);
+  const denoiser = await creating;
+  assert.equal(denoiser.frameBytes, (WIDTH * HEIGHT * 3) / 2);
+  assert.equal(await denoiser.push(yuvFrame(100)), null);
+  await assert.rejects(Denoiser.create(WIDTH, HEIGHT, 0), /invalid argument/);
+});
+
 test('opens a file off the event loop, and tells an unreadable file from an unsupported one', async () => {
   const opening = Insta360File.open(syntheticX5());
   assert.ok(opening instanceof Promise);

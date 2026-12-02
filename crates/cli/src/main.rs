@@ -253,8 +253,8 @@ fn trailer_of(path: &Path) -> Result<Trailer> {
 fn gpx(input: &Path, output: &Path, smooth: bool) -> Result<()> {
     check_output(input, output)?;
     let fixes = trailer_of(input)?.gps.ok_or("the file has no GPS data")?;
-    std::fs::write(output, insta360_stitch::gpx(&gps_track(&fixes, smooth)))?;
-    Ok(())
+    let gpx = insta360_stitch::gpx(&gps_track(&fixes, smooth));
+    write_atomically(output, |out| Ok(out.write_all(gpx.as_bytes())?))
 }
 
 fn info(path: &Path) -> Result<()> {
@@ -389,16 +389,28 @@ fn write_panorama_jpeg(
         w = width,
         h = height
     );
-    let mut part = output.as_os_str().to_owned();
-    part.push(format!(".{}.part", std::process::id()));
-    let result = (|| -> Result<()> {
-        let mut out = BufWriter::new(File::create(&part)?);
-        let mut encoder = Encoder::new(&mut out, quality);
+    write_atomically(output, |out| {
+        let mut encoder = Encoder::new(out, quality);
         if let Some(exif) = exif {
             encoder.add_app_segment(1, exif)?;
         }
         encoder.add_app_segment(1, xmp.into_bytes())?;
         encoder.encode_image(rows)?;
+        Ok(())
+    })
+}
+
+/// Writes `output` with `write` through a temporary file next to it, then renames it. Thus, a stop or an error does
+/// not leave a part of a file at `output`, and an older file stays until the new file is complete.
+fn write_atomically(
+    output: &Path,
+    write: impl FnOnce(&mut BufWriter<File>) -> Result<()>,
+) -> Result<()> {
+    let mut part = output.as_os_str().to_owned();
+    part.push(format!(".{}.part", std::process::id()));
+    let result = (|| -> Result<()> {
+        let mut out = BufWriter::new(File::create(&part)?);
+        write(&mut out)?;
         out.into_inner().map_err(|e| e.into_error())?.sync_all()?;
         Ok(std::fs::rename(&part, output)?)
     })();
@@ -453,7 +465,7 @@ fn check_output(input: &Path, output: &Path) -> Result<()> {
         .any(|e| extension.eq_ignore_ascii_case(e))
     {
         return Err(format!(
-            "the output {} has the extension of a camera file; give a .jpg or .mp4 output",
+            "the output {} has the extension of a camera file; give another output file",
             output.display()
         )
         .into());
@@ -1010,11 +1022,11 @@ impl<W: Write> Write for DenoiseWriter<W> {
         self.pending.extend_from_slice(bytes);
         let size = self.denoiser.frame_bytes();
         while self.pending.len() >= size {
-            let frame: Vec<u8> = self.pending.drain(..size).collect();
             let ready = self
                 .denoiser
-                .push(&frame, &mut self.filtered)
+                .push(&self.pending[..size], &mut self.filtered)
                 .map_err(std::io::Error::other)?;
+            self.pending.drain(..size);
             if ready {
                 self.inner.write_all(&self.filtered)?;
             }
@@ -1023,7 +1035,11 @@ impl<W: Write> Write for DenoiseWriter<W> {
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        while self.denoiser.finish(&mut self.filtered) {
+        while self
+            .denoiser
+            .finish(&mut self.filtered)
+            .map_err(std::io::Error::other)?
+        {
             self.inner.write_all(&self.filtered)?;
         }
         self.inner.flush()
