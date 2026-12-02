@@ -243,9 +243,10 @@ fn the_file_form_changes_the_output_only_after_success() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
-/// A file with an audio track, then a video track with the timescale `scale` (a version 1 `mdhd`) and the `stts`
-/// entries `steps` (sample count, duration).
-fn timed_mp4(scale: u32, steps: &[(u32, u32)]) -> Vec<u8> {
+/// A file with an audio track, then a video track with the timescale `scale` (an `mdhd` of `version`: 0 has 32-bit
+/// times, 1 has 64-bit times) and the `stts` entries `steps` (sample count, duration).
+fn timed_mp4(version: u8, scale: u32, steps: &[(u32, u32)]) -> Vec<u8> {
+    let times = if version == 1 { 16 } else { 8 };
     let mut stts = (steps.len() as u32).to_be_bytes().to_vec();
     for (count, delta) in steps {
         stts.extend(count.to_be_bytes());
@@ -254,10 +255,10 @@ fn timed_mp4(scale: u32, steps: &[(u32, u32)]) -> Vec<u8> {
     let mdhd = make_box(
         b"mdhd",
         &[
-            &[1u8, 0, 0, 0][..],
-            &[0; 16],
+            &[version, 0, 0, 0][..],
+            &vec![0; times],
             &scale.to_be_bytes(),
-            &[0; 12],
+            &vec![0; times / 2 + 4],
         ]
         .concat(),
     );
@@ -275,13 +276,16 @@ fn timed_mp4(scale: u32, steps: &[(u32, u32)]) -> Vec<u8> {
 
 #[test]
 fn gives_the_time_of_each_video_sample_with_a_longer_step_for_a_missing_frame() {
-    let file = timed_mp4(30000, &[(3, 1001), (1, 2002), (2, 1001)]);
-    let times = video_sample_times(&mut Cursor::new(file)).unwrap().unwrap();
     let expected: Vec<f64> = [0, 1001, 2002, 3003, 5005, 6006]
         .iter()
         .map(|&t| f64::from(t) / 30000.0)
         .collect();
-    assert_eq!(times, expected);
+    // The cameras write version 0.
+    for version in [0, 1] {
+        let file = timed_mp4(version, 30000, &[(3, 1001), (1, 2002), (2, 1001)]);
+        let times = video_sample_times(&mut Cursor::new(file)).unwrap().unwrap();
+        assert_eq!(times, expected, "mdhd version {version}");
+    }
     // No video track: no times.
     assert_eq!(video_sample_times(&mut Cursor::new(mp4())).unwrap(), None);
 }
