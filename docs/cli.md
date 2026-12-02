@@ -1,6 +1,7 @@
 # CLI
 
 ```sh
+insta360-stitch gpx VID_20261023_053255_00_254.insv track.gpx   # Writes the GPS track as a GPX file
 insta360-stitch info VID_20261023_053255_00_254.insv      # Shows the trailer data as JSON
 insta360-stitch photo IMG_20261023_053237_00_253.insp out.jpg
 insta360-stitch preview VID_20261023_053255_00_254.insv poster.jpg   # Writes the small preview from the camera
@@ -13,6 +14,19 @@ Use fewer threads to keep CPU time for other services on the same computer.
 
 The output replaces a file that has the same name. The CLI refuses an output that is the input, or that has the
 extension of a camera file (`.insv`, `.insp`, `.lrv`): thus a mistake in the command does not replace a recording.
+
+## GPX
+
+The `gpx` command writes the GPS track of a video or photo as a GPX 1.1 file, as the "Export GPX file" option
+of Insta360 Studio. The camera records the GPS position approximately 10 times each second. The file has one
+point for each second that has a valid position: the first position of that second, with the altitude and the
+UTC time. A second without a position has no point. Thus, the points and the times are the same as in the
+Studio file.
+
+Studio also smooths the positions. Thus, the positions are different from the Studio file: in our test, by
+approximately 6 m (median) and 15 m (maximum). The `gpx` command writes the positions of the camera.
+
+A file without GPS data (the GPS of the camera was off) gives an error.
 
 ## Photo
 

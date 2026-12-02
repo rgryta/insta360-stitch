@@ -32,6 +32,13 @@ const RECORD_FRAME_TIMES: u16 = 0x600;
 const RECORD_ATTITUDE: u16 = 0x1800;
 /// The flicker flags of the camera (Insta360 `EXTRA_TYPE_AEFLICKER`).
 const RECORD_FLICKER: u16 = 0x1d00;
+/// The GPS fixes of the camera: entries of [`GPS_ENTRY_BYTES`].
+const RECORD_GPS: u16 = 0x700;
+/// One GPS entry: `[u64 time, s][u16 ms][u8 'A' valid / 'V' void][f64 latitude][u8 'N'/'S'][f64 longitude]
+/// [u8 'E'/'W'][f64 speed][f64 heading][f64 altitude, m]`.
+const GPS_ENTRY_BYTES: u64 = 53;
+/// One hour at 10 entries each second is 1.9 MB.
+const MAX_GPS_BYTES: u64 = 16 << 20;
 /// One exposure entry: `[u64 exposure start, us on the IMU clock][f64 exposure duration, s]`.
 const EXPOSURE_BYTES: u64 = 16;
 /// The exposure table of one hour at 120 fps has 432 000 entries (6.9 MB).
@@ -155,6 +162,8 @@ pub struct Trailer {
     pub frame_times: Option<Vec<f64>>,
     /// The attitude that the camera calculated (record 0x1800), for a file without an IMU record (a timelapse).
     pub attitude: Option<Vec<Attitude>>,
+    /// The valid GPS fixes of the camera (record 0x700), in the order of the file. See [`crate::gps_track`].
+    pub gps: Option<Vec<GpsFix>>,
     /// The flicker flags of the camera (record 0x1d00): the time (µs, IMU clock) and the flag of each entry. See
     /// [`Trailer::flicker_spans_ms`].
     pub flicker: Option<Vec<(f64, bool)>>,
@@ -327,6 +336,7 @@ pub fn read_trailer<R: Read + Seek>(reader: &mut R) -> Result<Trailer> {
     trailer.exposures_lens1 = read_exposures(reader, records.get(&RECORD_EXPOSURE_LENS1))?;
     trailer.frame_times = read_frame_times(reader, records.get(&RECORD_FRAME_TIMES))?;
     trailer.flicker = read_flicker(reader, records.get(&RECORD_FLICKER))?;
+    trailer.gps = read_gps(reader, records.get(&RECORD_GPS))?;
 
     if let Some(&(preview_at, preview_len)) = records.get(&RECORD_PREVIEW) {
         if preview_len >= PREVIEW_HEADER_BYTES {
@@ -754,6 +764,50 @@ fn read_flicker<R: Read + Seek>(
         .then_some(entries))
 }
 
+/// One GPS fix of the camera.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GpsFix {
+    /// The UTC time (s from 1970-01-01).
+    pub time_s: u64,
+    /// Degrees, + north.
+    pub latitude: f64,
+    /// Degrees, + east.
+    pub longitude: f64,
+    /// Metres.
+    pub altitude_m: f64,
+}
+
+/// Reads the GPS fixes of the camera. Only valid ('A') entries with a time are used: the record ends with an entry
+/// of time 0. Gives `None` for a record that is not whole entries or has no valid fix.
+fn read_gps<R: Read + Seek>(
+    reader: &mut R,
+    location: Option<&(u64, u64)>,
+) -> Result<Option<Vec<GpsFix>>> {
+    let Some(&(at, len)) = location else {
+        return Ok(None);
+    };
+    if !len.is_multiple_of(GPS_ENTRY_BYTES) || len > MAX_GPS_BYTES {
+        return Ok(None);
+    }
+    let bytes = read_at(reader, at, len as usize)?;
+    let f64_at = |e: &[u8], i: usize| f64::from_le_bytes(e[i..i + 8].try_into().unwrap());
+    let fixes: Vec<GpsFix> = bytes
+        .as_chunks::<{ GPS_ENTRY_BYTES as usize }>()
+        .0
+        .iter()
+        .filter_map(|e| {
+            let time_s = u64::from_le_bytes(e[..8].try_into().unwrap());
+            (time_s != 0 && e[10] == b'A').then(|| GpsFix {
+                time_s,
+                latitude: if e[19] == b'S' { -1.0 } else { 1.0 } * f64_at(e, 11),
+                longitude: if e[28] == b'W' { -1.0 } else { 1.0 } * f64_at(e, 20),
+                altitude_m: f64_at(e, 45),
+            })
+        })
+        .collect();
+    Ok((!fixes.is_empty()).then_some(fixes))
+}
+
 /// Reads the attitude of the camera: time (f64 s) and quaternion (4 f64) for each sample. A sample that is not a unit
 /// quaternion, or with a time that does not increase, is not used. Gives `None` with fewer than 2 samples.
 fn read_attitude<R: Read + Seek>(
@@ -838,6 +892,7 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
         frame_times: None,
         attitude: None,
         flicker: None,
+        gps: None,
         rolling_shutter_ms: 0.0,
         gyro_delay_ms: 0.0,
         trim_ms: [0, 0],
@@ -1073,6 +1128,54 @@ mod tests {
             near(spans[1][0], 7452.101) && near(spans[1][1], 14063.0),
             "{spans:?}"
         );
+    }
+
+    /// One entry of record 0x700: time (s), ms, flag, latitude, N/S, longitude, E/W, speed, heading, altitude.
+    fn gps_entry(time: u64, flag: u8, lat: f64, ns: u8, lon: f64, ew: u8, alt: f64) -> Vec<u8> {
+        let mut e = time.to_le_bytes().to_vec();
+        e.extend(999u16.to_le_bytes());
+        e.push(flag);
+        e.extend(lat.to_le_bytes());
+        e.push(ns);
+        e.extend(lon.to_le_bytes());
+        e.push(ew);
+        e.extend([1.25f64, 90.0, alt].iter().flat_map(|v| v.to_le_bytes()));
+        e
+    }
+
+    #[test]
+    fn the_gps_record_gives_the_valid_fixes_with_signed_degrees() {
+        let bytes: Vec<u8> = [
+            gps_entry(1_764_578_483, b'A', 12.5, b'N', 3.25, b'E', 101.5),
+            gps_entry(1_764_578_484, b'A', 0.125, b'S', 45.0, b'W', -2.0),
+            // A void fix and the entry with time 0 at the end of the record are not used.
+            gps_entry(1_764_578_485, b'V', 1.0, b'N', 1.0, b'E', 0.0),
+            gps_entry(0, b'A', 0.0, b'N', 0.0, b'E', 0.0),
+        ]
+        .concat();
+        let len = bytes.len() as u64;
+        let fixes = read_gps(&mut std::io::Cursor::new(bytes), Some(&(0, len)))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            fixes,
+            vec![
+                GpsFix {
+                    time_s: 1_764_578_483,
+                    latitude: 12.5,
+                    longitude: 3.25,
+                    altitude_m: 101.5
+                },
+                GpsFix {
+                    time_s: 1_764_578_484,
+                    latitude: -0.125,
+                    longitude: -45.0,
+                    altitude_m: -2.0
+                },
+            ]
+        );
+        let mut odd = std::io::Cursor::new(vec![0u8; 54]);
+        assert!(read_gps(&mut odd, Some(&(0, 54))).unwrap().is_none());
     }
 
     #[test]

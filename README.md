@@ -26,6 +26,7 @@ gives the tested modes and the measured difference to Insta360 Studio.
 ## Quick start
 
 ```sh
+insta360-stitch gpx VID_20261023_053255_00_254.insv track.gpx   # Writes the GPS track as a GPX file
 insta360-stitch info VID_20261023_053255_00_254.insv      # Shows the trailer data as JSON
 insta360-stitch photo IMG_20261023_053237_00_253.insp out.jpg
 insta360-stitch preview VID_20261023_053255_00_254.insv poster.jpg   # Writes the small preview from the camera
