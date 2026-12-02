@@ -147,6 +147,9 @@ const TABLE_MAX_PHI: f64 = 114.63;
 /// the mask. They do not change from frame to frame, thus a video makes them one time.
 pub(crate) struct Strips {
     maps: [StripMap; 2],
+    /// The grid table and the strip map of each lens (frame / frame size), see `grid_table` and `strip_map`.
+    table: [Vec<[f32; 2]>; 2],
+    strip_map: [Vec<[f32; 2]>; 2],
     /// For each lens, the frame position (pixels) of each render pixel.
     render: [Vec<(f32, f32)>; 2],
     mask: Plane<u8>,
@@ -156,7 +159,7 @@ pub(crate) struct Strips {
 /// Studio (`calcLineImage`): for each lens, the frame position of each node of the 200 x 100 grid, normalized to
 /// the frame (x / width, y / height), or -1 more than `TABLE_MAX_PHI` from the lens axis. Its lens positions are ours
 /// times size / (size - 1).
-fn grid_table(model: &LensModel, size: f64) -> [Vec<[f32; 2]>; 2] {
+pub(crate) fn grid_table(model: &LensModel, size: f64) -> [Vec<[f32; 2]>; 2] {
     let unlevel = transpose(&model.level);
     let k = size / (size - 1.0);
     let mut table: [Vec<[f32; 2]>; 2] = std::array::from_fn(|_| vec![[-1.0; 2]; GRID_W * GRID_H]);
@@ -193,7 +196,12 @@ fn strip_map(table: &[Vec<[f32; 2]>; 2]) -> [Vec<[f32; 2]>; 2] {
 
 /// The clamped position, the cell and the four weights of a Studio bilinear sample (float, as Studio calculates
 /// them): (x0, y0, x1, y1, [w00, w10, w01, w11]).
-fn studio_cell(x: f32, y: f32, w: usize, h: usize) -> (usize, usize, usize, usize, [f32; 4]) {
+pub(crate) fn studio_cell(
+    x: f32,
+    y: f32,
+    w: usize,
+    h: usize,
+) -> (usize, usize, usize, usize, [f32; 4]) {
     let x = x.min((w - 1) as f32).max(0.0);
     let y = y.min((h - 1) as f32).max(0.0);
     let (x0, y0) = (x as usize, y as usize);
@@ -207,6 +215,18 @@ fn studio_cell(x: f32, y: f32, w: usize, h: usize) -> (usize, usize, usize, usiz
         (y0 + 1).min(h - 1),
         [w00, ay - w00, ax - w00, ((1.0 - ax) - ay) + w00],
     )
+}
+
+/// The Studio bilinear sample (`studio_cell`) of a 2-channel float map of `w` x `h` at (x, y).
+pub(crate) fn studio_lerp(m: &[[f32; 2]], w: usize, h: usize, x: f32, y: f32) -> [f32; 2] {
+    let (x0, y0, x1, y1, wt) = studio_cell(x, y, w, h);
+    let at = |x: usize, y: usize, ch: usize| m[y * w + x][ch];
+    [0, 1].map(|ch| {
+        at(x1, y0, ch) * wt[1]
+            + at(x0, y0, ch) * wt[0]
+            + at(x0, y1, ch) * wt[2]
+            + at(x1, y1, ch) * wt[3]
+    })
 }
 
 /// The Studio sample of the grey frame (`fw` x `fh` pixels) at frame position (x, y): bilinear, truncated to 8 bits.
@@ -295,21 +315,16 @@ impl Strips {
                         (k % RENDER_COLS) as f32 * third,
                         (k / RENDER_COLS) as f32 * third,
                     );
-                    let (x0, y0, x1, y1, w) = studio_cell(x, y, COLS, ROWS);
-                    let at = |x: usize, y: usize, ch: usize| m[y * COLS + x][ch];
-                    let pos = |ch| {
-                        at(x1, y0, ch) * w[1]
-                            + at(x0, y0, ch) * w[0]
-                            + at(x0, y1, ch) * w[2]
-                            + at(x1, y1, ch) * w[3]
-                    };
-                    (fw * pos(0), fh * pos(1))
+                    let pos = studio_lerp(m, COLS, ROWS, x, y);
+                    (fw * pos[0], fh * pos[1])
                 })
                 .collect()
         });
         let mask = line_mask(model, &maps, &strip_map, &table, size, guard);
         Some(Strips {
             maps,
+            table,
+            strip_map,
             render,
             mask,
             size,
@@ -370,6 +385,9 @@ impl Flows {
 pub struct SeamFlow {
     du: [Vec<f32>; 2],
     dv: [Vec<f32>; 2],
+    /// Studio's lens maps (`updateMap`): the grid table, with the strip map at the flowed position for a map pixel
+    /// in the band (frame / frame size). The colour fusion samples its band images with them.
+    lens: [Vec<[f32; 2]>; 2],
 }
 
 impl SeamFlow {
@@ -391,19 +409,16 @@ impl SeamFlow {
             nadir_fade(&mut f.0);
             nadir_fade(&mut f.1);
         }
-        Self::update(model, &strips.maps, [&r2l, &l2r], strips.size)
+        Self::update(model, strips, [&r2l, &l2r])
     }
 
     /// `updateMap`: the change of the position of each map pixel in the band. Lens 0 uses R2L, lens 1 uses L2R.
-    fn update(
-        model: &LensModel,
-        maps: &[StripMap; 2],
-        flows: [&(Plane<f32>, Plane<f32>); 2],
-        size: f64,
-    ) -> Self {
+    fn update(model: &LensModel, strips: &Strips, flows: [&(Plane<f32>, Plane<f32>); 2]) -> Self {
+        let (maps, size) = (&strips.maps, strips.size);
         let unlevel = transpose(&model.level);
         let mut du: [Vec<f32>; 2] = std::array::from_fn(|_| vec![0.0; GRID_W * GRID_H]);
         let mut dv = du.clone();
+        let mut lens = strips.table.clone();
         let (umax, rmax) = ((COLS - 1) as f64, (ROWS - 1) as f64);
         for k in 0..GRID_W * GRID_H {
             let d = camera_from_pano(&grid_direction(k / GRID_W, k % GRID_W));
@@ -446,9 +461,15 @@ impl SeamFlow {
                 }
                 du[l][k] = (m.0 - exact.u[l]) as f32;
                 dv[l][k] = (m.1 - exact.v[l]) as f32;
+                lens[l][k] = studio_lerp(&strips.strip_map[l], COLS, ROWS, q.0 as f32, q.1 as f32);
             }
         }
-        SeamFlow { du, dv }
+        SeamFlow { du, dv, lens }
+    }
+
+    /// Studio's lens maps of the two lenses on the 200 x 100 grid (frame / frame size, -1 for no position).
+    pub(crate) fn lens_maps(&self) -> &[Vec<[f32; 2]>; 2] {
+        &self.lens
     }
 
     /// The change of the sample position (pixels) in each lens for a camera-frame unit direction `d`. It is 0 far
@@ -965,6 +986,59 @@ mod tests {
             checked += 1;
         }
         assert!(checked > 100, "{checked} map pixels");
+    }
+
+    #[test]
+    fn the_lens_maps_are_the_grid_table_with_the_strip_map_at_the_flowed_band_pixels() {
+        let size = 1000.0;
+        let model = x5_like(size).with_blend(size, false);
+        let strips = Strips::new(&model, size).unwrap();
+        let constant = |v: f32| Plane {
+            w: COLS,
+            h: ROWS,
+            data: vec![v; COLS * ROWS],
+        };
+        let (l2r, r2l) = ((-3.0f32, 0.5f32), (2.0f32, -0.25f32));
+        let flows = Flows {
+            l2r: (constant(l2r.0), constant(l2r.1)),
+            r2l: (constant(r2l.0), constant(r2l.1)),
+        };
+        let seam = SeamFlow::from_flows(&model, &strips, &flows);
+        let (mut moved, mut kept) = (0, 0);
+        for k in 0..GRID_W * GRID_H {
+            let d = camera_from_pano(&grid_direction(k / GRID_W, k % GRID_W));
+            let a0 = flow_weight0(&d);
+            for (l, a, f) in [(0, a0, r2l), (1, 1.0 - a0, l2r)] {
+                let got = seam.lens[l][k];
+                if !(0.0 < a0 && a0 < 1.0) {
+                    assert_eq!(got, strips.table[l][k]);
+                    kept += 1;
+                    continue;
+                }
+                let (u, r) = strip_position(&d);
+                if !(100.0..980.0).contains(&r) || !(5.0..55.0).contains(&u) {
+                    continue;
+                }
+                let q = (
+                    u + (1.0 - a) * f64::from(f.0),
+                    r + (1.0 - a) * f64::from(f.1),
+                );
+                let (x0, y0, x1, y1, w) = studio_cell(q.0 as f32, q.1 as f32, COLS, ROWS);
+                let at = |x: usize, y: usize, ch: usize| strips.strip_map[l][y * COLS + x][ch];
+                let want = [0, 1].map(|ch| {
+                    at(x1, y0, ch) * w[1]
+                        + at(x0, y0, ch) * w[0]
+                        + at(x0, y1, ch) * w[2]
+                        + at(x1, y1, ch) * w[3]
+                });
+                assert!(
+                    (got[0] - want[0]).abs() < 1e-6 && (got[1] - want[1]).abs() < 1e-6,
+                    "lens {l} at {k}: {got:?} {want:?}"
+                );
+                moved += 1;
+            }
+        }
+        assert!(moved > 100 && kept > 1000, "{moved} moved, {kept} kept");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! This module stitches photos pixel by pixel. For videos, it makes remap planes for ffmpeg.
 
 use crate::error::{invalid, unsupported, Result};
-use crate::fusion::{fusion_maps, FusionMaps};
+use crate::fusion::{photo_fusion_maps, FusionMaps};
 use crate::lens::{blend_weight, output_direction, LensModel, RowMaps};
 use crate::math::apply;
 use crate::seamflow::SeamFlow;
@@ -68,13 +68,21 @@ fn sample(source: &Image, lens: usize, u: f32, v: f32, into: &mut [f32; 4]) -> b
     true
 }
 
-/// The colour fusion of an RGB or RGBA photo; `None` for grey.
-fn photo_fusion(source: &Image, model: &LensModel) -> Option<FusionMaps> {
+/// The colour fusion of an RGB or RGBA photo; `None` for grey. As Studio, the band images come from the lens maps
+/// of the seam flow (without a seam flow: the grid table of the model).
+fn photo_fusion(source: &Image, model: &LensModel, flow: Option<&SeamFlow>) -> Option<FusionMaps> {
     (source.channels >= 3).then(|| {
-        fusion_maps(model, source.height, |lens, u, v| {
-            let mut c = [0f32; 4];
-            sample(source, lens, u as f32, v as f32, &mut c);
-            [c[0], c[1], c[2]]
+        let table;
+        let lens = match flow {
+            Some(flow) => flow.lens_maps(),
+            None => {
+                table = crate::seamflow::grid_table(model, source.height as f64);
+                &table
+            }
+        };
+        photo_fusion_maps(model, source.height, lens, |x, y| {
+            let p = &source.data[(y * source.width + x) * source.channels..];
+            [p[0], p[1], p[2]]
         })
     })
 }
@@ -103,7 +111,7 @@ impl PhotoSeam {
             }
         });
         Ok(PhotoSeam {
-            fusion: photo_fusion(source, model),
+            fusion: photo_fusion(source, model, flow.as_ref()),
             flow,
         })
     }

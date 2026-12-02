@@ -267,7 +267,7 @@ enum Rows<'a> {
     Stitched {
         source: Image<'a>,
         model: &'a LensModel,
-        seam: PhotoSeam,
+        seam: Box<PhotoSeam>,
         /// The first row of the band, and the stitched band.
         band: RefCell<(usize, Vec<u8>)>,
     },
@@ -503,7 +503,7 @@ fn photo(
         data: decoded.as_raw(),
     };
     let rows = Rows::Stitched {
-        seam: PhotoSeam::new(&source, &model)?,
+        seam: Box::new(PhotoSeam::new(&source, &model)?),
         source,
         model: &model,
         band: RefCell::new((0, Vec::new())),
@@ -1666,7 +1666,7 @@ mod tests {
         };
         let expected = stitch_photo(&source, &model).unwrap();
         let rows = Rows::Stitched {
-            seam: PhotoSeam::new(&source, &model).unwrap(),
+            seam: Box::new(PhotoSeam::new(&source, &model).unwrap()),
             source,
             model: &model,
             band: RefCell::new((0, Vec::new())),
