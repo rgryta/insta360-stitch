@@ -94,10 +94,11 @@ struct VideoOptions {
     /// with `--stabilization`
     #[arg(long, conflicts_with = "stabilization")]
     bullet_time_view: bool,
-    /// Encode as the Insta360 Studio export does: HEVC (libx265) at the bitrate of the .insv file, a key frame
-    /// each second, and no B-frames. `--preset` still sets the speed. Not with `--encoder` or `--crf`
-    #[arg(long, conflicts_with_all = ["encoder", "crf"])]
-    studio_encode: bool,
+    /// Encode as the Insta360 Studio export does: HEVC at the bitrate of the .insv file, a key frame each second,
+    /// and no B-frames. libx265 by default, `--studio-encode=hevc_nvenc` for the NVIDIA encoder of Studio.
+    /// `--preset` sets the speed of libx265. Not with `--encoder` or `--crf`
+    #[arg(long, num_args = 0..=1, default_missing_value = "libx265", conflicts_with_all = ["encoder", "crf"])]
+    studio_encode: Option<StudioEncoder>,
     /// The ffmpeg video encoder, for example libx264, libx265, hevc_vaapi or hevc_qsv
     #[arg(long, default_value = "libx264")]
     encoder: String,
@@ -165,6 +166,15 @@ struct VideoOptions {
     ffmpeg: String,
     #[arg(long, default_value = "ffprobe")]
     ffprobe: String,
+}
+
+/// The encoder of `--studio-encode`.
+#[derive(Clone, Copy, Debug, PartialEq, ValueEnum)]
+enum StudioEncoder {
+    #[value(name = "libx265")]
+    Libx265,
+    #[value(name = "hevc_nvenc")]
+    HevcNvenc,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -371,7 +381,10 @@ fn write_panorama_jpeg(
             r#"GPano:ProjectionType="equirectangular" GPano:UsePanoramaViewer="True" "#,
             r#"GPano:FullPanoWidthPixels="{w}" GPano:FullPanoHeightPixels="{h}" "#,
             r#"GPano:CroppedAreaImageWidthPixels="{w}" GPano:CroppedAreaImageHeightPixels="{h}" "#,
-            r#"GPano:CroppedAreaLeftPixels="0" GPano:CroppedAreaTopPixels="0"/></rdf:RDF></x:xmpmeta>"#
+            r#"GPano:CroppedAreaLeftPixels="0" GPano:CroppedAreaTopPixels="0" "#,
+            // The initial view of the Insta360 Studio export.
+            r#"GPano:InitialViewVerticalFOVDegrees="95" GPano:InitialHorizontalFOVDegrees="100" "#,
+            r#"GPano:StitchingSoftware="insta360-stitch"/></rdf:RDF></x:xmpmeta>"#
         ),
         w = width,
         h = height
@@ -886,10 +899,26 @@ fn parse_probe(text: &str) -> Result<Probe> {
 /// then the options of the user. `--studio-encode` replaces the codec and the quality options.
 fn encoder_args(options: &VideoOptions, probe: &Probe) -> Vec<String> {
     let mut args = Vec::new();
-    if options.studio_encode {
-        // One key frame each second (a GOP of the rounded frame rate) and no B-frames, as the Studio export.
-        // hvc1 is the sample tag that Apple players need.
-        let gop = probe.fps.round().max(1.0);
+    // One key frame each second (a GOP of the rounded frame rate) and no B-frames, as the Studio export.
+    // hvc1 is the sample tag that Apple players need.
+    let gop = probe.fps.round().max(1.0);
+    if options.studio_encode == Some(StudioEncoder::HevcNvenc) {
+        // Studio sets only the bitrate, the B-frames and the GOP. The other settings are the ffmpeg defaults.
+        args.extend([
+            "-c:v".into(),
+            "hevc_nvenc".into(),
+            "-b:v".into(),
+            probe.file_bitrate.to_string(),
+            "-bf".into(),
+            "0".into(),
+            "-g".into(),
+            gop.to_string(),
+            "-pix_fmt".into(),
+            "yuv420p".into(),
+            "-tag:v".into(),
+            "hvc1".into(),
+        ]);
+    } else if options.studio_encode.is_some() {
         args.extend([
             "-c:v".into(),
             "libx265".into(),
@@ -1960,7 +1989,7 @@ mod tests {
         VideoOptions {
             width: None,
             stabilization: None,
-            studio_encode: false,
+            studio_encode: None,
             encoder: "libx264".into(),
             crf: 20,
             preset: "medium".into(),
@@ -2102,7 +2131,7 @@ mod tests {
         let mut probe = probe_of("30000/1001");
         probe.file_bitrate = 153_314_373;
         let mut options = test_video_options();
-        options.studio_encode = true;
+        options.studio_encode = Some(StudioEncoder::Libx265);
         options.encoder_args = vec!["-threads".into(), "4".into()];
         assert_eq!(
             encoder_args(&options, &probe),
@@ -2142,8 +2171,38 @@ mod tests {
             Cli::try_parse_from(args)
         };
         assert!(parse(&["--studio-encode", "--preset", "fast"]).is_ok());
+        assert!(parse(&["--studio-encode=hevc_nvenc"]).is_ok());
+        assert!(parse(&["--studio-encode=libx264"]).is_err());
         assert!(parse(&["--studio-encode", "--encoder", "libx264"]).is_err());
         assert!(parse(&["--studio-encode", "--crf", "18"]).is_err());
+    }
+
+    #[test]
+    fn studio_encode_with_nvenc_has_the_encoder_settings_of_studio() {
+        let mut probe = probe_of("30000/1001");
+        probe.file_bitrate = 153_314_373;
+        let mut options = test_video_options();
+        options.studio_encode = Some(StudioEncoder::HevcNvenc);
+        assert_eq!(
+            encoder_args(&options, &probe),
+            [
+                "-c:v",
+                "hevc_nvenc",
+                "-b:v",
+                "153314373",
+                "-bf",
+                "0",
+                "-g",
+                "30",
+                "-pix_fmt",
+                "yuv420p",
+                "-tag:v",
+                "hvc1",
+                // The options of the user come last.
+                "-tune",
+                "film"
+            ]
+        );
     }
 
     #[test]
@@ -2632,6 +2691,14 @@ mod tests {
         let at = |needle: &[u8]| bytes.windows(needle.len()).position(|w| w == needle);
         let (e, x) = (at(&exif).unwrap(), at(b"GPano:ProjectionType").unwrap());
         assert!(e < x);
+        // The initial view and the software, as the Insta360 Studio export.
+        for field in [
+            &b"GPano:InitialViewVerticalFOVDegrees=\"95\""[..],
+            b"GPano:InitialHorizontalFOVDegrees=\"100\"",
+            b"GPano:StitchingSoftware=\"insta360-stitch\"",
+        ] {
+            assert!(at(field).is_some());
+        }
         assert_eq!(exif_segment(&bytes[..]), Some(exif));
         let names: Vec<_> = std::fs::read_dir(&folder)
             .unwrap()
