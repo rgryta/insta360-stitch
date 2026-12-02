@@ -240,7 +240,7 @@ impl FrameStitcher {
         };
         let luma = [&src[..size * size], &src[size * size..2 * size * size]];
         Ok(Some(FrameFlow(
-            strips.flows(|l, u, v| sample(luma[l], size, u, v)),
+            strips.flows(|x, y| luma[x / size][y * size + x % size]),
         )))
     }
 

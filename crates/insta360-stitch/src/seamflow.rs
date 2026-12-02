@@ -18,7 +18,7 @@ use crate::blend::{
     bilinear, camera_from_pano, grid_direction, grid_position, pano_from_camera, H as GRID_H,
     W as GRID_W,
 };
-use crate::dis::{dis, gaussian_blur, Fds, Params, Plane};
+use crate::dis::{dis, Fds, Params, Plane};
 use crate::lens::LensModel;
 use crate::math::*;
 use std::f64::consts::TAU;
@@ -52,6 +52,30 @@ const BELT: [&[(f64, f64)]; 2] = [
 const BELT_ROWS: [(f64, f64); 2] = [(0.0, 0.2), (0.8, 1.0)];
 /// With the lens guard, Studio keeps the columns of 13 degrees across the seam in the mask of lens 0.
 const GUARD_KEEP_DEG: f64 = 13.0;
+
+/// The DIS parameters of the Studio `FDSFlow` (read from the flow object of a photo export).
+fn dis_params() -> Params {
+    Params {
+        finest_scale: 1,
+        max_coarsest_scale: 2,
+        patch_size: 8,
+        patch_stride: 3,
+        grad_descent_iter: 12,
+        variational_refinement_iter: 5,
+        stripes: 8,
+        ..Params::default()
+    }
+}
+
+/// Studio runs FDSFlow 3 times on a pair of strips, each run from the flow of the run before. The first run starts
+/// from a zero flow.
+fn fds_runs(p: &Params, i0: &Plane<u8>, i1: &Plane<u8>, fds: &Fds) -> (Plane<f32>, Plane<f32>) {
+    let mut f = (Plane::new(i0.w, i0.h), Plane::new(i0.w, i0.h));
+    for _ in 0..3 {
+        f = dis(p, i0, i1, Some(&f), Some(fds));
+    }
+    f
+}
 
 /// The strip pixels per radian across the seam (the same scale as along the seam).
 fn radius_px() -> f64 {
@@ -112,13 +136,139 @@ fn strip_maps(model: &LensModel) -> [StripMap; 2] {
     })
 }
 
-/// The seam strips of one lens model: the strip maps, the 3 x 3 sample positions of each strip pixel and the mask.
-/// They do not change from frame to frame, thus a video makes them one time.
+/// Studio renders each strip at 3 times the strip size (180 x 3240), then reduces it with INTER_AREA.
+const RENDER_COLS: usize = 3 * COLS;
+const RENDER_ROWS: usize = 3 * ROWS;
+/// The grid table of Studio has no position (-1) for a node more than this angle (degrees) from the lens axis
+/// (measured on an X5 export).
+const TABLE_MAX_PHI: f64 = 114.63;
+
+/// The seam strips of one lens model: the strip maps, the frame position of each render pixel and
+/// the mask. They do not change from frame to frame, thus a video makes them one time.
 pub(crate) struct Strips {
     maps: [StripMap; 2],
-    samples: [Vec<(f32, f32)>; 2],
+    /// For each lens, the frame position (pixels) of each render pixel.
+    render: [Vec<(f32, f32)>; 2],
     mask: Plane<u8>,
     size: f64,
+}
+
+/// Studio (`calcLineImage`): for each lens, the frame position of each node of the 200 x 100 grid, normalized to
+/// the frame (x / width, y / height), or -1 more than `TABLE_MAX_PHI` from the lens axis. Its lens positions are ours
+/// times size / (size - 1).
+fn grid_table(model: &LensModel, size: f64) -> [Vec<[f32; 2]>; 2] {
+    let unlevel = transpose(&model.level);
+    let k = size / (size - 1.0);
+    let mut table: [Vec<[f32; 2]>; 2] = std::array::from_fn(|_| vec![[-1.0; 2]; GRID_W * GRID_H]);
+    for node in 0..GRID_W * GRID_H {
+        let d = camera_from_pano(&grid_direction(node / GRID_W, node % GRID_W));
+        let s = model.ray(&apply(&unlevel, &d));
+        for (l, t) in table.iter_mut().enumerate() {
+            if s.phi[l] <= TABLE_MAX_PHI {
+                t[node] = [
+                    ((s.u[l] * k + l as f64 * size) / (2.0 * size)) as f32,
+                    (s.v[l] * k / size) as f32,
+                ];
+            }
+        }
+    }
+    table
+}
+
+/// The strip map of each lens: the grid table at the grid position of each strip pixel.
+fn strip_map(table: &[Vec<[f32; 2]>; 2]) -> [Vec<[f32; 2]>; 2] {
+    std::array::from_fn(|l| {
+        let planes: [Vec<f32>; 2] =
+            std::array::from_fn(|ch| table[l].iter().map(|t| t[ch]).collect());
+        (0..COLS * ROWS)
+            .map(|k| {
+                let (r, c) = grid_position(&strip_direction((k % COLS) as f64, (k / COLS) as f64));
+                planes
+                    .each_ref()
+                    .map(|p| bilinear(p, GRID_W, GRID_H, c, r, true))
+            })
+            .collect()
+    })
+}
+
+/// The clamped position, the cell and the four weights of a Studio bilinear sample (float, as Studio calculates
+/// them): (x0, y0, x1, y1, [w00, w10, w01, w11]).
+fn studio_cell(x: f32, y: f32, w: usize, h: usize) -> (usize, usize, usize, usize, [f32; 4]) {
+    let x = x.min((w - 1) as f32).max(0.0);
+    let y = y.min((h - 1) as f32).max(0.0);
+    let (x0, y0) = (x as usize, y as usize);
+    let ax = (1.0 - x) + x0 as f32;
+    let ay = (1.0 - y) + y0 as f32;
+    let w00 = ay * ax;
+    (
+        x0,
+        y0,
+        (x0 + 1).min(w - 1),
+        (y0 + 1).min(h - 1),
+        [w00, ay - w00, ax - w00, ((1.0 - ax) - ay) + w00],
+    )
+}
+
+/// The Studio sample of the grey frame (`fw` x `fh` pixels) at frame position (x, y): bilinear, truncated to 8 bits.
+/// A position left of or above the frame gives 0.
+fn render_sample(pixel: &impl Fn(usize, usize) -> u8, fw: usize, fh: usize, x: f32, y: f32) -> u8 {
+    if x < 0.0 || y < 0.0 {
+        return 0;
+    }
+    let (x0, y0, x1, y1, w) = studio_cell(x, y, fw, fh);
+    let p = |x, y| f32::from(pixel(x, y));
+    (p(x1, y0) * w[1] + p(x0, y0) * w[0] + p(x0, y1) * w[2] + p(x1, y1) * w[3]) as u8
+}
+
+/// OpenCV INTER_AREA from the render to the strip: the rounded mean of each 3 x 3 block.
+fn reduce_area(render: &[u8]) -> Plane<u8> {
+    let data = (0..COLS * ROWS)
+        .map(|k| {
+            let (c, r) = (k % COLS, k / COLS);
+            let sum: u32 = (0..9)
+                .map(|n| u32::from(render[(3 * r + n / 3) * RENDER_COLS + 3 * c + n % 3]))
+                .sum();
+            ((sum + 4) / 9) as u8
+        })
+        .collect();
+    Plane {
+        w: COLS,
+        h: ROWS,
+        data,
+    }
+}
+
+/// OpenCV `GaussianBlur` (5 x 5, sigma 0.8) of an 8-bit plane, bit exact: the fixed-point kernel on the rows (8
+/// fraction bits), then on the columns (16 fraction bits), with BORDER_REFLECT_101.
+fn blur_u8(p: &Plane<u8>) -> Plane<u8> {
+    const K: [u32; 5] = [6, 58, 128, 58, 6];
+    let reflect = |i: isize, n: usize| {
+        let n = n as isize;
+        let i = if i < 0 { -i } else { i };
+        (if i >= n { 2 * (n - 1) - i } else { i }) as usize
+    };
+    let rows: Vec<u32> = (0..p.w * p.h)
+        .map(|k| {
+            let (x, y) = ((k % p.w) as isize, k / p.w);
+            (0..5)
+                .map(|i| K[i] * u32::from(p.data[y * p.w + reflect(x + i as isize - 2, p.w)]))
+                .sum()
+        })
+        .collect();
+    let data = (0..p.w * p.h)
+        .map(|k| {
+            let (x, y) = (k % p.w, (k / p.w) as isize);
+            let v: u32 = (0..5)
+                .map(|i| K[i] * rows[reflect(y + i as isize - 2, p.h) * p.w + x])
+                .sum();
+            ((v + (1 << 15)) >> 16).min(255) as u8
+        })
+        .collect();
+    Plane {
+        w: p.w,
+        h: p.h,
+        data,
+    }
 }
 
 /// The two flows of one photo or video frame: L2R (lens 0 to lens 1) and R2L, in strip pixels (x, y).
@@ -132,90 +282,61 @@ impl Strips {
     /// The strips of a model with lens images of `size` pixels. `None` for a model without the Studio blend.
     pub(crate) fn new(model: &LensModel, size: f64) -> Option<Self> {
         let guard = model.blend.as_ref()?.guard;
-        let unlevel = transpose(&model.level);
         let maps = strip_maps(model);
-        // Studio renders 180 x 3240 and reduces with INTER_AREA: 3 x 3 samples for each strip pixel.
-        let mut samples = [
-            Vec::with_capacity(9 * COLS * ROWS),
-            Vec::with_capacity(9 * COLS * ROWS),
-        ];
-        for k in 0..COLS * ROWS {
-            let (u, r) = ((k % COLS) as f64, (k / COLS) as f64);
-            for i in 0..3 {
-                for j in 0..3 {
-                    let d = strip_direction(
-                        u + (i as f64 + 0.5) / 3.0 - 0.5,
-                        r + (j as f64 + 0.5) / 3.0 - 0.5,
+        let table = grid_table(model, size);
+        let strip_map = strip_map(&table);
+        // Render pixel (i, j) is at strip position (i / 3, j / 3) in the strip map.
+        let (fw, fh) = ((2.0 * size) as f32, size as f32);
+        let render = strip_map.each_ref().map(|m| {
+            (0..RENDER_COLS * RENDER_ROWS)
+                .map(|k| {
+                    let third = COLS as f32 / RENDER_COLS as f32;
+                    let (x, y) = (
+                        (k % RENDER_COLS) as f32 * third,
+                        (k / RENDER_COLS) as f32 * third,
                     );
-                    let s = model.ray(&apply(&unlevel, &d));
-                    for (l, list) in samples.iter_mut().enumerate() {
-                        list.push((s.u[l] as f32, s.v[l] as f32));
-                    }
-                }
-            }
-        }
-        let mask = line_mask(model, &maps, size, guard);
+                    let (x0, y0, x1, y1, w) = studio_cell(x, y, COLS, ROWS);
+                    let at = |x: usize, y: usize, ch: usize| m[y * COLS + x][ch];
+                    let pos = |ch| {
+                        at(x1, y0, ch) * w[1]
+                            + at(x0, y0, ch) * w[0]
+                            + at(x0, y1, ch) * w[2]
+                            + at(x1, y1, ch) * w[3]
+                    };
+                    (fw * pos(0), fh * pos(1))
+                })
+                .collect()
+        });
+        let mask = line_mask(model, &maps, &strip_map, &table, size, guard);
         Some(Strips {
             maps,
-            samples,
+            render,
             mask,
             size,
         })
     }
 
-    /// The flows of one image. `grey(lens, u, v)` gives the grey value (0-255) at lens pixel (u, v).
-    pub(crate) fn flows(&self, grey: impl Fn(usize, f32, f32) -> f32 + Sync) -> Flows {
-        // The mean of the 3 x 3 samples, then a blur (5 x 5, sigma 0.8).
-        // [inf] The order of the grey conversion and the reduction.
+    /// The flows of one image. `grey(x, y)` gives the grey value of frame pixel (x, y): the frame is the two lens
+    /// images side by side (2 size x size pixels).
+    pub(crate) fn flows(&self, grey: impl Fn(usize, usize) -> u8 + Sync) -> Flows {
+        let (fw, fh) = (2 * self.size as usize, self.size as usize);
         let strip = |l: usize| {
-            let pixel = |k: usize| {
-                let sum: f32 = self.samples[l][9 * k..9 * k + 9]
-                    .iter()
-                    .map(|&(u, v)| grey(l, u, v))
-                    .sum();
-                (sum / 9.0).round()
-            };
+            let pixel = |&(x, y): &(f32, f32)| render_sample(&grey, fw, fh, x, y);
             #[cfg(feature = "parallel")]
-            let data: Vec<f32> = (0..COLS * ROWS).into_par_iter().map(pixel).collect();
+            let render: Vec<u8> = self.render[l].par_iter().map(pixel).collect();
             #[cfg(not(feature = "parallel"))]
-            let data: Vec<f32> = (0..COLS * ROWS).map(pixel).collect();
-            let mean = Plane {
-                w: COLS,
-                h: ROWS,
-                data,
-            };
-            Plane {
-                w: COLS,
-                h: ROWS,
-                data: gaussian_blur(&mean, 5, 0.8)
-                    .data
-                    .iter()
-                    .map(|v| v.round().clamp(0.0, 255.0) as u8)
-                    .collect(),
-            }
+            let render: Vec<u8> = self.render[l].iter().map(pixel).collect();
+            blur_u8(&reduce_area(&render))
         };
         let strips = [strip(0), strip(1)];
-        let params = Params {
-            finest_scale: 1,
-            max_coarsest_scale: 2,
-            patch_size: 8,
-            patch_stride: 3,
-            grad_descent_iter: 12,
-            variational_refinement_iter: 5,
-            stripes: 1,
-            ..Params::default()
-        };
+        let params = dis_params();
         let run = |i0: &Plane<u8>, i1: &Plane<u8>, limits| {
             let fds = Fds {
                 mask0: self.mask.clone(),
                 mask1: self.mask.clone(),
                 limits,
             };
-            let mut f = dis(&params, i0, i1, None, Some(&fds));
-            for _ in 0..2 {
-                f = dis(&params, i0, i1, Some(&f), Some(&fds));
-            }
-            f
+            fds_runs(&params, i0, i1, &fds)
         };
         let l2r = || run(&strips[0], &strips[1], L2R_LIMITS);
         let r2l = || run(&strips[1], &strips[0], R2L_LIMITS);
@@ -252,12 +373,12 @@ pub struct SeamFlow {
 }
 
 impl SeamFlow {
-    /// Makes the seam flow of a photo with lens images of `size` pixels. `grey(lens, u, v)` gives the grey value
-    /// (0-255) at lens pixel (u, v). `None` for a model without the Studio blend.
+    /// Makes the seam flow of a photo with lens images of `size` pixels. `grey(x, y)` gives the grey value of frame
+    /// pixel (x, y), with the two lens images side by side. `None` for a model without the Studio blend.
     pub fn new(
         model: &LensModel,
         size: f64,
-        grey: impl Fn(usize, f32, f32) -> f32 + Sync,
+        grey: impl Fn(usize, usize) -> u8 + Sync,
     ) -> Option<Self> {
         let strips = Strips::new(model, size)?;
         Some(Self::from_flows(model, &strips, &strips.flows(grey)))
@@ -371,7 +492,14 @@ fn nadir_fade(f: &mut Plane<f32>) {
 }
 
 /// `calcLineImageMask`: the strip pixels (255) that both lenses can use.
-fn line_mask(model: &LensModel, maps: &[StripMap; 2], size: f64, guard: bool) -> Plane<u8> {
+fn line_mask(
+    model: &LensModel,
+    maps: &[StripMap; 2],
+    strip_map: &[Vec<[f32; 2]>; 2],
+    table: &[Vec<[f32; 2]>; 2],
+    size: f64,
+    guard: bool,
+) -> Plane<u8> {
     let masks: [Vec<u8>; 2] = std::array::from_fn(|l| {
         let map = &maps[l];
         // A pixel is valid if its position is in the image: (0, 1] of the double-lens width and of the height.
@@ -406,7 +534,7 @@ fn line_mask(model: &LensModel, maps: &[StripMap; 2], size: f64, guard: bool) ->
         }
     }
     for (l, m) in [(0, &mut m0), (1, &mut m1)] {
-        erode_belt(model, &maps[l], l, size, guard, margin, m);
+        erode_belt(model, &strip_map[l], &table[l], l, size, guard, margin, m);
     }
     Plane {
         w: COLS,
@@ -432,13 +560,24 @@ fn erode(m: &[u8], r: usize) -> Vec<u8> {
     out
 }
 
+/// Studio's lens centre for the belt: calibration pixels / calibration lens width. Our lens centre is scaled by
+/// (size - 1) / (calibration size - 1).
+fn belt_centre(lens: &crate::lens::Lens, size: f64) -> (f32, f32) {
+    let calib = lens.mei.map_or(size, |m| m.calibration_size);
+    let to_calib = (calib - 1.0) / ((size - 1.0) * calib);
+    ((lens.cx * to_calib) as f32, (lens.cy * to_calib) as f32)
+}
+
 /// `erodeBeltMasksUsingFovTable`: in the rows near the nadir, a pixel outside the usable field of view of the belt
 /// table becomes 0. The scan of a row goes from the other lens's side to the lens's own side: lens 0 from column
 /// 59 - margin down, lens 1 from column `margin` up. A pixel inside the field of view stops the scan if it is
-/// valid; if not, it becomes valid.
+/// valid; if not, it becomes valid. A pixel outside the image does not change. As Studio, it uses the strip map,
+/// the grid table and float: the positions are in calibration lens widths from the calibration centre.
+#[allow(clippy::too_many_arguments)]
 fn erode_belt(
     model: &LensModel,
-    map: &StripMap,
+    strip_map: &[[f32; 2]],
+    table: &[[f32; 2]],
     l: usize,
     size: f64,
     guard: bool,
@@ -446,31 +585,58 @@ fn erode_belt(
     m: &mut [u8],
 ) {
     let lens = &model.lenses[l];
-    // The radius (lens pixels / size) at `fov` degrees from the axis, `a` degrees from straight down.
-    let radius = |fov: f64, a: f64| {
-        let (sf, cf) = fov.to_radians().sin_cos();
-        let (sa, ca) = a.to_radians().sin_cos();
-        let (du, dv) = model.offset(l, &[sf * sa, sf * ca, cf]);
-        du.hypot(dv) / size
+    let (cx, cy) = belt_centre(lens, size);
+    // A strip-map or table position (frame / frame size) in lens widths: lens 1 starts at half the frame.
+    let lens_pos = |p: [f32; 2]| {
+        let x = if l == 1 {
+            (f64::from(p[0]) - 0.5) as f32
+        } else {
+            p[0]
+        };
+        (x * 2.0, p[1])
+    };
+    let planes: [Vec<f32>; 2] = std::array::from_fn(|ch| table.iter().map(|t| t[ch]).collect());
+    // The radius at `fov` degrees from the axis, `a` degrees from straight down: the grid table at that direction.
+    let radius = |fov: f32, a: f32| {
+        let (sf, cf) = f64::from(fov).to_radians().sin_cos();
+        let (sa, ca) = f64::from(a).to_radians().sin_cos();
+        let pos = apply(&transpose(&lens.rotation), &[sf * sa, sf * ca, cf]);
+        let (r, c) = grid_position(&apply(&model.level, &pos));
+        let (x, y) = lens_pos(
+            planes
+                .each_ref()
+                .map(|p| bilinear(p, GRID_W, GRID_H, c, r, true)),
+        );
+        let (dx, dy) = (x - cx, y - cy);
+        (dx * dx + dy * dy).sqrt()
     };
     // Studio stops the table where it crosses half the lens field of view.
-    let half_fov = if guard { 195.0 / 2.0 } else { 200.0 / 2.0 };
-    let mut points: Vec<(f64, f64)> = Vec::new();
+    let half_fov: f32 = if guard { 195.0 / 2.0 } else { 200.0 / 2.0 };
+    let mut points: Vec<(f32, f32)> = Vec::new();
     for (k, &(a, f)) in BELT[l].iter().enumerate() {
+        let (a, f) = (a as f32, f as f32);
         if f > half_fov {
             if let Some(&(pa, pf)) = BELT[l].get(k.wrapping_sub(1)) {
-                let cross = pa + (half_fov - pf) / (f - pf) * (a - pa);
+                let (pa, pf) = (pa as f32, pf as f32);
+                let cross = (half_fov - pf) * ((a - pa) / (f - pf)) + pa;
                 points.push((cross, radius(half_fov, cross)));
             }
             break;
         }
         points.push((a, radius(f, a)));
+        if f == half_fov {
+            break;
+        }
     }
-    let limit = |angle: f64| {
-        for w in points.windows(2) {
-            let ((a0, r0), (a1, r1)) = (w[0], w[1]);
-            if a0 <= angle && angle < a1 {
-                return r0 + (angle - a0) * (r1 - r0) / (a1 - a0);
+    let slopes: Vec<f32> = points
+        .windows(2)
+        .map(|w| (w[1].1 - w[0].1) / (w[1].0 - w[0].0))
+        .collect();
+    let limit2 = |angle: f32| {
+        for (w, s) in points.windows(2).zip(&slopes) {
+            if w[0].0 <= angle && angle < w[1].0 {
+                let r = (angle - w[0].0) * s + w[0].1;
+                return r * r;
             }
         }
         1.0
@@ -484,16 +650,21 @@ fn erode_belt(
         for r in (f0 * ROWS as f64) as usize..(f1 * ROWS as f64) as usize {
             for &u in &columns {
                 let k = r * COLS + u;
-                let (x, y) = map.pos[k];
-                let (du, dv) = ((x - lens.cx) / size, (y - lens.cy) / size);
-                let angle = (du / dv).abs().atan().to_degrees();
-                let rr = limit(angle);
-                if du * du + dv * dv > rr * rr {
-                    m[k] = 0;
-                } else if m[k] != 0 {
-                    break;
-                } else {
+                let p = strip_map[k];
+                if !(p[0] > 0.0 && p[1] <= 1.0 && p[1] > 0.0 && p[0] <= 1.0) {
+                    continue;
+                }
+                let (x, y) = lens_pos(p);
+                let (du, dv) = (x - cx, y - cy);
+                let angle =
+                    (f64::from((du / dv).abs().atan() * 180.0) / std::f64::consts::PI) as f32;
+                if du * du + dv * dv <= limit2(angle) {
+                    if m[k] != 0 {
+                        break;
+                    }
                     m[k] = 255;
+                } else {
+                    m[k] = 0;
                 }
             }
         }
@@ -503,6 +674,168 @@ fn erode_belt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_strip_map_interpolates_the_grid_table_of_the_model_times_size_over_size_minus_1() {
+        let size = 3000.0;
+        let model = x5_like(size).with_blend(size, false);
+        let strips = Strips::new(&model, size).unwrap();
+        let unlevel = transpose(&model.level);
+        let k = size / (size - 1.0);
+        let table = grid_table(&model, size);
+        let mut invalid = 0;
+        for node in 0..GRID_W * GRID_H {
+            let d = camera_from_pano(&grid_direction(node / GRID_W, node % GRID_W));
+            let s = model.ray(&apply(&unlevel, &d));
+            for (l, lens_table) in table.iter().enumerate() {
+                let t = lens_table[node];
+                if s.phi[l] > TABLE_MAX_PHI {
+                    assert_eq!(t, [-1.0, -1.0]);
+                    invalid += 1;
+                } else {
+                    let want = [
+                        (s.u[l] * k + l as f64 * size) / (2.0 * size),
+                        s.v[l] * k / size,
+                    ];
+                    assert_eq!(t, want.map(|v| v as f32), "node {node} lens {l}");
+                }
+            }
+        }
+        assert!(invalid > 0);
+        // A render pixel at a whole strip pixel samples the strip map there: the table at the grid position.
+        let (c, r) = (30usize, 500usize);
+        let (gr, gc) = grid_position(&strip_direction(c as f64, r as f64));
+        for l in 0..2 {
+            let at = |ch: usize| {
+                let plane: Vec<f32> = table[l].iter().map(|t| t[ch]).collect();
+                f64::from(bilinear(&plane, GRID_W, GRID_H, gc, gr, true))
+            };
+            let (x, y) = strips.render[l][3 * r * RENDER_COLS + 3 * c];
+            assert!((f64::from(x) - at(0) * 2.0 * size).abs() < 1e-2, "lens {l}");
+            assert!((f64::from(y) - at(1) * size).abs() < 1e-2, "lens {l}");
+        }
+    }
+
+    #[test]
+    fn the_belt_centre_is_the_calibration_centre_in_calibration_lens_widths() {
+        // Studio measures the belt in calibration pixels / calibration lens width (5376 for the X5). Our lens centre
+        // is scaled by (size - 1) / (5376 - 1).
+        let (size, calib, cx, cy) = (5952.0, 5376.0, 2702.45, 2676.74);
+        let s = (size - 1.0) / (calib - 1.0);
+        let mut lens = x5_like(size).lenses[0];
+        (lens.cx, lens.cy) = (cx * s, cy * s);
+        lens.mei = Some(crate::lens::Mei {
+            xi: 2.0,
+            fx: 1.0,
+            fy: 1.0,
+            distortion: [0.0; 13],
+            calibration_size: calib,
+        });
+        let (bx, by) = belt_centre(&lens, size);
+        assert!((f64::from(bx) - cx / calib).abs() < 1e-7, "{bx}");
+        assert!((f64::from(by) - cy / calib).abs() < 1e-7, "{by}");
+    }
+
+    #[test]
+    fn the_render_sampler_truncates_and_gives_zero_left_of_or_above_the_frame() {
+        let frame = [10u8, 21, 30, 40, 50, 60, 70, 80];
+        let pixel = |x: usize, y: usize| frame[y * 4 + x];
+        // Between 10 and 21: 15.5 is truncated.
+        assert_eq!(render_sample(&pixel, 4, 2, 0.5, 0.0), 15);
+        assert_eq!(render_sample(&pixel, 4, 2, -0.25, 0.5), 0);
+        assert_eq!(render_sample(&pixel, 4, 2, 1.0, -0.01), 0);
+        // Right of and below the frame: the last pixel.
+        assert_eq!(render_sample(&pixel, 4, 2, 3.7, 1.9), 80);
+    }
+
+    #[test]
+    fn the_strip_reduction_and_blur_are_the_opencv_ones() {
+        // INTER_AREA of 3 x 3 render pixels: (sum + 4) / 9.
+        let mut render = vec![0u8; RENDER_COLS * RENDER_ROWS];
+        for (block, sum) in [(0usize, 36u32), (1, 40), (2, 41)] {
+            render[3 * block] = sum as u8;
+        }
+        let strip = reduce_area(&render);
+        assert_eq!(&strip.data[..3], &[4, 4, 5]);
+        // GaussianBlur 5 x 5, sigma 0.8, 8 bits: the kernel [6, 58, 128, 58, 6] / 256 on the rows, then on the
+        // columns, and BORDER_REFLECT_101.
+        let mut p = Plane::<u8>::new(COLS, ROWS);
+        p.data[540 * COLS + 30] = 255;
+        p.data[200 * COLS + 1] = 255;
+        let b = blur_u8(&p);
+        assert_eq!(b.data[540 * COLS + 30], 64);
+        assert_eq!(b.data[540 * COLS + 31], 29);
+        assert_eq!(b.data[542 * COLS + 32], 0);
+        // Column -1 is column 1 (reflect 101): the pixel at column 1 counts two times for column 0.
+        assert_eq!(b.data[200 * COLS], 58);
+    }
+
+    #[test]
+    fn the_seam_flow_uses_the_studio_fdsflow_parameters() {
+        // The Studio flow object of a photo export: scales 1 to 2, patch 8, stride 3, 12 descent iterations,
+        // 5 refinement iterations and 8 stripes of spatial propagation.
+        let p = dis_params();
+        assert_eq!(
+            (
+                p.finest_scale,
+                p.max_coarsest_scale,
+                p.patch_size,
+                p.patch_stride
+            ),
+            (1, 2, 8, 3)
+        );
+        assert_eq!(
+            (
+                p.grad_descent_iter,
+                p.variational_refinement_iter,
+                p.stripes
+            ),
+            (12, 5, 8)
+        );
+    }
+
+    #[test]
+    fn the_first_of_the_three_fds_runs_starts_from_a_zero_flow() {
+        // Studio gives the first FDSFlow run an initial flow of zeros, not no initial flow. With masked pixels,
+        // the two starts give different flows.
+        let (w, h) = (COLS, 200);
+        let tex = |dx: f32| Plane {
+            w,
+            h,
+            data: (0..w * h)
+                .map(|k| {
+                    let (x, y) = ((k % w) as f32 + dx, (k / w) as f32);
+                    (128.0 + 50.0 * (x * 0.3 + y * 0.05).sin() + 40.0 * (y * 0.21 - x * 0.13).cos())
+                        as u8
+                })
+                .collect(),
+        };
+        let mask = Plane {
+            w,
+            h,
+            data: (0..w * h)
+                .map(|k| {
+                    if k % w < 12 || (k / w) % 50 < 6 {
+                        0
+                    } else {
+                        255
+                    }
+                })
+                .collect(),
+        };
+        let fds = Fds {
+            mask0: mask.clone(),
+            mask1: mask,
+            limits: R2L_LIMITS,
+        };
+        let (p, i0, i1) = (dis_params(), tex(0.0), tex(6.5));
+        let mut want = (Plane::new(w, h), Plane::new(w, h));
+        for _ in 0..3 {
+            want = dis(&p, &i0, &i1, Some(&want), Some(&fds));
+        }
+        let got = fds_runs(&p, &i0, &i1, &fds);
+        assert_eq!((got.0.data, got.1.data), (want.0.data, want.1.data));
+    }
 
     #[test]
     fn strip_position_inverts_strip_direction() {
@@ -638,10 +971,11 @@ mod tests {
     fn the_belt_tables_erode_the_far_side_of_each_lens_near_the_nadir() {
         let size = 1000.0;
         let model = x5_like(size);
-        let maps = strip_maps(&model);
-        for (l, map) in maps.iter().enumerate() {
+        let table = grid_table(&model, size);
+        let strip_map = strip_map(&table);
+        for l in 0..2 {
             let mut m = vec![255u8; COLS * ROWS];
-            erode_belt(&model, map, l, size, false, 0, &mut m);
+            erode_belt(&model, &strip_map[l], &table[l], l, size, false, 0, &mut m);
             // Row 0 is 20 degrees past the nadir. The far side of lens 0 is column 59, of lens 1 column 0.
             let (own, far) = if l == 0 { (0, COLS - 1) } else { (COLS - 1, 0) };
             assert_eq!((m[own], m[far]), (255, 0), "lens {l}");

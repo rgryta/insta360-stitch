@@ -814,6 +814,7 @@ fn the_mei_distortion_uses_each_term_as_insta360() {
             0.11, -0.07, 0.05, -0.03, 0.02, 0.013, -0.017, 0.019, -0.023, 0.029, -0.031, 0.037,
             -0.041,
         ],
+        calibration_size: 5376.0,
     };
     let (xd, yd) = mei.distort(0.3, -0.2);
     assert!((xd - 0.315555507286).abs() < 1e-11, "{xd}");

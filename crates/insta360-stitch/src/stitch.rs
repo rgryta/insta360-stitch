@@ -89,13 +89,17 @@ pub struct PhotoSeam {
 impl PhotoSeam {
     pub fn new(source: &Image, model: &LensModel) -> Result<Self> {
         check_source(source)?;
-        let flow = SeamFlow::new(model, source.height as f64, |lens, u, v| {
-            let mut c = [0f32; 4];
-            sample(source, lens, u, v, &mut c);
+        // Studio makes the grey frame with OpenCV (RGB2GRAY: fixed point, 14 fraction bits).
+        let flow = SeamFlow::new(model, source.height as f64, |x, y| {
+            let p = &source.data[(y * source.width + x) * source.channels..];
             if source.channels >= 3 {
-                0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]
+                ((u32::from(p[0]) * 4899
+                    + u32::from(p[1]) * 9617
+                    + u32::from(p[2]) * 1868
+                    + (1 << 13))
+                    >> 14) as u8
             } else {
-                c[0]
+                p[0]
             }
         });
         Ok(PhotoSeam {
