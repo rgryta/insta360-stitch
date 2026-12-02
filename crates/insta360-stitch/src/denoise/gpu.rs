@@ -419,7 +419,7 @@ impl Gpu {
         centre: usize,
         neighbours: &[(usize, f64, f64)],
         out: &mut Vec<u8>,
-    ) {
+    ) -> crate::Result<()> {
         let mut thr = vec![0u8; 4 * 2 * 2 * super::RADIUS * 257];
         for (n, &(_, luma, chroma)) in neighbours.iter().enumerate() {
             for (plane, cap) in [luma, chroma].into_iter().enumerate() {
@@ -475,17 +475,21 @@ impl Gpu {
         slice.map_async(wgpu::MapMode::Read, move |result| {
             let _ = send.send(result);
         });
+        // A lost device (driver reset, eGPU removed) is an error of the call, not a panic of the process.
+        let lost =
+            |e: &dyn std::fmt::Display| std::io::Error::other(format!("the GPU stopped: {e}"));
         self.device
             .poll(wgpu::PollType::wait_indefinitely())
-            .expect("the GPU stopped");
+            .map_err(|e| lost(&e))?;
         receive
             .recv()
-            .expect("the GPU stopped")
-            .expect("the GPU result cannot be read");
+            .map_err(|e| lost(&e))?
+            .map_err(|e| lost(&e))?;
         let bytes = self.size.0 * self.size.1 * 3 / 2;
         out.clear();
-        out.extend_from_slice(&slice.get_mapped_range().expect("the GPU result")[..bytes]);
+        out.extend_from_slice(&slice.get_mapped_range().map_err(|e| lost(&e))?[..bytes]);
         self.read.unmap();
+        Ok(())
     }
 }
 

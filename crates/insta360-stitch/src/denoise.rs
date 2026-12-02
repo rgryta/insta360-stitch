@@ -695,10 +695,21 @@ impl Denoiser {
     /// A denoise for frames of `width` x `height` pixels. `strength` multiplies the knee and the limit; 1 is the
     /// setting of the library.
     pub fn new(width: usize, height: usize, strength: f32) -> Result<Denoiser> {
+        Denoiser::with_strength(width, height, strength, None)
+    }
+
+    /// A denoise for frames of `width` x `height` pixels with `settings` (default: the setting of the library) and
+    /// the knee and the limit multiplied by `strength`.
+    pub fn with_strength(
+        width: usize,
+        height: usize,
+        strength: f32,
+        settings: Option<DenoiseSettings>,
+    ) -> Result<Denoiser> {
         if !(strength > 0.0 && strength <= 16.0) {
             return invalid("the strength of the denoise must be more than 0 and at most 16");
         }
-        Denoiser::with_settings(width, height, DenoiseSettings::default().scaled(strength))
+        Denoiser::with_settings(width, height, settings.unwrap_or_default().scaled(strength))
     }
 
     /// A denoise for frames of `width` x `height` pixels with `settings`. With the feature `gpu`, it runs on the GPU
@@ -780,20 +791,20 @@ impl Denoiser {
         }
         self.pushed += 1;
         if self.next + RADIUS < self.pushed {
-            self.filter(out);
+            self.filter(out)?;
             return Ok(true);
         }
         Ok(false)
     }
 
     /// Gives the next filtered frame after the last frame has been pushed. The result is `false` when there is none.
-    pub fn finish(&mut self, out: &mut Vec<u8>) -> bool {
+    pub fn finish(&mut self, out: &mut Vec<u8>) -> Result<bool> {
         self.ended = true;
         if self.next < self.pushed {
-            self.filter(out);
-            true
+            self.filter(out)?;
+            Ok(true)
         } else {
-            false
+            Ok(false)
         }
     }
 
@@ -803,12 +814,12 @@ impl Denoiser {
         let mut out = Vec::new();
         let ready = match frame {
             Some(frame) => self.push(frame, &mut out)?,
-            None => self.finish(&mut out),
+            None => self.finish(&mut out)?,
         };
         Ok(ready.then_some(out))
     }
 
-    fn filter(&mut self, out: &mut Vec<u8>) {
+    fn filter(&mut self, out: &mut Vec<u8>) -> Result<()> {
         let c = self.next;
         let (start, end) = (c.saturating_sub(RADIUS), (c + RADIUS + 1).min(self.pushed));
         let reach = (c - start).max(end - c - 1);
@@ -824,9 +835,9 @@ impl Denoiser {
                     (i, cap, cap * CHROMA_CAP)
                 })
                 .collect();
-            gpu.filter(c, &neighbours, out);
+            gpu.filter(c, &neighbours, out)?;
             self.next += 1;
-            return;
+            return Ok(());
         }
         let table = weight_table(t);
         let centre = &self.frames[c - self.first];
@@ -877,13 +888,16 @@ impl Denoiser {
             self.frames.pop_front();
             self.first += 1;
         }
+        Ok(())
     }
 }
 
 /// The limits of the change of a luma and of a chroma pixel.
 fn limits(settings: DenoiseSettings) -> (i32, i32) {
     let limit = settings.limit;
-    (limit, ((limit as f32 * CHROMA_LIMIT).round() as i32).max(1))
+    let chroma = ((limit as f32 * CHROMA_LIMIT).round() as i32).max(1);
+    // A pixel cannot change by more than 255, so a larger limit gives the same result (and no overflow).
+    (limit.min(255), chroma.min(255))
 }
 
 fn y_of(frame: &Frame) -> &[u8] {
@@ -967,7 +981,7 @@ mod tests {
                 result.push(out.clone());
             }
         }
-        while denoiser.finish(&mut out) {
+        while denoiser.finish(&mut out).unwrap() {
             result.push(out.clone());
         }
         result
@@ -1331,6 +1345,28 @@ mod tests {
         assert_eq!(i(100), i(50));
         let scaled = i(100).scaled(2.0);
         assert_eq!((scaled.knee, scaled.limit), (knee(1200), 8));
+    }
+
+    #[test]
+    fn a_limit_above_255_filters_like_the_limit_255() {
+        // A limit of 255 or more lets every change through, so a larger limit does not change the result.
+        let mut rng = Rng(23);
+        let clean = scene(0);
+        let frames: Vec<Vec<u8>> = (0..5).map(|_| frame_of(&clean, 6.0, &mut rng)).collect();
+        let with = |limit| {
+            let settings = DenoiseSettings { knee: KNEE, limit };
+            run_with(Denoiser::with_settings(W, H, settings).unwrap(), &frames)
+        };
+        assert_eq!(with(i32::MAX), with(510));
+    }
+
+    #[test]
+    fn the_strength_is_checked_also_with_other_settings() {
+        let settings = Some(DenoiseSettings::default());
+        assert!(Denoiser::with_strength(W, H, 1.0, settings).is_ok());
+        for strength in [0.0, -1.0, f32::NAN, 17.0, 1e30] {
+            assert!(Denoiser::with_strength(W, H, strength, settings).is_err());
+        }
     }
 
     #[test]

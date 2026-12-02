@@ -407,7 +407,7 @@ impl FrameStitcher {
         );
         // The camera direction of the grid point, as in `grid`.
         let d = apply(&rotation.centre, &[-sp * st, cp, sp * ct]);
-        let (a, b) = (fusion.0.gain_at(0, &d), fusion.0.gain_at(1, &d));
+        let [a, b] = fusion.0.gains_at(&d);
         [a[0], a[1], a[2], b[0], b[1], b[2]]
     }
 
@@ -914,7 +914,7 @@ mod tests {
                 &crate::lens::output_direction(x, y, width, width / 2),
             );
             let got = frames.grid_gains(&rotation, &fusion, y * gw + x);
-            let (a, b) = (fusion.0.gain_at(0, &d), fusion.0.gain_at(1, &d));
+            let [a, b] = fusion.0.gains_at(&d);
             let want = [a[0], a[1], a[2], b[0], b[1], b[2]];
             for k in 0..6 {
                 assert!((got[k] - want[k]).abs() < 1e-5, "({x}, {y}) gain {k}");

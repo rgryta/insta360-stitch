@@ -112,7 +112,7 @@ pub(crate) fn key(data: &[u8], w: usize, h: usize) -> f32 {
 }
 
 /// The grey value of an RGB pixel (the fixed-point BT.601 weights).
-fn luma(p: &[u8]) -> u8 {
+pub(crate) fn luma(p: &[u8]) -> u8 {
     ((u32::from(p[0]) * 4899 + u32::from(p[1]) * 9617 + u32::from(p[2]) * 1868 + 8192) >> 14) as u8
 }
 

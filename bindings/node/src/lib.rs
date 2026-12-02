@@ -232,6 +232,47 @@ impl Task for OpenFile {
     }
 }
 
+pub struct CreateDenoiser {
+    size: (usize, usize),
+    strength: f32,
+    settings: Option<core::DenoiseSettings>,
+}
+
+impl CreateDenoiser {
+    fn new(
+        width: u32,
+        height: u32,
+        strength: Option<f64>,
+        settings: Option<DenoiseSettings>,
+    ) -> CreateDenoiser {
+        CreateDenoiser {
+            size: (width as usize, height as usize),
+            strength: strength.unwrap_or(1.0) as f32,
+            settings: settings.map(|s| core::DenoiseSettings {
+                knee: s.knee as f32,
+                limit: s.limit,
+            }),
+        }
+    }
+}
+
+impl Task for CreateDenoiser {
+    type Output = core::Denoiser;
+    type JsValue = Denoiser;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let (width, height) = self.size;
+        guarded(|| {
+            core::Denoiser::with_strength(width, height, self.strength, self.settings)
+                .map_err(to_js)
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, denoiser: Self::Output) -> Result<Self::JsValue> {
+        Ok(Denoiser::of(denoiser))
+    }
+}
+
 pub struct ReadPreview {
     path: String,
     stitcher: Arc<core::Stitcher>,
@@ -386,25 +427,29 @@ impl Denoiser {
         strength: Option<f64>,
         settings: Option<DenoiseSettings>,
     ) -> Result<Denoiser> {
-        let strength = strength.unwrap_or(1.0) as f32;
-        let denoiser = match settings {
-            None => core::Denoiser::new(width as usize, height as usize, strength),
-            Some(s) => core::Denoiser::with_settings(
-                width as usize,
-                height as usize,
-                core::DenoiseSettings {
-                    knee: s.knee as f32,
-                    limit: s.limit,
-                }
-                .scaled(strength),
-            ),
-        }
-        .map_err(to_js)?;
-        Ok(Denoiser {
+        CreateDenoiser::new(width, height, strength, settings)
+            .compute()
+            .map(Denoiser::of)
+    }
+
+    /// The async form of the constructor. The start of the GPU can take seconds; it runs on the libuv thread pool,
+    /// thus it does not stop the event loop.
+    #[napi(ts_return_type = "Promise<Denoiser>")]
+    pub fn create(
+        width: u32,
+        height: u32,
+        strength: Option<f64>,
+        settings: Option<DenoiseSettings>,
+    ) -> AsyncTask<CreateDenoiser> {
+        AsyncTask::new(CreateDenoiser::new(width, height, strength, settings))
+    }
+
+    fn of(denoiser: core::Denoiser) -> Denoiser {
+        Denoiser {
             frame_bytes: denoiser.frame_bytes() as u32,
             inner: Arc::new(Mutex::new(denoiser)),
             busy: Arc::new(AtomicBool::new(false)),
-        })
+        }
     }
 
     /// The number of bytes of a frame: `width * height * 3 / 2`.

@@ -56,7 +56,7 @@ filtered frame n comes out when you push the frame n + 3, and `finish` gives the
 ```js
 import { Denoiser } from '@cradgear/insta360-stitch';
 
-const denoiser = new Denoiser(7680, 3840); // The size of the frames: even, at least 64
+const denoiser = await Denoiser.create(7680, 3840); // The size of the frames: even, at least 64
 for (const frame of frames) {
   const filtered = await denoiser.push(frame); // A Buffer, or null for the first 3 frames
   if (filtered) encode(filtered);
@@ -65,7 +65,9 @@ for (let last; (last = await denoiser.finish()); ) encode(last);
 ```
 
 Await each call before the next call: a call during another call is an error, because the frames have an order. Each
-call uses a thread of the libuv pool. The optional third argument is the strength (1 by default).
+call uses a thread of the libuv pool. The optional third argument is the strength (1 by default). `Denoiser.create`
+starts the GPU on the libuv pool too; `new Denoiser(...)` does the same work, but it stops the event loop until the
+GPU is ready.
 
 Insta360 Studio sets the filter from the recording mode, the frame size and the ISO. `file.denoiseSettings(lensSize,
 fps)` gives the same setting (`lensSize` is the width of a lens stream of the file), as the CLI uses it. Give it as
@@ -73,7 +75,7 @@ the fourth argument; the third argument (the strength) then multiplies it.
 
 ```js
 const settings = file.denoiseSettings(3840, 29.97); // file is an Insta360File
-const denoiser = new Denoiser(7680, 3840, 1, settings);
+const denoiser = await Denoiser.create(7680, 3840, 1, settings);
 ```
 
 `strengthForIso` is an older rule for a manual ISO. It is less near to Studio than `denoiseSettings`.

@@ -219,7 +219,10 @@ impl Trailer {
             match (flag, start) {
                 (true, None) => start = Some(time),
                 (false, Some(from)) => {
-                    spans.push([(ms(from) - FLICKER_LEAD_MS).max(0.0), ms(time)]);
+                    // A span that ends before the first frame is not in the video.
+                    if ms(time) > 0.0 {
+                        spans.push([(ms(from) - FLICKER_LEAD_MS).max(0.0), ms(time)]);
+                    }
                     start = None;
                 }
                 _ => {}
@@ -799,13 +802,19 @@ fn read_gps<R: Read + Seek>(
         .iter()
         .filter_map(|e| {
             let time_s = u64::from_le_bytes(e[..8].try_into().unwrap());
-            (time_s != 0 && e[10] == b'A').then(|| GpsFix {
+            let fix = GpsFix {
                 time_s,
                 ms: u16::from_le_bytes([e[8], e[9]]),
                 latitude: if e[19] == b'S' { -1.0 } else { 1.0 } * f64_at(e, 11),
                 longitude: if e[28] == b'W' { -1.0 } else { 1.0 } * f64_at(e, 20),
                 altitude_m: f64_at(e, 45),
-            })
+            };
+            // A damaged entry (not a position, or a time after 2106) is not used.
+            let valid = fix.latitude.abs() <= 90.0
+                && fix.longitude.abs() <= 180.0
+                && fix.altitude_m.is_finite()
+                && time_s <= u64::from(u32::MAX);
+            (time_s != 0 && e[10] == b'A' && valid).then_some(fix)
         })
         .collect();
     Ok((!fixes.is_empty()).then_some(fixes))
@@ -1133,6 +1142,21 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_flicker_span_that_ends_before_the_first_frame_is_not_given() {
+        let first = 10_000_000u64;
+        let mut bytes = Vec::new();
+        for (ms, flag) in [(-3000.0, 1u8), (-1000.0, 0), (500.0, 1), (900.0, 0)] {
+            bytes.extend(((first as f64 + ms * 1000.0) as u64).to_le_bytes());
+            bytes.push(flag);
+        }
+        let len = bytes.len() as u64;
+        let mut trailer = parse_metadata(&metadata(&[])).unwrap();
+        trailer.flicker = read_flicker(&mut std::io::Cursor::new(bytes), Some(&(0, len))).unwrap();
+        trailer.first_frame_us = Some(first as f64);
+        assert_eq!(trailer.flicker_spans_ms(), vec![[0.0, 900.0]]);
+    }
+
     /// One entry of record 0x700: time (s), ms, flag, latitude, N/S, longitude, E/W, speed, heading, altitude.
     fn gps_entry(time: u64, flag: u8, lat: f64, ns: u8, lon: f64, ew: u8, alt: f64) -> Vec<u8> {
         let mut e = time.to_le_bytes().to_vec();
@@ -1153,6 +1177,12 @@ mod tests {
             gps_entry(1_764_578_484, b'A', 0.125, b'S', 45.0, b'W', -2.0),
             // A void fix and the entry with time 0 at the end of the record are not used.
             gps_entry(1_764_578_485, b'V', 1.0, b'N', 1.0, b'E', 0.0),
+            // A damaged fix (not a position, not a number, a time after 2106) is not used.
+            gps_entry(1_764_578_486, b'A', f64::NAN, b'N', 1.0, b'E', 0.0),
+            gps_entry(1_764_578_487, b'A', 1.0, b'N', 1e300, b'E', 0.0),
+            gps_entry(1_764_578_488, b'A', 91.0, b'N', 1.0, b'E', 0.0),
+            gps_entry(1_764_578_489, b'A', 1.0, b'N', 1.0, b'E', f64::INFINITY),
+            gps_entry(1 << 40, b'A', 1.0, b'N', 1.0, b'E', 0.0),
             gps_entry(0, b'A', 0.0, b'N', 0.0, b'E', 0.0),
         ]
         .concat();

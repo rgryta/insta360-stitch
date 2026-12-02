@@ -49,12 +49,7 @@ impl FusionMaps {
         }
     }
 
-    /// Gives the gain of lens `l` for the direction `d` in the camera frame (bilinear).
-    pub fn gain_at(&self, l: usize, d: &Vec3) -> [f32; 3] {
-        self.gains_at(d)[l]
-    }
-
-    /// The gains of both lenses at direction `d`: [`FusionMaps::gain_at`] with one position lookup.
+    /// The gains of both lenses for the direction `d` in the camera frame (bilinear).
     pub fn gains_at(&self, d: &Vec3) -> [[f32; 3]; 2] {
         let p = pano_from_camera(d);
         let theta = p[2].clamp(-1.0, 1.0).acos();
@@ -580,11 +575,7 @@ fn mgp(band: &[Vec<[u8; 3]>; 2], invalid: &[bool], history: &mut FusionHistory) 
     for l in 0..2 {
         let rows = blur_rows[l].clone();
         let source: Vec<[f64; 3]> = ratio[l][rows.start * W..rows.end * W].to_vec();
-        let n = rows.len() as isize;
-        let reflect = |i: isize| -> usize {
-            let i = if i < 0 { -i } else { i };
-            (if i >= n { 2 * (n - 1) - i } else { i }) as usize
-        };
+        let reflect = |i: isize| crate::dis::reflect101(i, rows.len());
         for r in 0..rows.len() {
             for c in 0..W {
                 let mut sum = [0.0; 3];
@@ -847,7 +838,7 @@ mod tests {
         // Lens 0 has rows 41..50 of the seam sphere, and it repeats row 49 down to row 59. Thus at row 54 (near the
         // end of the 3 x 11 blur), its correction is still nearly the correction at row 45.
         let gain =
-            |row: f64| maps.gain_at(0, &camera_from_pano(&seam_direction(row, 100.0)))[1] - 1.0;
+            |row: f64| maps.gains_at(&camera_from_pano(&seam_direction(row, 100.0)))[0][1] - 1.0;
         let (g45, g54) = (gain(45.0), gain(54.0));
         assert!(g45 < -0.01 && g54 < 0.9 * g45, "{g45} {g54}");
     }

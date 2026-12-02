@@ -18,7 +18,7 @@ use crate::blend::{
     bilinear, camera_from_pano, grid_direction, grid_position, pano_from_camera, H as GRID_H,
     W as GRID_W,
 };
-use crate::dis::{dis, Fds, Params, Plane};
+use crate::dis::{dis, reflect101 as reflect, Fds, Params, Plane};
 use crate::lens::LensModel;
 use crate::math::*;
 use std::f64::consts::TAU;
@@ -262,11 +262,6 @@ fn reduce_area(render: &[u8]) -> Plane<u8> {
 /// fraction bits), then on the columns (16 fraction bits), with BORDER_REFLECT_101.
 fn blur_u8(p: &Plane<u8>) -> Plane<u8> {
     const K: [u32; 5] = [6, 58, 128, 58, 6];
-    let reflect = |i: isize, n: usize| {
-        let n = n as isize;
-        let i = if i < 0 { -i } else { i };
-        (if i >= n { 2 * (n - 1) - i } else { i }) as usize
-    };
     let rows: Vec<u32> = (0..p.w * p.h)
         .map(|k| {
             let (x, y) = ((k % p.w) as isize, k / p.w);
