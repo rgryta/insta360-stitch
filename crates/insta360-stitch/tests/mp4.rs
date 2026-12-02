@@ -1,4 +1,4 @@
-use insta360_stitch::{write_spherical_mp4, write_spherical_mp4_file, Error};
+use insta360_stitch::{video_sample_times, write_spherical_mp4, write_spherical_mp4_file, Error};
 use std::io::Cursor;
 
 fn make_box(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
@@ -241,4 +241,47 @@ fn the_file_form_changes_the_output_only_after_success() {
         Err(Error::InvalidArgument(_))
     ));
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// A file with an audio track, then a video track with the timescale `scale` (a version 1 `mdhd`) and the `stts`
+/// entries `steps` (sample count, duration).
+fn timed_mp4(scale: u32, steps: &[(u32, u32)]) -> Vec<u8> {
+    let mut stts = (steps.len() as u32).to_be_bytes().to_vec();
+    for (count, delta) in steps {
+        stts.extend(count.to_be_bytes());
+        stts.extend(delta.to_be_bytes());
+    }
+    let mdhd = make_box(
+        b"mdhd",
+        &[
+            &[1u8, 0, 0, 0][..],
+            &[0; 16],
+            &scale.to_be_bytes(),
+            &[0; 12],
+        ]
+        .concat(),
+    );
+    let video = track_with(b"vide", b"hvc1", &full_box(b"stts", &stts));
+    // The mdhd goes first in the mdia box, before the hdlr.
+    let at = video.windows(4).position(|w| w == b"mdia").unwrap() - 4;
+    let mut video = [&video[..at + 8], &mdhd[..], &video[at + 8..]].concat();
+    for (at, grow) in [(at, mdhd.len()), (0, mdhd.len())] {
+        let size = u32::from_be_bytes(video[at..at + 4].try_into().unwrap()) + grow as u32;
+        video[at..at + 4].copy_from_slice(&size.to_be_bytes());
+    }
+    let moov = make_box(b"moov", &[track(b"soun", b"mp4a", &[0]), video].concat());
+    [make_box(b"ftyp", b"isom"), moov].concat()
+}
+
+#[test]
+fn gives_the_time_of_each_video_sample_with_a_longer_step_for_a_missing_frame() {
+    let file = timed_mp4(30000, &[(3, 1001), (1, 2002), (2, 1001)]);
+    let times = video_sample_times(&mut Cursor::new(file)).unwrap().unwrap();
+    let expected: Vec<f64> = [0, 1001, 2002, 3003, 5005, 6006]
+        .iter()
+        .map(|&t| f64::from(t) / 30000.0)
+        .collect();
+    assert_eq!(times, expected);
+    // No video track: no times.
+    assert_eq!(video_sample_times(&mut Cursor::new(mp4())).unwrap(), None);
 }

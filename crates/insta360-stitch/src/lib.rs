@@ -47,7 +47,9 @@ pub use fusion::FusionHistory;
 pub use gps::{gps_track, gpx};
 pub use hdr::{merge_bracket, Merged};
 pub use lens::{band_offset, blend_weight, Lens, LensModel, Mei, RaySample, RowMaps};
-pub use mp4::{check_different_files, write_spherical_mp4, write_spherical_mp4_file};
+pub use mp4::{
+    check_different_files, video_sample_times, write_spherical_mp4, write_spherical_mp4_file,
+};
 pub use orientation::{
     box_gravity_quats, butter2_lowpass, filtfilt2, frame_orientations, orientation,
     rolling_rotations, Biquad, GravityQuats, Stabilization,
