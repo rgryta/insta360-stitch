@@ -769,6 +769,8 @@ fn read_flicker<R: Read + Seek>(
 pub struct GpsFix {
     /// The UTC time (s from 1970-01-01).
     pub time_s: u64,
+    /// The milliseconds of the time. The camera writes 999 or 0 for most entries.
+    pub ms: u16,
     /// Degrees, + north.
     pub latitude: f64,
     /// Degrees, + east.
@@ -799,6 +801,7 @@ fn read_gps<R: Read + Seek>(
             let time_s = u64::from_le_bytes(e[..8].try_into().unwrap());
             (time_s != 0 && e[10] == b'A').then(|| GpsFix {
                 time_s,
+                ms: u16::from_le_bytes([e[8], e[9]]),
                 latitude: if e[19] == b'S' { -1.0 } else { 1.0 } * f64_at(e, 11),
                 longitude: if e[28] == b'W' { -1.0 } else { 1.0 } * f64_at(e, 20),
                 altitude_m: f64_at(e, 45),
@@ -1162,12 +1165,14 @@ mod tests {
             vec![
                 GpsFix {
                     time_s: 1_764_578_483,
+                    ms: 999,
                     latitude: 12.5,
                     longitude: 3.25,
                     altitude_m: 101.5
                 },
                 GpsFix {
                     time_s: 1_764_578_484,
+                    ms: 999,
                     latitude: -0.125,
                     longitude: -45.0,
                     altitude_m: -2.0

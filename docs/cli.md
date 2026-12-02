@@ -23,8 +23,10 @@ point for each second that has a valid position: the first position of that seco
 UTC time. A second without a position has no point. Thus, the points and the times are the same as in the
 Studio file.
 
-Studio also smooths the positions. Thus, the positions are different from the Studio file: in our test, by
-approximately 6 m (median) and 15 m (maximum). The `gpx` command writes the positions of the camera.
+By default, the command smooths the positions as Studio does: a constant-velocity Kalman filter for the
+latitude, the longitude and the altitude, with a time step of 0.1 s. In our tests, the file is the same as the
+Studio file, except for the creation time that Studio adds. With `--raw`, the command writes the positions of the
+camera. These are approximately 6 m (median) from the smoothed positions in our test.
 
 A file without GPS data (the GPS of the camera was off) gives an error.
 

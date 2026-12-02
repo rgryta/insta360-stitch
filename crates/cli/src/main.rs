@@ -39,7 +39,13 @@ struct Cli {
 #[allow(clippy::large_enum_variant)]
 enum Commands {
     /// Writes the GPS track of a .insv or .insp file as a GPX file, one point for each second
-    Gpx { input: PathBuf, output: PathBuf },
+    Gpx {
+        input: PathBuf,
+        output: PathBuf,
+        /// Write the positions of the camera. By default, the positions are smoothed as in Insta360 Studio
+        #[arg(long)]
+        raw: bool,
+    },
     /// Shows the data in the trailer of a file, as JSON
     Info { file: PathBuf },
     /// Stitches a .insp photo into an equirectangular JPEG
@@ -205,7 +211,7 @@ fn main() -> ExitCode {
             .expect("the thread pool is not in use yet");
     }
     let result = match cli.command {
-        Commands::Gpx { input, output } => gpx(&input, &output),
+        Commands::Gpx { input, output, raw } => gpx(&input, &output, !raw),
         Commands::Info { file } => info(&file),
         Commands::Photo {
             input,
@@ -234,10 +240,10 @@ fn trailer_of(path: &Path) -> Result<Trailer> {
     Ok(read_trailer(&mut BufReader::new(File::open(path)?))?)
 }
 
-fn gpx(input: &Path, output: &Path) -> Result<()> {
+fn gpx(input: &Path, output: &Path, smooth: bool) -> Result<()> {
     check_output(input, output)?;
     let fixes = trailer_of(input)?.gps.ok_or("the file has no GPS data")?;
-    std::fs::write(output, insta360_stitch::gpx(&gps_track(&fixes)))?;
+    std::fs::write(output, insta360_stitch::gpx(&gps_track(&fixes, smooth)))?;
     Ok(())
 }
 
