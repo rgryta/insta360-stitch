@@ -9,10 +9,11 @@ use clap::{Parser, Subcommand, ValueEnum};
 use image::{ImageFormat, ImageReader};
 use insta360_stitch::math::{apply, cross, dot, mul, norm, normalize, transpose, Mat3, IDENTITY};
 use insta360_stitch::{
-    band_offset, check_different_files, check_photo_layout, gps_track, merge_bracket, preview_rgb,
-    read_imu, read_preview, read_trailer, stitch_photo_band_with, uses_recorded_frame_times,
-    write_spherical_mp4_file, DenoiseSettings, Denoiser, FrameFlow, FrameFusion, FrameRotation,
-    Image, Imu, LensModel, PhotoSeam, Stabilization, Stitcher, Trailer, MAX_VIDEO_WIDTH,
+    band_offset, check_different_files, check_photo_layout, frame_times_us, gps_track,
+    merge_bracket, preview_rgb, read_imu, read_preview, read_trailer, stitch_photo_band_with,
+    uses_recorded_frame_times, video_sample_times, write_spherical_mp4_file, DenoiseSettings,
+    Denoiser, FrameFlow, FrameFusion, FrameRotation, Image, Imu, LensModel, PhotoSeam,
+    Stabilization, Stitcher, Trailer, MAX_VIDEO_WIDTH,
 };
 use jpeg_encoder::{rgb_to_ycbcr, Encoder, ImageBuffer, JpegColorType};
 
@@ -647,6 +648,17 @@ fn denoise_settings_for(
     trailer
         .denoise_settings(lens_size, fps)
         .scaled(requested.unwrap_or(1.0))
+}
+
+/// The first frame where the step from the frame before it in the video (`video_s`, s) and in the camera times
+/// (`camera_us`, µs) differ by more than half a frame. The frames of a video take the camera times in order, thus
+/// a frame that only one of them has moves the times of all frames after it by one frame.
+fn first_unmatched_frame(video_s: &[f64], camera_us: &[f64], fps: f64) -> Option<usize> {
+    let half = 0.5e6 / fps;
+    (1..video_s.len().min(camera_us.len())).find(|&n| {
+        let video = (video_s[n] - video_s[n - 1]) * 1e6;
+        ((camera_us[n] - camera_us[n - 1]) - video).abs() > half
+    })
 }
 
 /// The tolerance of the time range, in seconds. Studio uses the same value.
@@ -1426,6 +1438,18 @@ fn video(input: &Path, output: &Path, options: &VideoOptions, flow_threads: usiz
         && !uses_recorded_frame_times(&stitcher.trailer, probe.frame_count)
     {
         eprintln!("insta360-stitch: the file does not have the time of all frames, the frame times use the frame rate");
+    }
+    // A TimeShift or timelapse has its own capture time for each frame, thus a step in the video is normal there.
+    if mode != Stabilization::Off && stitcher.trailer.frame_times.is_none() {
+        let video_times = File::open(input)
+            .ok()
+            .and_then(|file| video_sample_times(&mut BufReader::new(file)).ok().flatten());
+        let camera_times = frame_times_us(&stitcher.trailer, probe.frame_count, probe.fps);
+        if let Some(frame) =
+            video_times.and_then(|video| first_unmatched_frame(&video, &camera_times, probe.fps))
+        {
+            eprintln!("insta360-stitch: the time step before frame {frame} of the video is not in the camera frame times (a dropped frame?). The stabilization from this frame can be one frame early or late");
+        }
     }
     drop(imu);
     let denoise = denoise_settings_for(
@@ -2218,6 +2242,24 @@ mod tests {
                 "-tune",
                 "film"
             ]
+        );
+    }
+
+    #[test]
+    fn a_step_of_the_video_that_the_camera_times_do_not_have_is_found() {
+        let fps = 30.0;
+        let video: Vec<f64> = [0, 1, 2, 4, 5].iter().map(|&n| n as f64 / fps).collect();
+        // The camera times have the same gap, with some jitter: the frames agree.
+        let camera = [0.0, 33_400.0, 66_600.0, 133_300.0, 166_700.0];
+        assert_eq!(first_unmatched_frame(&video, &camera, fps), None);
+        // The camera times have no gap: from frame 3, each frame gets the times of the frame before it.
+        let camera = [0.0, 33_333.0, 66_667.0, 100_000.0, 133_333.0];
+        assert_eq!(first_unmatched_frame(&video, &camera, fps), Some(3));
+        // A gap in the camera times only.
+        let video = [0.0, 1.0 / fps, 2.0 / fps];
+        assert_eq!(
+            first_unmatched_frame(&video, &[0.0, 66_667.0, 100_000.0], fps),
+            Some(1)
         );
     }
 

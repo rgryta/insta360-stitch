@@ -316,6 +316,66 @@ fn top_level<R: Read + Seek>(input: &mut R) -> Result<Vec<Item>> {
     Ok(items)
 }
 
+/// More samples than 1 day at 120 fps are not a real recording.
+const MAX_SAMPLES: u64 = 120 * 86_400;
+
+/// The decode time (s) of each sample of the first video track of an MP4 file, from its `mdhd` and `stts` boxes. A
+/// frame that the camera did not write shows as a longer step. `None` if the file has no video track with these
+/// boxes. The function reads only the `moov` box.
+pub fn video_sample_times<R: Read + Seek>(input: &mut R) -> Result<Option<Vec<f64>>> {
+    let Some(moov_item) = top_level(input)?.into_iter().find(|i| &i.kind == b"moov") else {
+        return Ok(None);
+    };
+    if moov_item.size > MAX_MOOV_BYTES {
+        return unsupported("the MP4 moov box is too large");
+    }
+    input.seek(SeekFrom::Start(moov_item.start))?;
+    let mut moov = vec![0u8; moov_item.size as usize];
+    input.read_exact(&mut moov)?;
+    let Some(path) = video_path(&moov)? else {
+        return Ok(None);
+    };
+    let (mdia, stbl) = (&path.boxes[2], &path.boxes[4]);
+    let (Some(mdhd), Some(stts)) = (
+        child(&moov, mdia, 0, b"mdhd")?,
+        child(&moov, stbl, 0, b"stts")?,
+    ) else {
+        return Ok(None);
+    };
+    let body = |item: &Item| &moov[(item.start + item.header) as usize..item.end() as usize];
+    let u32_at = |data: &[u8], at: usize| {
+        data.get(at..at + 4)
+            .map(|b| u32::from_be_bytes(b.try_into().unwrap()))
+    };
+    // mdhd: version and flags (4), then the times of creation and change (2 x 4, or 2 x 8 for version 1).
+    let mdhd = body(&mdhd);
+    let scale_at = if mdhd.first() == Some(&1) { 20 } else { 12 };
+    let Some(scale) = u32_at(mdhd, scale_at).filter(|&s| s > 0) else {
+        return unsupported("invalid MP4 mdhd box");
+    };
+    // stts: version and flags (4), entry count (4), then (sample count, duration) for each entry.
+    let stts = body(&stts);
+    let entries = u32_at(stts, 4).unwrap_or(0) as usize;
+    let steps: Option<Vec<(u32, u32)>> = (0..entries)
+        .map(|i| Some((u32_at(stts, 8 + 8 * i)?, u32_at(stts, 12 + 8 * i)?)))
+        .collect();
+    let Some(steps) = steps else {
+        return unsupported("invalid MP4 stts box");
+    };
+    if steps.iter().map(|&(n, _)| u64::from(n)).sum::<u64>() > MAX_SAMPLES {
+        return unsupported("too many MP4 samples");
+    }
+    let mut times = Vec::new();
+    let mut ticks = 0u64;
+    for (count, delta) in steps {
+        for _ in 0..count {
+            times.push(ticks as f64 / f64::from(scale));
+            ticks += u64::from(delta);
+        }
+    }
+    Ok(Some(times))
+}
+
 /// Copies the MP4 file `input` to `output` and adds the 360 video metadata.
 /// The output has `ftyp`, then `moov`, then the other boxes, thus a player can start before the full download.
 /// If the input already has the metadata, the function only puts `moov` first.
