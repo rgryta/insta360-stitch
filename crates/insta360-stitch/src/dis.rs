@@ -62,7 +62,7 @@ pub struct Params {
     pub delta: f32,
     pub use_mean_normalization: bool,
     pub use_spatial_propagation: bool,
-    /// The number of stripes of the inverse search with spatial propagation (OpenCV: 8; Insta360: 1).
+    /// The number of stripes of the inverse search with spatial propagation (OpenCV and Insta360: 8).
     pub stripes: usize,
 }
 
@@ -99,11 +99,15 @@ pub struct Fds {
 
 /// FDS (`updateWeightSSDWorkRows`): the low-texture patch rows of a coarser scale (`s` = 2^(k - finest)). The flagged
 /// rows of the finest scale become pixel runs [stride * first, stride * last + psz); each run marks the patch rows
-/// from (y / s - psz / 2) / stride to ((y + h) / s - psz / 2) / stride. [inf] The limits of the clamp.
+/// from ceil((y / s - psz / 2) / stride) to floor(((y + h) / s - psz / 2) / stride), clamped to the grid (as the row
+/// vectors of the Studio flow object).
 fn level_rows(fine: &[bool], s: f32, psz: usize, stride: usize, hs: usize) -> Vec<bool> {
     let mut out = vec![false; hs];
-    let row =
-        |y: f32| ((((y / s) - (psz / 2) as f32).max(0.0) / stride as f32) as usize).min(hs - 1);
+    let pos = |y: f32| ((y / s) - (psz / 2) as f32).max(0.0) / stride as f32;
+    let (first_row, last_row) = (
+        |y: f32| (pos(y).ceil() as usize).min(hs - 1),
+        |y: f32| (pos(y) as usize).min(hs - 1),
+    );
     let mut is = 0;
     while is < fine.len() {
         if !fine[is] {
@@ -115,7 +119,9 @@ fn level_rows(fine: &[bool], s: f32, psz: usize, stride: usize, hs: usize) -> Ve
             is += 1;
         }
         let (y0, y1) = ((stride * first) as f32, (stride * (is - 1) + psz) as f32);
-        out[row(y0)..=row(y1)].iter_mut().for_each(|r| *r = true);
+        out[first_row(y0)..=last_row(y1)]
+            .iter_mut()
+            .for_each(|r| *r = true);
     }
     out
 }
@@ -478,7 +484,8 @@ fn patch(
                 }
             }
         }
-        if n <= 8 {
+        // Studio: the cost needs more than 8 valid pixels, the descent step needs only 1.
+        if n == 0 || (grad.is_none() && n <= 8) {
             return (INF, 0.0, 0.0);
         }
         let n = n as f32;
@@ -1022,30 +1029,67 @@ mod tests {
     }
 
     #[test]
-    fn fds_patches_with_8_valid_pixels_or_fewer_do_not_move() {
-        // Only one column of I0 is valid: each patch has at most 8 valid pixels, thus no cost, and the flow stays 0.
+    fn fds_patches_without_valid_pixels_do_not_move() {
+        // No pixel of I0 is valid: no patch has a cost or a descent step, and the flow stays 0.
         let (i0, i1) = (texture(96, 96, 0.0, 0.0), texture(96, 96, 2.0, 0.0));
         let p = Params {
             variational_refinement_iter: 0,
             ..params()
         };
         let mut f = fds(96, 96, [(-60.0, 60.0), (-60.0, 60.0)]);
-        for (k, m) in f.mask0.data.iter_mut().enumerate() {
-            *m = if k % 96 == 40 { 255 } else { 0 };
-        }
+        f.mask0.data.fill(0);
         let (fx, fy) = dis(&p, &i0, &i1, None, Some(&f));
         assert!(fx.data.iter().chain(&fy.data).all(|&v| v == 0.0));
     }
 
     #[test]
+    fn fds_a_patch_with_8_valid_pixels_or_fewer_has_no_cost_but_a_descent_step() {
+        // As Studio: the cost needs more than 8 valid pixels, the descent step needs only 1.
+        let (i0, i1) = (texture(32, 32, 0.0, 0.0), texture(32, 32, 2.0, 0.0));
+        let (i0x, i0y) = spatial_gradient(&i0);
+        let mut m0 = Plane {
+            w: 32,
+            h: 32,
+            data: vec![0; 32 * 32],
+        };
+        m0.data[8 * 32 + 8] = 255;
+        m0.data[9 * 32 + 9] = 255;
+        let m1 = Plane {
+            w: 32,
+            h: 32,
+            data: vec![255; 32 * 32],
+        };
+        let s = Scale {
+            i0,
+            i1_ext: extend(&i1, BORDER),
+            i1,
+            i0x,
+            i0y,
+            m0: Some(m0),
+            m1_ext: Some(extend(&m1, BORDER)),
+            weight: None,
+        };
+        let (pos, w) = ((8 + BORDER, 8 + BORDER), [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(patch(&s, 8, 8, pos, w, 8, true, None, None).0, INF);
+        let (cost, dux, duy) = patch(&s, 8, 8, pos, w, 8, true, Some((0.0, 0.0)), None);
+        assert!(cost < INF && (dux, duy) != (0.0, 0.0));
+    }
+
+    #[test]
     fn low_texture_rows_map_to_the_patch_rows_of_a_coarser_scale() {
-        // Rows 10-12 of the finest scale are pixels 30..44; at half size, patch rows (15 - 4) / 3 = 3 to
+        // Rows 10-12 of the finest scale are pixels 30..44; at half size, patch rows ceil((15 - 4) / 3) = 4 to
         // (22 - 4) / 3 = 6.
         let mut fine = vec![false; 40];
         fine[10..=12].iter_mut().for_each(|r| *r = true);
         let rows = level_rows(&fine, 2.0, 8, 3, 20);
         let set: Vec<usize> = (0..20).filter(|&r| rows[r]).collect();
-        assert_eq!(set, vec![3, 4, 5, 6]);
+        assert_eq!(set, vec![4, 5, 6]);
+        // A run of a Studio export: finest rows 41-54 of 178 are rows 20-27 of 88 at scale 2.
+        let mut fine = vec![false; 178];
+        fine[41..=54].iter_mut().for_each(|r| *r = true);
+        let rows = level_rows(&fine, 2.0, 8, 3, 88);
+        let set: Vec<usize> = (0..88).filter(|&r| rows[r]).collect();
+        assert_eq!(set, (20..=27).collect::<Vec<_>>());
         // A run at the top clamps at row 0.
         let rows = level_rows(&[true, false], 2.0, 8, 3, 5);
         assert_eq!(rows, vec![true, false, false, false, false]);

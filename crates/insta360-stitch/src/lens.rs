@@ -62,6 +62,8 @@ pub struct Mei {
     pub fx: f64,
     pub fy: f64,
     pub distortion: [f64; 13],
+    /// The lens width of the calibration (pixels). Studio measures the belt field of view in it.
+    pub calibration_size: f64,
 }
 
 impl Mei {
@@ -182,6 +184,7 @@ impl LensModel {
                     fx: c[1],
                     fy: c[2],
                     distortion: std::array::from_fn(|k| c[11 + k]),
+                    calibration_size: width,
                 };
                 if trailer.offset_state == PREMIUM_GUARD {
                     let poly = |t: f64| {
@@ -207,6 +210,7 @@ impl LensModel {
                         cx = k * (cx + 0.5) - 0.5 - ((a - w) / 2.0 + x);
                         cy = k * (cy + 0.5) - 0.5 - ((b - h) / 2.0 + y);
                         (mei.fx, mei.fy, width, height) = (mei.fx * k, mei.fy * k, w, h);
+                        mei.calibration_size = width;
                     }
                 }
                 // Insta360 scales a position by (size - 1) / (calibration size - 1).
