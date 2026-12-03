@@ -221,6 +221,34 @@ fn adds_only_the_v2_boxes_to_a_file_with_v1_metadata() {
 }
 
 #[test]
+fn writes_the_real_size_of_a_tagged_moov_with_size_zero() {
+    // Make a tagged file with the order ftyp, mdat, moov. The moov has size 0 ("to the end of the file").
+    let tagged = rewrite(mp4()).unwrap();
+    let ftyp = ftyp();
+    let moov_len =
+        u32::from_be_bytes(tagged[ftyp.len()..ftyp.len() + 4].try_into().unwrap()) as usize;
+    let mut moov = tagged[ftyp.len()..ftyp.len() + moov_len].to_vec();
+    let mdat = &tagged[ftyp.len() + moov_len..];
+    moov[..4].copy_from_slice(&[0; 4]);
+    // The mdat is now before the moov: the chunk offsets go down by the moov length.
+    let tables: Vec<usize> = (0..moov.len() - 4)
+        .filter(|&i| &moov[i..i + 4] == b"stco")
+        .collect();
+    for at in tables {
+        let count = u32::from_be_bytes(moov[at + 8..at + 12].try_into().unwrap()) as usize;
+        for p in (0..count).map(|i| at + 12 + i * 4) {
+            let offset = u32::from_be_bytes(moov[p..p + 4].try_into().unwrap()) - moov_len as u32;
+            moov[p..p + 4].copy_from_slice(&offset.to_be_bytes());
+        }
+    }
+    let out = rewrite([&ftyp[..], mdat, &moov].concat()).unwrap();
+    // Read the size field first: `layout` cannot walk a box with size 0.
+    let size = u32::from_be_bytes(out[ftyp.len()..ftyp.len() + 4].try_into().unwrap());
+    assert_eq!(size as usize, moov_len);
+    assert_eq!(out, tagged);
+}
+
+#[test]
 fn the_file_form_changes_the_output_only_after_success() {
     let folder = std::env::temp_dir().join(format!("insta360-mp4-test-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
