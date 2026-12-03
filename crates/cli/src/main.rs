@@ -3014,7 +3014,7 @@ mod tests {
     #[test]
     fn the_panorama_jpeg_decodes_near_its_pixels_with_and_without_avx2() {
         // jpeg-encoder uses AVX2 when the processor has it, else its plain code. Both give a JPEG near the
-        // pixels. The Linux CI job runs it again on a processor without AVX2.
+        // pixels. To test the plain code, see the test below.
         let (width, height) = (64, 32);
         let rgb: Vec<u8> = (0..width * height)
             .flat_map(|i| {
@@ -3044,8 +3044,12 @@ mod tests {
 
     #[test]
     fn the_no_avx2_step_runs_without_avx2() {
-        // The no-AVX2 step of the Linux CI job sets this variable. The test then makes sure that the emulated
-        // processor really has no AVX2, thus that the JPEG test above used the plain code.
+        // To test the JPEG encoder without AVX2 on Linux, run the tests on an emulated processor (qemu 10 or later;
+        // qemu 8.2 stops these tests with an illegal instruction):
+        // INSTA360_EXPECT_NO_AVX2=1 CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="qemu-x86_64 -cpu Westmere"
+        // cargo test -p insta360-stitch-cli -- panorama_jpeg no_avx2_step
+        // This test then makes sure that the emulated processor really has no AVX2, thus that the JPEG test above
+        // used the plain code.
         if std::env::var_os("INSTA360_EXPECT_NO_AVX2").is_some() {
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             assert!(
