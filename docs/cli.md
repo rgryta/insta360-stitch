@@ -10,7 +10,8 @@ insta360-stitch video VID_20261023_053255_00_254.insv out.mp4 --preset veryfast
 
 Use `insta360-stitch <command> --help` for all the options of a command. `--threads` is an option
 of all commands: it sets the threads of the stitch. The default is one thread for each CPU core.
-Use fewer threads to keep CPU time for other services on the same computer.
+Use fewer threads to keep CPU time for other services on the same computer. The JPEG encode of
+a photo uses one more thread.
 
 The output replaces a file that has the same name. The CLI refuses an output that is the input, or that has the
 extension of a camera file (`.insv`, `.insp`, `.lrv`): thus a mistake in the command does not replace a recording.
