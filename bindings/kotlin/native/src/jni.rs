@@ -4,10 +4,13 @@
 use jni::errors::ErrorPolicy;
 use jni::objects::{JByteArray, JClass, JFloatArray, JIntArray, JObject, JObjectArray, JString};
 use jni::strings::JNIString;
-use jni::sys::{jboolean, jdouble, jfloat, jint, jlong};
+use jni::sys::{jboolean, jdouble, jfloat, jint, jlong, jsize};
 use jni::{jni_str, Env, EnvUnowned};
 
-use crate::{add_spherical_metadata, core, guarded, DenoiseHandle, Failure, Handle};
+use crate::{add_spherical_metadata, core, guarded, photo_band, DenoiseHandle, Failure, Handle};
+
+/// The rows of one band in `stitch`.
+const BAND_ROWS: usize = 64;
 
 /// A failure in a JNI function: from the bridge, or from a JNI call.
 enum JniFailure {
@@ -271,8 +274,35 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_stitch<'local>(
     env.with_env(|env| -> JniResult<_> {
         // One copy into Rust. A critical section would stop the garbage collector during the stitch.
         let raw = env.convert_byte_array(&raw)?;
-        let out = guarded(|| handle(file).stitch(&raw, width, height, channels, first_row, rows))?;
-        Ok(env.byte_array_from_slice(&out)?)
+        let file = handle(file);
+        // Check all the arguments before Java makes the output array.
+        let (source, (first_row, rows), len) = guarded(|| {
+            let (source, band) = photo_band(&raw, width, height, channels, first_row, rows)?;
+            let len = core::photo_len(&source, Some(band))?;
+            if let Some(reason) = file.stitcher.unsupported_reason() {
+                return Err(core::Error::Unsupported(reason.into()).into());
+            }
+            Ok((source, band, len))
+        })?;
+        let out = env.new_byte_array(len)?;
+        // Stitch in bands into a small buffer, thus Rust does not hold a second full copy of the photo.
+        let row_len = source.width * source.channels;
+        let end = first_row + rows;
+        let mut buffer = vec![0; rows.min(BAND_ROWS) * row_len];
+        let mut row = first_row;
+        loop {
+            let band = &mut buffer[..(end - row).min(BAND_ROWS) * row_len];
+            guarded(|| Ok(file.stitcher.photo_into(&source, row, band)?))?;
+            // SAFETY: i8 and u8 have the same size and alignment. jni's byte_array_from_slice does the same cast.
+            let bytes =
+                unsafe { std::slice::from_raw_parts(band.as_ptr().cast::<i8>(), band.len()) };
+            out.set_region(env, ((row - first_row) * row_len) as jsize, bytes)?;
+            row += band.len() / row_len;
+            if row == end {
+                break;
+            }
+        }
+        Ok(out)
     })
     .resolve::<ThrowJava>()
 }
@@ -294,8 +324,9 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_videoMaps<'local>(
         let maps = guarded(|| handle(file).video_maps(lens_width, lens_height, width))?;
         size.set_region(env, 0, &[maps.width as jint, maps.height as jint])?;
         let planes = env.new_object_array(5, jni_str!("[B"), JObject::null())?;
-        for (i, plane) in maps.planes.iter().chain([&maps.mask]).enumerate() {
-            let array = env.byte_array_from_slice(plane)?;
+        // Each plane is released after its copy into Java, thus only one is held two times.
+        for (i, plane) in maps.planes.into_iter().chain([maps.mask]).enumerate() {
+            let array = env.byte_array_from_slice(&plane)?;
             planes.set_element(env, i, &array)?;
         }
         Ok(planes)
