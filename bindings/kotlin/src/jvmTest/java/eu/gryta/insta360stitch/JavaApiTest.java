@@ -66,6 +66,12 @@ class JavaApiTest {
             assertThrows(IllegalArgumentException.class, () -> denoiser.push(new byte[10]));
         }
         assertThrows(IllegalArgumentException.class, () -> new Denoiser(30, 96));
+        try (Denoiser denoiser = Denoiser.createAsync(64, 64).get()) {
+            assertEquals(frame.length, denoiser.getFrameBytes());
+            assertNotEquals(denoiser.getGpu() == null, denoiser.getGpuReason() == null);
+        }
+        ExecutionException e = assertThrows(ExecutionException.class, () -> Denoiser.createAsync(30, 96).get());
+        assertInstanceOf(IllegalArgumentException.class, e.getCause());
     }
 
     @Test

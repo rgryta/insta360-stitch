@@ -86,6 +86,23 @@ class DenoiserTest {
     }
 
     @Test
+    fun createGivesTheFramesOfTheConstructorAndTheGpuOrTheReason() = runTest {
+        val frames = List(5) { frame(100 + it) }
+        suspend fun run(denoiser: Denoiser): List<ByteArray> = denoiser.use {
+            // A GPU name or the reason for the processor, never both.
+            assertTrue((it.gpu == null) != (it.gpuReason == null), "${it.gpu} / ${it.gpuReason}")
+            val out = frames.mapNotNull { f -> it.push(f) }.toMutableList()
+            while (true) out.add(it.finish() ?: break)
+            out
+        }
+        val expected = run(Denoiser(w, h, 2f))
+        val actual = run(Denoiser.create(w, h, 2f))
+        assertEquals(expected.size, actual.size)
+        expected.zip(actual).forEach { (a, b) -> assertContentEquals(a, b) }
+        assertFailsWith<IllegalArgumentException> { Denoiser.create(w, h, 0f) }
+    }
+
+    @Test
     fun wrongArgumentsAndCallsAfterCloseAreErrors() = runTest {
         assertFailsWith<IllegalArgumentException> { Denoiser(30, 96) }
         assertFailsWith<IllegalArgumentException> { Denoiser(128, 96, 0f) }

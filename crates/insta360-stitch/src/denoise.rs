@@ -689,6 +689,8 @@ pub struct Denoiser {
     ended: bool,
     #[cfg(feature = "gpu")]
     gpu: Option<gpu::Gpu>,
+    /// Why the processor filters the frames, when there is no GPU.
+    gpu_reason: Option<String>,
 }
 
 impl Denoiser {
@@ -730,6 +732,23 @@ impl Denoiser {
         if !(settings.knee > 0.0 && settings.knee.is_finite() && settings.limit >= 1) {
             return invalid(format!("the denoise settings are not valid: {settings:?}"));
         }
+        #[cfg(feature = "gpu")]
+        let (gpu, gpu_reason) = if std::env::var_os("INSTA360_STITCH_NO_GPU").is_some() {
+            (None, Some("INSTA360_STITCH_NO_GPU is set".to_string()))
+        } else {
+            match gpu::Gpu::new(
+                width,
+                height,
+                &weight_table(settings.knee),
+                limits(settings),
+                false,
+            ) {
+                Ok(gpu) => (Some(gpu), None),
+                Err(fail) => (None, Some(fail.to_string())),
+            }
+        };
+        #[cfg(not(feature = "gpu"))]
+        let gpu_reason = Some("the library is built without the feature gpu".to_string());
         Ok(Denoiser {
             width,
             height,
@@ -740,20 +759,14 @@ impl Denoiser {
             pushed: 0,
             ended: false,
             #[cfg(feature = "gpu")]
-            gpu: std::env::var_os("INSTA360_STITCH_NO_GPU")
-                .is_none()
-                .then(|| {
-                    gpu::Gpu::new(
-                        width,
-                        height,
-                        &weight_table(settings.knee),
-                        limits(settings),
-                        false,
-                    )
-                    .ok()
-                })
-                .flatten(),
+            gpu,
+            gpu_reason,
         })
+    }
+
+    /// Why the processor filters the frames (see [`Denoiser::gpu`]), or `None` when a GPU filters them.
+    pub fn gpu_reason(&self) -> Option<&str> {
+        self.gpu_reason.as_deref()
     }
 
     /// The name of the GPU that filters the frames, or `None` when the processor filters them.
@@ -1164,7 +1177,8 @@ mod tests {
             }
             sum / 9.0
         };
-        let frames: Vec<Vec<u8>> = (0..9)
+        // 16 frames: the GPU writes each slot more than 2 times.
+        let frames: Vec<Vec<u8>> = (0..16)
             .map(|i| {
                 let (sx, sy) = (3 * i, 2 * i - 7 + if i == 6 { 400 } else { 0 });
                 let mut bytes = Vec::with_capacity(WIDTH * HEIGHT * 3 / 2);
@@ -1201,11 +1215,11 @@ mod tests {
                 true,
             ) {
                 Ok(gpu) => Some(gpu),
-                Err(None) => {
-                    eprintln!("no GPU: the test of the GPU denoise did not run");
+                Err(gpu::Fail::Unavailable(reason)) => {
+                    eprintln!("no GPU ({reason}): the test of the GPU denoise did not run");
                     return;
                 }
-                Err(Some(error)) => panic!("the setup of the GPU failed: {error}"),
+                Err(fail) => panic!("{fail}"),
             };
             let name = on_gpu.gpu().unwrap();
             eprintln!("GPU: {name}");
@@ -1222,6 +1236,17 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_denoiser_gives_the_gpu_or_the_reason_for_the_processor() {
+        let denoiser = Denoiser::new(64, 64, 1.0).unwrap();
+        eprintln!(
+            "GPU {:?}, reason {:?}",
+            denoiser.gpu(),
+            denoiser.gpu_reason()
+        );
+        assert_ne!(denoiser.gpu().is_some(), denoiser.gpu_reason().is_some());
     }
 
     #[test]

@@ -26,6 +26,9 @@ pub struct Handle {
 #[cfg(not(target_os = "ios"))]
 pub struct DenoiseHandle {
     denoiser: Mutex<core::Denoiser>,
+    /// The name of the GPU and the reason for the processor, copied at the start: a read does not wait for a filter.
+    gpu: Option<String>,
+    gpu_reason: Option<String>,
 }
 
 /// Where the preview is read from.
@@ -301,6 +304,8 @@ impl DenoiseHandle {
         let settings = settings.map(|(knee, limit)| core::DenoiseSettings { knee, limit });
         let denoiser = core::Denoiser::with_strength(width, height, strength, settings)?;
         Ok(DenoiseHandle {
+            gpu: denoiser.gpu().map(str::to_string),
+            gpu_reason: denoiser.gpu_reason().map(str::to_string),
             denoiser: Mutex::new(denoiser),
         })
     }

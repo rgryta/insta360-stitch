@@ -111,6 +111,9 @@ def test_gives_the_denoise_setting_of_studio_and_the_denoiser_takes_it(tmp_path)
     assert night.denoise_settings(3840, 30.0) == (400 / 64, 4)
     # The largest strength on the strongest setting is valid (a knee above 255).
     assert Denoiser(128, 96, 16.0, (1800 / 64, 20)).frame_bytes == 128 * 96 * 3 // 2
+    # A GPU name or the reason for the processor, never both.
+    denoiser = Denoiser(128, 96)
+    assert (denoiser.gpu is None) != (denoiser.gpu_reason is None), (denoiser.gpu, denoiser.gpu_reason)
     with pytest.raises(ValueError):
         Denoiser(128, 96, 1.0, (0.0, 4))
 

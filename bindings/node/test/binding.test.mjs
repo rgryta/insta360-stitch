@@ -91,6 +91,8 @@ test('creates a denoiser off the event loop', async () => {
   assert.ok(creating instanceof Promise);
   const denoiser = await creating;
   assert.equal(denoiser.frameBytes, (WIDTH * HEIGHT * 3) / 2);
+  // A GPU name or the reason for the processor, never both.
+  assert.notEqual(denoiser.gpu === null, denoiser.gpuReason === null, `${denoiser.gpu} / ${denoiser.gpuReason}`);
   assert.equal(await denoiser.push(yuvFrame(100)), null);
   await assert.rejects(Denoiser.create(WIDTH, HEIGHT, 0), /invalid argument/);
 });

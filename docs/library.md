@@ -8,7 +8,9 @@ Python packages have only the remap planes for now. The `Denoiser` filters the n
 video frames, in every language except iOS. Thus, the core stays small, and your
 application keeps its image pipeline and its transcode settings. The `Denoiser` runs on the GPU when there is
 one, with the same bytes as on the processor. To use the processor, set the environment variable
-`INSTA360_STITCH_NO_GPU`.
+`INSTA360_STITCH_NO_GPU`. The read-only property `gpu` gives the name of the GPU, or null when the processor filters
+the frames. Then `gpuReason` (Python: `gpu_reason`) gives the reason: no GPU, a GPU that cannot do it (for example
+too few storage buffers), or `INSTA360_STITCH_NO_GPU`.
 
 ## Node.js
 
@@ -67,7 +69,7 @@ for (let last; (last = await denoiser.finish()); ) encode(last);
 Await each call before the next call: a call during another call is an error, because the frames have an order. Each
 call uses a thread of the libuv pool. The optional third argument is the strength (1 by default). `Denoiser.create`
 starts the GPU on the libuv pool too; `new Denoiser(...)` does the same work, but it stops the event loop until the
-GPU is ready.
+GPU is ready. `denoiser.gpu` and `denoiser.gpuReason` tell which one filters the frames.
 
 Insta360 Studio sets the filter from the recording mode, the frame size and the ISO. `file.denoiseSettings(lensSize,
 fps)` gives the same setting (`lensSize` is the width of a lens stream of the file), as the CLI uses it. Give it as
@@ -135,7 +137,8 @@ while (last := denoiser.finish()) is not None:
 
 `push_async` and `finish_async` are the async forms. Do not call the denoiser from two threads or tasks at the
 same time: a call during another call raises `ValueError`, because the frames have an order. The optional third
-argument is the strength (1 by default).
+argument is the strength (1 by default). The constructor releases the GIL while the GPU starts. `denoiser.gpu` and
+`denoiser.gpu_reason` tell which one filters the frames.
 
 Insta360 Studio sets the filter from the recording mode, the frame size and the ISO.
 `file.denoise_settings(lens_size, fps)` gives the same setting as `(knee, limit)` (`lens_size` is the width of a lens
@@ -226,7 +229,8 @@ Denoiser(7680, 3840).use { denoiser -> // The size of the frames: even, at least
 
 The calls must be one after the other: a call during another call throws `IllegalStateException`, because the
 frames have an order. The optional third argument is the strength (1 by default). A `Denoiser` holds native memory:
-close it after use.
+close it after use. The constructor starts the GPU, which can take seconds: `Denoiser.create(...)` (a `suspend`
+function) does it on `Dispatchers.IO`. `denoiser.gpu` and `denoiser.gpuReason` tell which one filters the frames.
 
 Insta360 Studio sets the filter from the recording mode, the frame size and the ISO. `file.denoiseSettings(lensSize,
 fps)` gives the same setting (`lensSize` is the width of a lens stream of the file), as the CLI uses it. Give it as
@@ -264,6 +268,8 @@ identity.
 
 `Denoiser` (see "Denoise" in the Kotlin section) has the same forms: `push` and `finish` block, and `pushAsync` and
 `finishAsync` give a `CompletableFuture<byte[]>` (the value is `null` when no frame is ready).
+`Denoiser.createAsync(7680, 3840)` starts the GPU on another thread and gives a `CompletableFuture<Denoiser>`.
+`getGpu()` and `getGpuReason()` tell which one filters the frames.
 
 ```java
 try (Denoiser denoiser = new Denoiser(7680, 3840)) {

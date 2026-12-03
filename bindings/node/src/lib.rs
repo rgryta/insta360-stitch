@@ -393,6 +393,8 @@ pub struct Denoiser {
     /// Is `true` while a call runs. The calls must be one after the other, because the frames have an order.
     busy: Arc<AtomicBool>,
     frame_bytes: u32,
+    gpu: Option<String>,
+    gpu_reason: Option<String>,
 }
 
 /// Marks a `Denoiser` as busy until the task is dropped (after `resolve` or an error).
@@ -447,6 +449,8 @@ impl Denoiser {
     fn of(denoiser: core::Denoiser) -> Denoiser {
         Denoiser {
             frame_bytes: denoiser.frame_bytes() as u32,
+            gpu: denoiser.gpu().map(str::to_string),
+            gpu_reason: denoiser.gpu_reason().map(str::to_string),
             inner: Arc::new(Mutex::new(denoiser)),
             busy: Arc::new(AtomicBool::new(false)),
         }
@@ -456,6 +460,19 @@ impl Denoiser {
     #[napi(getter)]
     pub fn frame_bytes(&self) -> u32 {
         self.frame_bytes
+    }
+
+    /// The name of the GPU that filters the frames, or null when the processor filters them.
+    #[napi(getter)]
+    pub fn gpu(&self) -> Option<String> {
+        self.gpu.clone()
+    }
+
+    /// Why the processor filters the frames (no GPU, a GPU that cannot do it, or `INSTA360_STITCH_NO_GPU`), or null
+    /// when a GPU filters them.
+    #[napi(getter)]
+    pub fn gpu_reason(&self) -> Option<String> {
+        self.gpu_reason.clone()
     }
 
     /// Adds the next frame. The promise gives the filtered frame when one is ready, else null.

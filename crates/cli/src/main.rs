@@ -1574,7 +1574,10 @@ fn video(input: &Path, output: &Path, options: &VideoOptions, flow_threads: usiz
         if let Some(denoiser) = &denoiser {
             match denoiser.gpu() {
                 Some(name) => eprintln!("insta360-stitch: denoise on the GPU ({name})"),
-                None => eprintln!("insta360-stitch: denoise on the processor"),
+                None => eprintln!(
+                    "insta360-stitch: denoise on the processor ({})",
+                    denoiser.gpu_reason().unwrap_or("no GPU")
+                ),
             }
         }
         // The seam flow of the next frame runs on its own threads while the stitch uses the global pool. In one

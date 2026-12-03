@@ -1,6 +1,7 @@
 package eu.gryta.insta360stitch
 
 import kotlinx.coroutines.Dispatchers
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.withContext
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executor
@@ -18,7 +19,11 @@ data class DenoiseSettings(val knee: Float, val limit: Int)
  * The filtered frame n is ready when the frame n + 3 has been pushed, and the last 3 frames come out of [finish].
  *
  * The calls must be one after the other, because the frames have an order: a call during another call throws
- * `IllegalStateException`. A frame at 8K needs approximately 0.3 s on 12 cores.
+ * `IllegalStateException`. With a GPU ([gpu]), a frame at 8K needs less time than on the processor (approximately
+ * 0.3 s on 12 cores). The result is the same to the byte.
+ *
+ * The constructor starts the GPU, which can take seconds: use [create] (Kotlin) or [createAsync] (Java) to start it
+ * off the calling thread.
  *
  * The denoiser holds native memory: close it after use (`use {}` in Kotlin, try-with-resources in Java). If you do not
  * close it, a `Cleaner` frees the memory after the garbage collector finds the denoiser.
@@ -52,6 +57,15 @@ class Denoiser @JvmOverloads constructor(
 
     /** The number of bytes of a frame: `width * height * 3 / 2`. */
     val frameBytes: Int = Math.toIntExact(width.toLong() * height * 3 / 2)
+
+    /** The name of the GPU that filters the frames, or null when the processor filters them. */
+    val gpu: String? = handle.use(Native::denoiserGpu)
+
+    /**
+     * Why the processor filters the frames (no GPU, a GPU that cannot do it, or `INSTA360_STITCH_NO_GPU`), or null
+     * when a GPU filters them.
+     */
+    val gpuReason: String? = handle.use(Native::denoiserGpuReason)
 
     /** Adds the next frame. Gives the filtered frame when one is ready, else null. */
     @JvmSynthetic
@@ -90,4 +104,38 @@ class Denoiser @JvmOverloads constructor(
 
     /** Frees the native memory. It waits for the call that runs. A second `close()` does nothing. */
     override fun close() = cleanable.clean()
+
+    companion object {
+        /**
+         * The constructor, off the calling thread (the start of the GPU can take seconds). If the coroutine is
+         * cancelled, the start continues to its end, and the new denoiser is closed.
+         */
+        @JvmSynthetic
+        suspend fun create(
+            width: Int,
+            height: Int,
+            strength: Float = 1.0f,
+            settings: DenoiseSettings? = null,
+        ): Denoiser {
+            var made: Denoiser? = null
+            try {
+                return withContext(Dispatchers.IO) { Denoiser(width, height, strength, settings).also { made = it } }
+            } catch (e: CancellationException) {
+                made?.close()
+                throw e
+            }
+        }
+
+        /** The constructor, on [executor]. See [create]. */
+        @JvmStatic
+        @JvmOverloads
+        fun createAsync(
+            width: Int,
+            height: Int,
+            strength: Float = 1.0f,
+            settings: DenoiseSettings? = null,
+            executor: Executor = defaultExecutor,
+        ): CompletableFuture<Denoiser> =
+            CompletableFuture.supplyAsync({ Denoiser(width, height, strength, settings) }, executor)
+    }
 }

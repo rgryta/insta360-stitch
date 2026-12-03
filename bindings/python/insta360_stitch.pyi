@@ -143,6 +143,13 @@ class Denoiser:
     @property
     def frame_bytes(self) -> int:
         """The number of bytes of a frame: ``width * height * 3 // 2``."""
+    @property
+    def gpu(self) -> str | None:
+        """The name of the GPU that filters the frames, or ``None`` when the processor filters them."""
+    @property
+    def gpu_reason(self) -> str | None:
+        """Why the processor filters the frames (no GPU, a GPU that cannot do it, or ``INSTA360_STITCH_NO_GPU``),
+        or ``None`` when a GPU filters them."""
     def push(self, frame: Buffer) -> bytes | None:
         """Adds the next frame. Gives the filtered frame when one is ready, else ``None``. Releases the GIL."""
     async def push_async(self, frame: Buffer) -> bytes | None:

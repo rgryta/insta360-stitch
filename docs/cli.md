@@ -275,10 +275,10 @@ the pixel of the frame itself. A block that does not match gets no weight. The r
 - The CLI does the filter on the GPU when there is one (with Vulkan, DirectX 12 or Metal), and shows the name of the
   GPU. The result is the same to the byte as on the processor. An 8K frame takes approximately 55 ms on an RTX 4070 Ti
   and 330 ms on 24 processor threads; with the GPU, 76 frames of 8K took the same time with and without the filter.
-  Without a GPU, the processor does the filter. To use the processor when there is a GPU, set the environment
+  Without a GPU, the processor does the filter, and the CLI shows the reason. To use the processor when there is a GPU, set the environment
   variable `INSTA360_STITCH_NO_GPU` (to any value).
-- It needs approximately 7 frames of memory (on the GPU, 8 frames). On the processor it is slow at 8K: on 12 cores,
-  63 frames of 8K took 13 s without the filter and 27 s with it. The CLI uses the threads of `--threads`.
+- It needs approximately 7 frames of memory, on the processor and on the GPU. On the processor it is slow at 8K: on
+  12 cores, 63 frames of 8K took 13 s without the filter and 27 s with it. The CLI uses the threads of `--threads`.
 
 ### Anti-flicker
 

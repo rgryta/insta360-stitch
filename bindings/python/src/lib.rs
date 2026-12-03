@@ -419,6 +419,8 @@ struct Denoiser {
     inner: Arc<Mutex<core::Denoiser>>,
     busy: Arc<AtomicBool>,
     frame_bytes: usize,
+    gpu: Option<String>,
+    gpu_reason: Option<String>,
 }
 
 #[pymethods]
@@ -442,6 +444,8 @@ impl Denoiser {
         })?;
         Ok(Denoiser {
             frame_bytes: denoiser.frame_bytes(),
+            gpu: denoiser.gpu().map(str::to_string),
+            gpu_reason: denoiser.gpu_reason().map(str::to_string),
             inner: Arc::new(Mutex::new(denoiser)),
             busy: Arc::new(AtomicBool::new(false)),
         })
@@ -451,6 +455,18 @@ impl Denoiser {
     #[getter]
     fn frame_bytes(&self) -> usize {
         self.frame_bytes
+    }
+
+    /// The name of the GPU that filters the frames, or ``None`` when the processor filters them.
+    #[getter]
+    fn gpu(&self) -> Option<&str> {
+        self.gpu.as_deref()
+    }
+
+    /// Why the processor filters the frames, or ``None`` when a GPU filters them.
+    #[getter]
+    fn gpu_reason(&self) -> Option<&str> {
+        self.gpu_reason.as_deref()
     }
 
     /// Adds the next frame. It gives the filtered frame when one is ready (the frame n - 3 when the frame n has been

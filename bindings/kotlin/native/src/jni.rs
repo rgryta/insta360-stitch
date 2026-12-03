@@ -418,6 +418,28 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_denoiserFree<'local>(
     }
 }
 
+/// The name of the GPU that filters the frames, or null when the processor filters them.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_denoiserGpu<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> JString<'local> {
+    env.with_env(|env| optional_string(env, denoiser(handle).gpu.as_deref()))
+        .resolve::<ThrowJava>()
+}
+
+/// Why the processor filters the frames, or null when a GPU filters them.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_denoiserGpuReason<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> JString<'local> {
+    env.with_env(|env| optional_string(env, denoiser(handle).gpu_reason.as_deref()))
+        .resolve::<ThrowJava>()
+}
+
 /// Pushes a frame. Gives the filtered frame, or null when none is ready.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_eu_gryta_insta360stitch_Native_denoiserPush<'local>(

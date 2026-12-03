@@ -124,6 +124,13 @@ export declare class Denoiser {
   static create(width: number, height: number, strength?: number | undefined | null, settings?: DenoiseSettings | undefined | null): Promise<Denoiser>
   /** The number of bytes of a frame: `width * height * 3 / 2`. */
   get frameBytes(): number
+  /** The name of the GPU that filters the frames, or null when the processor filters them. */
+  get gpu(): string | null
+  /**
+   * Why the processor filters the frames (no GPU, a GPU that cannot do it, or `INSTA360_STITCH_NO_GPU`), or null
+   * when a GPU filters them.
+   */
+  get gpuReason(): string | null
   /**
    * Adds the next frame. The promise gives the filtered frame when one is ready, else null.
    * Await each call before the next: a call during another call is an error.
