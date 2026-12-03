@@ -1100,20 +1100,39 @@ impl<W: Write> DenoiseWriter<W> {
     }
 }
 
+impl<W: Write> DenoiseWriter<W> {
+    /// Pushes one frame and writes the filtered frame to `inner` when it is ready.
+    fn push(&mut self, frame: &[u8]) -> std::io::Result<()> {
+        if self
+            .denoiser
+            .push(frame, &mut self.filtered)
+            .map_err(std::io::Error::other)?
+        {
+            self.inner.write_all(&self.filtered)?;
+        }
+        Ok(())
+    }
+}
+
 impl<W: Write> Write for DenoiseWriter<W> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.pending.extend_from_slice(bytes);
         let size = self.denoiser.frame_bytes();
-        while self.pending.len() >= size {
-            let ready = self
-                .denoiser
-                .push(&self.pending[..size], &mut self.filtered)
-                .map_err(std::io::Error::other)?;
-            self.pending.drain(..size);
-            if ready {
-                self.inner.write_all(&self.filtered)?;
+        let mut rest = bytes;
+        if self.pending.is_empty() {
+            // The usual case: whole frames. Push them from the write, without a copy into `pending`.
+            while rest.len() >= size {
+                self.push(&rest[..size])?;
+                rest = &rest[size..];
             }
         }
+        self.pending.extend_from_slice(rest);
+        let mut pending = std::mem::take(&mut self.pending);
+        let full = pending.len() / size * size;
+        for frame in pending[..full].chunks_exact(size) {
+            self.push(frame)?;
+        }
+        pending.drain(..full);
+        self.pending = pending;
         Ok(bytes.len())
     }
 
@@ -2725,6 +2744,63 @@ mod tests {
         // The frames are flat and the filter keeps the order: the mean level of the frames goes up.
         let means: Vec<u32> = sink.chunks(size).map(|f| u32::from(f[0])).collect();
         assert!(means.windows(2).all(|p| p[0] <= p[1]), "{means:?}");
+    }
+
+    #[test]
+    fn the_denoise_writer_gives_the_bytes_of_the_denoiser_for_all_write_sizes() {
+        let (w, h) = (64usize, 64usize);
+        let size = w * h * 3 / 2;
+        let count = 9;
+        // Frames that are not flat, so that a frame in the wrong place gives other bytes.
+        let stream: Vec<u8> = (0..count * size)
+            .map(|i| (i * 7 + i / size * 31) as u8)
+            .collect();
+        let mut expected = Vec::new();
+        let mut denoiser = Denoiser::new(w, h, 1.0).unwrap();
+        let mut out = Vec::new();
+        for frame in stream.chunks(size) {
+            if denoiser.push(frame, &mut out).unwrap() {
+                expected.extend_from_slice(&out);
+            }
+        }
+        while denoiser.finish(&mut out).unwrap() {
+            expected.extend_from_slice(&out);
+        }
+        assert_eq!(expected.len(), count * size);
+
+        // Whole frames; 1000 bytes; odd sizes, where a write completes the pending frame and holds more full frames.
+        let odd = [
+            size / 2,
+            size * 5 / 2,
+            size + 1,
+            size - 1,
+            1,
+            size * 2,
+            0,
+            size * 2 - 1,
+        ];
+        let ways: [&[usize]; 3] = [&[size], &[1000], &odd];
+        for sizes in ways {
+            let mut sink = Vec::new();
+            let mut writer = DenoiseWriter::new(&mut sink, Denoiser::new(w, h, 1.0).unwrap());
+            let mut rest = &stream[..];
+            for &n in sizes.iter().cycle() {
+                if rest.is_empty() {
+                    break;
+                }
+                let (part, next) = rest.split_at(n.min(rest.len()));
+                assert_eq!(writer.write(part).unwrap(), part.len());
+                assert!(writer.pending.len() < size);
+                if sizes == [size] {
+                    // Whole frames never go into `pending`.
+                    assert_eq!(writer.pending.capacity(), 0);
+                }
+                rest = next;
+            }
+            writer.flush().unwrap();
+            drop(writer);
+            assert!(sink == expected, "{sizes:?}");
+        }
     }
 
     #[test]
