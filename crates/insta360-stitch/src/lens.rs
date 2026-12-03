@@ -364,13 +364,8 @@ impl LensModel {
             phi: [0.0; 2],
             alpha: 0.0,
         };
-        for (l, lens) in self.lenses.iter().enumerate() {
-            let ray = apply(&lens.rotation, pos);
-            let phi = ray[0].hypot(ray[1]).atan2(ray[2]).to_degrees();
-            let (du, dv) = self.offset(l, &ray);
-            sample.u[l] = du + lens.cx;
-            sample.v[l] = dv + lens.cy;
-            sample.phi[l] = phi;
+        for l in 0..2 {
+            (sample.u[l], sample.v[l], sample.phi[l]) = self.lens_ray(l, pos);
         }
         // The seam blend on the level (camera-frame) ray: 1 is lens 0, 0 is lens 1.
         let d = apply(&self.level, pos);
@@ -381,6 +376,15 @@ impl LensModel {
             None => template_weight_camera(&d),
         };
         sample
+    }
+
+    /// The part of [`LensModel::ray`] for lens `l` only: (u, v, phi). It has no seam blend.
+    pub(crate) fn lens_ray(&self, l: usize, pos: &Vec3) -> (f64, f64, f64) {
+        let lens = &self.lenses[l];
+        let ray = apply(&lens.rotation, pos);
+        let phi = ray[0].hypot(ray[1]).atan2(ray[2]).to_degrees();
+        let (du, dv) = self.offset(l, &ray);
+        (du + lens.cx, dv + lens.cy, phi)
     }
 
     /// Fills `maps` for row `y` of an equirectangular output of `width` x `height`.
