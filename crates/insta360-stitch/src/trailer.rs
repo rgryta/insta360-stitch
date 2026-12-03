@@ -809,11 +809,12 @@ fn read_gps<R: Read + Seek>(
                 longitude: if e[28] == b'W' { -1.0 } else { 1.0 } * f64_at(e, 20),
                 altitude_m: f64_at(e, 45),
             };
-            // A damaged entry (not a position, or a time after 2106) is not used.
+            // A damaged entry (not a position, a time after 2106, or more than 999 ms) is not used.
             let valid = fix.latitude.abs() <= 90.0
                 && fix.longitude.abs() <= 180.0
                 && fix.altitude_m.is_finite()
-                && time_s <= u64::from(u32::MAX);
+                && time_s <= u64::from(u32::MAX)
+                && fix.ms <= 999;
             (time_s != 0 && e[10] == b'A' && valid).then_some(fix)
         })
         .collect();
@@ -1184,6 +1185,12 @@ mod tests {
             gps_entry(1_764_578_489, b'A', 1.0, b'N', 1.0, b'E', f64::INFINITY),
             gps_entry(1 << 40, b'A', 1.0, b'N', 1.0, b'E', 0.0),
             gps_entry(0, b'A', 0.0, b'N', 0.0, b'E', 0.0),
+            // A millisecond value of more than 999 would put the fix seconds later in the track.
+            {
+                let mut e = gps_entry(1_764_578_490, b'A', 1.0, b'N', 1.0, b'E', 0.0);
+                e[8..10].copy_from_slice(&5000u16.to_le_bytes());
+                e
+            },
         ]
         .concat();
         let len = bytes.len() as u64;

@@ -26,6 +26,10 @@ const TIMELINE_FPS: f64 = 30000.0 / 1001.0;
 /// `fps`: the frame rate of the clip, `gyro`: the times (s, from the first frame) of the first motion sample at or after
 /// the first frame and of the last motion sample.
 pub fn bullet_time_cut(levels: &[Mat3], fps: f64, gyro: (f64, f64)) -> Option<(usize, usize)> {
+    // Without the level of the frames (the motion data gave none), there is no cut.
+    if levels.is_empty() {
+        return None;
+    }
     let x = samples(levels, fps, gyro);
     let mut flags = plane_flags(&x);
     turn_flags(&x, &mut flags);
@@ -288,6 +292,11 @@ mod tests {
         assert_eq!((first % 8, last % 8), (0, 0));
         assert!((first as f64 / fps - 2.4).abs() < 0.1, "{first}");
         assert!((last as f64 / fps - 8.6).abs() < 0.1, "{last}");
+    }
+
+    #[test]
+    fn no_levels_give_no_cut() {
+        assert_eq!(bullet_time_cut(&[], 120.0, (0.0, 5.0)), None);
     }
 
     #[test]
