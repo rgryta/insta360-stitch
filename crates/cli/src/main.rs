@@ -101,8 +101,8 @@ struct VideoOptions {
     #[arg(long, num_args = 0..=1, default_missing_value = "libx265", conflicts_with_all = ["encoder", "crf"])]
     studio_encode: Option<StudioEncoder>,
     /// The ffmpeg video encoder, for example libx264, libx265, hevc_nvenc, hevc_vaapi or hevc_qsv. A hardware
-    /// encoder is much faster at 8K: on an NVIDIA GPU, use hevc_nvenc (approximately 2 times faster, no other
-    /// option is necessary). hevc_vaapi and hevc_qsv need more options, see docs/hardware-encoding.md
+    /// encoder is much faster at 8K, for example hevc_nvenc on an NVIDIA GPU (approximately 2 times faster).
+    /// Give it the quality options of docs/hardware-encoding.md, else ffmpeg uses its low default bitrate
     #[arg(long, default_value = "libx264")]
     encoder: String,
     /// The quality for libx264 and libx265 (lower is better)

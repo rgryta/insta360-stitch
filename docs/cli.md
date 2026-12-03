@@ -152,10 +152,11 @@ the decoder for each lens stream (default 2). Use `--decoder-arg` for more ffmpe
 decoder, for example `-hwaccel_device`. An option of the user replaces a default of the tool.
 
 For a faster video, use `--hwaccel auto` and a hardware encoder. With `auto`, ffmpeg uses the CPU
-decoder when it finds no hardware decoder. On a computer with an NVIDIA GPU, `--encoder hevc_nvenc`
-needs no other option. On a desktop at 8K, it was approximately 2 times faster than libx264, and
-`--hwaccel cuda` made it approximately 30% faster again. `hevc_vaapi` and `hevc_qsv` need more
-options (the device and the upload of the frames to the GPU). The defaults stay the CPU decoder and
+decoder when it finds no hardware decoder. On a computer with an NVIDIA GPU, use `--encoder hevc_nvenc`
+with the quality options of [Hardware encoding](hardware-encoding.md): without them, ffmpeg uses its
+low default bitrate. On a desktop at 8K, it was approximately 2 times faster than libx264, and
+`--hwaccel cuda` made it approximately 30% faster again. `hevc_vaapi` and `hevc_qsv` also need the
+device and the upload of the frames to the GPU. The defaults stay the CPU decoder and
 libx264, because not all computers have a working hardware decoder or encoder.
 
 For commands with Intel VAAPI and NVIDIA NVENC, see [Hardware encoding](hardware-encoding.md).
