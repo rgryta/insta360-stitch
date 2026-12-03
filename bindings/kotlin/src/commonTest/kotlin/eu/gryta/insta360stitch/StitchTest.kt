@@ -48,6 +48,20 @@ class StitchTest {
     }
 
     @Test
+    fun aFullPhotoDoesNotUseTheSeamOfAnEarlierBand() = runTest {
+        // The seam cache reads one byte in 24 of a 1024 x 512 photo. Photo c has the bytes of a there and other
+        // bytes elsewhere: the cache cannot tell c from a.
+        val (width, height) = 1024 to 512
+        val a = ByteArray(width * height * 3) { ((it * 7) % 251).toByte() }
+        val c = ByteArray(a.size) { if (it % 24 == 0) a[it] else (255 - (a[it].toInt() and 0xff)).toByte() }
+        val want = Insta360File.open(tempFile("IMG_1.insp", SYNTHETIC_X5)).use { it.stitchPhoto(c, width, height, 3) }
+        Insta360File.open(tempFile("IMG_2.insp", SYNTHETIC_X5)).use { file ->
+            file.stitchPhotoBand(a, width, height, 3, 10, 7)
+            assertContentEquals(want, file.stitchPhoto(c, width, height, 3))
+        }
+    }
+
+    @Test
     fun refusesNegativeAndHugeIntegers() = runTest {
         Insta360File.open(tempFile("IMG_1.insp", SYNTHETIC_X5)).use { file ->
             // The core also refuses these values. The bridge check gives a clear message.

@@ -34,7 +34,9 @@ A file without GPS data (the GPS of the camera was off) gives an error.
 ## Photo
 
 The `photo` command keeps the full resolution. It adds an XMP GPano packet, thus other viewers
-open the photo as a 360 panorama. `--quality` sets the JPEG quality (1 to 100, default 95).
+open the photo as a 360 panorama. `--quality` sets the JPEG quality (1 to 100, default 95). The JPEG encoder uses
+AVX2 if the processor has it. If not, it uses its plain code. The bytes are then a little different, but the quality
+is the same.
 
 ### HDR bracket (external HDR)
 

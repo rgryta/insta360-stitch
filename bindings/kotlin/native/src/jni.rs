@@ -274,6 +274,17 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_stitch<'local>(
             }
             Ok((source, band, len))
         })?;
+        // A full photo makes its own seam once for all its bands. The cache of the `Stitcher` is for band calls: its
+        // fingerprint can give a full photo the seam of an earlier photo.
+        let plan = (first_row == 0 && rows == source.height)
+            .then(|| {
+                guarded(|| {
+                    let model = file.stitcher.model(source.height)?;
+                    let seam = core::PhotoSeam::new(&source, &model)?;
+                    Ok((model, seam))
+                })
+            })
+            .transpose()?;
         let out = env.new_byte_array(len)?;
         // Stitch in bands into a small buffer, thus Rust does not hold a second full copy of the photo.
         let row_len = source.width * source.channels;
@@ -282,7 +293,12 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_stitch<'local>(
         let mut row = first_row;
         loop {
             let band = &mut buffer[..(end - row).min(BAND_ROWS) * row_len];
-            guarded(|| Ok(file.stitcher.photo_into(&source, row, band)?))?;
+            guarded(|| match &plan {
+                Some((model, seam)) => Ok(core::stitch_photo_band_with(
+                    &source, model, seam, row, band,
+                )?),
+                None => Ok(file.stitcher.photo_into(&source, row, band)?),
+            })?;
             // SAFETY: i8 and u8 have the same size and alignment. jni's byte_array_from_slice does the same cast.
             let bytes =
                 unsafe { std::slice::from_raw_parts(band.as_ptr().cast::<i8>(), band.len()) };

@@ -306,7 +306,8 @@ to the JPEG encoder.
 The colour fusion and the seam flow use the full photo, thus they are calculated one time for each
 photo. In Rust, make a `PhotoSeam` one time and give it to `stitch_photo_band_with` for each band
 (`stitch_photo_band` calculates it again in each call). In Node.js, Python and Kotlin, the file object
-keeps the seam of the last photo that it stitched, for the next band of the same photo.
+keeps the seam of the last photo that it stitched in bands, for the next band of the same photo. A call for the
+full photo calculates its own seam and does not keep it.
 
 The stitch uses all processor cores. To use fewer cores, set the `RAYON_NUM_THREADS` environment
 variable before the process starts (the CLI has `--threads`).

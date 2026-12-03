@@ -1530,6 +1530,10 @@ fn video(input: &Path, output: &Path, options: &VideoOptions, flow_threads: usiz
     }
     let trimmed = (start, end) != (options.start, options.end);
     let range = plan_range(&probe, (start, end), trimmed, cut)?;
+    // Only the frames of the range are stitched. A rotation with the rolling shutter rows needs approximately 840
+    // bytes: 90 MB for each hour at 30 fps.
+    let rotations = rotations_of_range(rotations, range);
+    drop(levels);
     if mode != Stabilization::Off
         && !uses_recorded_frame_times(&stitcher.trailer, probe.frame_count)
     {
@@ -1664,7 +1668,7 @@ fn video(input: &Path, output: &Path, options: &VideoOptions, flow_threads: usiz
                 // The frame itself is in the window after the frames before it (fewer at the start).
                 let fusion = frame_itself(near, index, radius).and_then(|p| p.fusion.as_ref());
                 Ok(frames.stitch_yuv420_full(
-                    &rotations[range.first + index],
+                    &rotations[index],
                     flow.as_ref(),
                     fusion,
                     frame,
@@ -1791,6 +1795,14 @@ fn bullet_time_forwards(levels: &[Mat3], sigma: f64) -> Vec<[f64; 3]> {
         .collect()
 }
 
+/// Keeps only the rotations of the frames of `range`. The rotation of the frame `range.first + i` is then at `i`.
+fn rotations_of_range<T>(mut rotations: Vec<T>, range: FrameRange) -> Vec<T> {
+    rotations.truncate(range.first + range.count);
+    rotations.drain(..range.first.min(rotations.len()));
+    rotations.shrink_to_fit();
+    rotations
+}
+
 /// Turns the rotations of `--stabilization off` into the Bullet Time view of each frame (`levels`: the rotations of
 /// `--stabilization lock`, `fps`: the frame rate of the clip). The rolling shutter rotations keep their change in the
 /// frame.
@@ -1845,6 +1857,24 @@ mod tests {
             blend: None,
         };
         (model, pixels)
+    }
+
+    #[test]
+    fn only_the_rotations_of_the_range_stay() {
+        let range = |first, count| FrameRange {
+            first,
+            count,
+            repeat_last: 1,
+        };
+        let kept = rotations_of_range((0..10).collect::<Vec<u32>>(), range(3, 4));
+        assert_eq!(
+            (kept.as_slice(), kept.capacity()),
+            ([3, 4, 5, 6].as_slice(), 4)
+        );
+        assert_eq!(
+            rotations_of_range((0..10).collect::<Vec<u32>>(), range(0, 10)),
+            (0..10).collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -2979,6 +3009,54 @@ mod tests {
         );
         assert_eq!(exif_segment(&b"GIF89a"[..]), None);
         assert_eq!(exif_segment(&file[..12]), None);
+    }
+
+    #[test]
+    fn the_panorama_jpeg_decodes_near_its_pixels_with_and_without_avx2() {
+        // jpeg-encoder uses AVX2 when the processor has it, else its plain code. Both give a JPEG near the
+        // pixels. To test the plain code, see the test below.
+        let (width, height) = (64, 32);
+        let rgb: Vec<u8> = (0..width * height)
+            .flat_map(|i| {
+                let (x, y) = (i % width, i / width);
+                [(x * 4) as u8, (y * 8) as u8, ((x + y) * 3) as u8]
+            })
+            .collect();
+        let rows = Rows::Plain {
+            rgb: &rgb,
+            width,
+            height,
+        };
+        let mut jpeg = Vec::new();
+        encode_panorama(&mut jpeg, &rows, 95, None).unwrap();
+        let decoded = image::load_from_memory(&jpeg).unwrap().to_rgb8();
+        assert_eq!(decoded.dimensions(), (width as u32, height as u32));
+        let diffs: Vec<u32> = rgb
+            .iter()
+            .zip(decoded.as_raw())
+            .map(|(&a, &b)| u32::from(a.abs_diff(b)))
+            .collect();
+        let mean = diffs.iter().sum::<u32>() as f64 / diffs.len() as f64;
+        let max = *diffs.iter().max().unwrap();
+        // The colour subsampling moves the sharp colour steps by up to approximately 20 levels.
+        assert!(mean < 2.0 && max <= 32, "mean {mean:.2}, max {max}");
+    }
+
+    #[test]
+    fn the_no_avx2_step_runs_without_avx2() {
+        // To test the JPEG encoder without AVX2 on Linux, run the tests on an emulated processor (qemu 10 or later;
+        // qemu 8.2 stops these tests with an illegal instruction):
+        // INSTA360_EXPECT_NO_AVX2=1 CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="qemu-x86_64 -cpu Westmere"
+        // cargo test -p insta360-stitch-cli -- panorama_jpeg no_avx2_step
+        // This test then makes sure that the emulated processor really has no AVX2, thus that the JPEG test above
+        // used the plain code.
+        if std::env::var_os("INSTA360_EXPECT_NO_AVX2").is_some() {
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            assert!(
+                !std::is_x86_feature_detected!("avx2"),
+                "the processor has AVX2"
+            );
+        }
     }
 
     #[test]

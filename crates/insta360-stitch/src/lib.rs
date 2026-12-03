@@ -187,6 +187,11 @@ impl Stitcher {
     /// that owns the output buffer (a Python `bytes`, a bitmap) then needs no second copy.
     pub fn photo_into(&self, source: &Image, first_row: usize, out: &mut [u8]) -> Result<()> {
         stitch::check_band(source, first_row, out)?;
+        // A full photo has no next band: it does not need the cache, and the fingerprint of the cache cannot then
+        // give it the seam of a different photo.
+        if out.len() == source.data.len() {
+            return stitch::stitch_photo_band(source, &self.model(source.height)?, 0, out);
+        }
         let key = PhotoKey::of(source);
         // The lock stays while the seam is calculated: parallel band calls of one photo then calculate it one
         // time. The `Stitcher` is for one file, thus only calls for that file wait.
