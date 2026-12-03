@@ -38,6 +38,12 @@ open the photo as a 360 panorama. `--quality` sets the JPEG quality (1 to 100, d
 AVX2 if the processor has it. If not, it uses its plain code. The bytes are then a little different, but the quality
 is the same.
 
+The command stitches the photo on the GPU when there is one (with Vulkan, DirectX 12 or Metal), and shows the name of
+the GPU. Each pixel is within 2 levels of the stitch on the processor. On a 72 MP photo, the JPEG has a PSNR of 72 dB
+against the processor. With an RTX 4070 Ti and 24 processor threads, the command takes 1.5 s in place of 2.1 s. The GPU needs
+more memory: approximately 360 MB in place of 240 MB. Without a GPU, the processor does the stitch, and the command shows the reason. To use
+the processor when there is a GPU, set the environment variable `INSTA360_STITCH_NO_GPU` (to any value).
+
 ### HDR bracket (external HDR)
 
 An HDR bracket (AEB) is three or more photos of the same scene with different exposures, taken a few seconds apart. Each
