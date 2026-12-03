@@ -1181,7 +1181,7 @@ mod tests {
             }
             sum / 9.0
         };
-        // 16 frames: the GPU writes each slot more than 2 times.
+        // 16 frames: the GPU writes slots 0 and 1 three times and the other slots two times.
         let frames: Vec<Vec<u8>> = (0..16)
             .map(|i| {
                 let (sx, sy) = (3 * i, 2 * i - 7 + if i == 6 { 400 } else { 0 });
