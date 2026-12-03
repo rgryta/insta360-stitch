@@ -196,6 +196,13 @@ val file = contentResolver.openFileDescriptor(uri, "r")!!.use { Insta360File.ope
 
 `addSphericalMetadata` needs file paths, also on Android. Give it files in the cache folder of the app.
 
+The Kotlin library has no video stitcher. For a video without stabilization, decode the two lens streams with
+`MediaCodec` and stitch them in a GLES or Vulkan shader of the app. `file.videoMaps(lensWidth, lensHeight)` gives the
+planes that `FFMPEG_FILTER` uses: for each output pixel, the pixel position in the stream of lens 0 (`x0`, `y0`) and of
+lens 1 (`x1`, `y1`), as 16-bit little-endian values (65535: outside that lens), and the blend weight of lens 0 (`mask`,
+0 to 255). Load the planes as textures once, then mix the two samples with the weight for each frame. A stabilized
+video needs a different rotation for each frame, thus the planes do not apply to it.
+
 To stitch a full-resolution photo, use the `Bitmap` form. It reads and writes the pixels of the bitmaps directly, thus
 no pixel buffer is on the Java heap:
 
@@ -231,6 +238,12 @@ The calls must be one after the other: a call during another call throws `Illega
 frames have an order. The optional third argument is the strength (1 by default). A `Denoiser` holds native memory:
 close it after use. The constructor starts the GPU, which can take seconds: `Denoiser.create(...)` (a `suspend`
 function) does it on `Dispatchers.IO`. `denoiser.gpu` and `denoiser.gpuReason` tell which one filters the frames.
+
+The denoise of 7680 x 3840 frames needs approximately 500 MB of GPU memory, or approximately 470 MB of native memory
+on the processor. The memory changes with the number of pixels: 5760 x 2880 frames need approximately 280 MB on the
+GPU. A phone has no separate GPU memory, thus this memory comes from the memory of the phone. Each `push` also copies
+the frame into native memory and gives a new `ByteArray` for the result. On a phone with 6 to 8 GB, an app that holds
+many frames on the Java heap can be stopped by the low-memory killer.
 
 Insta360 Studio sets the filter from the recording mode, the frame size and the ISO. `file.denoiseSettings(lensSize,
 fps)` gives the same setting (`lensSize` is the width of a lens stream of the file), as the CLI uses it. Give it as

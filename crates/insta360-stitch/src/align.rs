@@ -430,4 +430,41 @@ mod tests {
             "error {before} before, {after} after"
         );
     }
+
+    /// The HDR merge with a lens model turns the exposures onto the reference before the merge. Its bytes must not
+    /// change: a change in the alignment or the merge changes the hash.
+    #[test]
+    fn the_hdr_merge_with_a_lens_model_does_not_change() {
+        let size = 256;
+        let m = model(size);
+        let scene = |d: &Vec3| {
+            128.0
+                + 50.0 * (31.0 * d[0]).sin() * (27.0 * d[1]).cos()
+                + 40.0 * (23.0 * d[2] + 7.0 * d[0]).sin()
+        };
+        let turn = rotation_of(&normalize(&[0.3, -1.0, 0.5]).map(|v| v * 1f64.to_radians()));
+        let data = [
+            render(&m, size, |d| 0.6 * scene(&apply(&transpose(&turn), d))),
+            render(&m, size, scene),
+            render(&m, size, |d| 1.4 * scene(&apply(&turn, d))),
+        ];
+        let images: Vec<crate::Image> = data
+            .iter()
+            .map(|d| crate::Image {
+                width: 2 * size,
+                height: size,
+                channels: 3,
+                data: d,
+            })
+            .collect();
+        let fnv = |data: &[u8]| {
+            data.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
+                (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+            })
+        };
+        let merged = crate::hdr::merge_bracket(&images, Some(&m)).unwrap().data;
+        let unaligned = crate::hdr::merge_bracket(&images, None).unwrap().data;
+        assert_ne!(merged, unaligned, "the alignment did not change the merge");
+        assert_eq!(fnv(&merged), 17829044696261474598);
+    }
 }
