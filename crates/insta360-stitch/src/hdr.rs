@@ -23,6 +23,9 @@ use crate::error::{invalid, unsupported, Result};
 use crate::lens::LensModel;
 use crate::stitch::Image;
 
+#[cfg(feature = "parallel")]
+use rayon::prelude::*;
+
 /// The scale and the offset of the merge of the exposures: each value `v` becomes `v / SCALE + OFFSET`.
 const SCALE: f32 = 1.2;
 const OFFSET: f32 = 42.500015;
@@ -77,19 +80,18 @@ pub fn merge_bracket(exposures: &[Image], lens: Option<&LensModel>) -> Result<Me
         .map(|(_, &i)| exposures[i].data.to_vec())
         .collect();
     if let Some(model) = lens {
-        for image in &mut others {
-            if let Some(aligned) = crate::align::align(ref_image, image, w, h, model) {
-                *image = aligned;
-            }
-        }
+        crate::align::align_all(ref_image, &mut others, w, h, model);
     }
-    for (p, image) in others.iter_mut().enumerate() {
+    let check = |(p, image): (usize, &mut Vec<u8>)| {
         // Studio does not check the second exposure of a bracket of 4 or more (index 1 is before the reference).
-        if n > 3 && p == 1 {
-            continue;
+        if !(n > 3 && p == 1) {
+            consistency(ref_image, image, w, h);
         }
-        consistency(ref_image, image, w, h);
-    }
+    };
+    #[cfg(feature = "parallel")]
+    others.par_iter_mut().enumerate().for_each(check);
+    #[cfg(not(feature = "parallel"))]
+    others.iter_mut().enumerate().for_each(check);
     // The darkest exposure (never the reference) holds the merge.
     let first = others.remove(0);
     let mut rest: Vec<&[u8]> = others.iter().map(Vec::as_slice).collect();
@@ -125,13 +127,26 @@ pub(crate) fn gray(data: &[u8]) -> Vec<u8> {
     data.as_chunks::<3>().0.iter().map(|p| luma(p)).collect()
 }
 
+/// Calls `f(y, row)` for each row of `row_len` values of `out`. The rows are independent: with the feature
+/// `parallel`, they use all processor cores.
+fn for_each_row<T: Send>(out: &mut [T], row_len: usize, f: impl Fn(usize, &mut [T]) + Sync + Send) {
+    #[cfg(feature = "parallel")]
+    out.par_chunks_mut(row_len)
+        .enumerate()
+        .for_each(|(y, row)| f(y, row));
+    #[cfg(not(feature = "parallel"))]
+    out.chunks_mut(row_len)
+        .enumerate()
+        .for_each(|(y, row)| f(y, row));
+}
+
 /// Resizes an RGB image to a smaller size, each output pixel the mean of the input area that it covers.
 pub(crate) fn resize_area(data: &[u8], w: usize, h: usize, nw: usize, nh: usize) -> Vec<u8> {
     let mut out = vec![0u8; nw * nh * 3];
     if w.is_multiple_of(nw) && h.is_multiple_of(nh) {
         let (fx, fy) = (w / nw, h / nh);
         let scale = 1.0 / (fx * fy) as f32;
-        for y in 0..nh {
+        for_each_row(&mut out, nw * 3, |y, row| {
             for x in 0..nw {
                 let mut sum = [0u32; 3];
                 for yy in y * fy..(y + 1) * fy {
@@ -143,11 +158,10 @@ pub(crate) fn resize_area(data: &[u8], w: usize, h: usize, nw: usize, nh: usize)
                     }
                 }
                 for c in 0..3 {
-                    out[(y * nw + x) * 3 + c] =
-                        (sum[c] as f32 * scale).round_ties_even().min(255.0) as u8;
+                    row[x * 3 + c] = (sum[c] as f32 * scale).round_ties_even().min(255.0) as u8;
                 }
             }
-        }
+        });
         return out;
     }
     // shortcut: a general scale uses the exact area of each input pixel in f64; OpenCV uses f32 tables, thus a
@@ -160,7 +174,7 @@ pub(crate) fn resize_area(data: &[u8], w: usize, h: usize, nw: usize, nh: usize)
             .filter(|&(_, f)| f > 0.0)
             .collect()
     };
-    for y in 0..nh {
+    for_each_row(&mut out, nw * 3, |y, row| {
         let ys = span(y, sy, h);
         for x in 0..nw {
             let xs = span(x, sx, w);
@@ -174,11 +188,10 @@ pub(crate) fn resize_area(data: &[u8], w: usize, h: usize, nw: usize, nh: usize)
                 }
             }
             for c in 0..3 {
-                out[(y * nw + x) * 3 + c] =
-                    (sum[c] / (sx * sy)).round_ties_even().clamp(0.0, 255.0) as u8;
+                row[x * 3 + c] = (sum[c] / (sx * sy)).round_ties_even().clamp(0.0, 255.0) as u8;
             }
         }
-    }
+    });
     out
 }
 
@@ -341,12 +354,9 @@ fn consistency(reference: &[u8], image: &mut [u8], w: usize, h: usize) {
     // The full-size weight is sampled one row at a time, the same as `resize_linear` to w x h.
     let weight = median3(&weight);
     let xs = linear_columns(&weight, w);
-    let mut keep_row = vec![0f32; w];
-    for (y, (row, ref_row)) in image
-        .chunks_exact_mut(w * 3)
-        .zip(reference.chunks_exact(w * 3))
-        .enumerate()
-    {
+    for_each_row(image, w * 3, |y, row| {
+        let ref_row = &reference[y * w * 3..][..w * 3];
+        let mut keep_row = vec![0f32; w];
         let row_coord = linear_coord(y, weight.h as f64 / h as f64, weight.h);
         linear_row(&weight, row_coord, &xs, &mut keep_row);
         for ((px, rp), &keep) in row
@@ -372,7 +382,7 @@ fn consistency(reference: &[u8], image: &mut [u8], w: usize, h: usize) {
                     .clamp(0.0, 255.0) as u8;
             }
         }
-    }
+    });
 }
 
 /// The weight of each pixel of a small RGB image: a Gaussian curve of the mean of the channels plus the spread of
@@ -584,7 +594,7 @@ fn fuse(mut first: Vec<u8>, rest: &[&[u8]], w: usize, h: usize, many: bool) -> V
         }
     }
     let (fy_scale, fx_scale) = (sh as f32 / h as f32, sw as f32 / w as f32);
-    for y in 0..h {
+    for_each_row(&mut first, w * 3, |y, row| {
         let fy = y as f32 * fy_scale;
         let y0 = fy as usize;
         let y1 = (y0 + 1).min(sh - 1);
@@ -601,25 +611,30 @@ fn fuse(mut first: Vec<u8>, rest: &[&[u8]], w: usize, h: usize, many: bool) -> V
                 tx * ty,
             );
             let mut acc = [0f32; 3];
-            let images = std::iter::once(first.as_slice()).chain(rest.iter().copied());
-            for (im, wt) in images.zip(&wts) {
+            for (k, wt) in wts.iter().enumerate() {
+                // The first exposure is the output row: each pixel is read before it is written.
+                let px = if k == 0 {
+                    &row[x * 3..][..3]
+                } else {
+                    &rest[k - 1][(y * w + x) * 3..][..3]
+                };
                 let v = &wt.data;
                 let wv = a * v[y0 * sw + x0]
                     + b * v[y0 * sw + x1]
                     + c * v[y1 * sw + x0]
                     + d * v[y1 * sw + x1];
                 for (ch, acc) in acc.iter_mut().enumerate() {
-                    *acc += (f32::from(im[(y * w + x) * 3 + ch]) / SCALE + OFFSET) * wv;
+                    *acc += (f32::from(px[ch]) / SCALE + OFFSET) * wv;
                 }
             }
             for (ch, acc) in acc.iter().enumerate() {
                 let v = (acc - OFFSET) * SCALE;
                 // Studio rounds the merge of 3 exposures and truncates the merge of more.
                 let v = if many { v.trunc() } else { v.round_ties_even() };
-                first[(y * w + x) * 3 + ch] = v.clamp(0.0, 255.0) as u8;
+                row[x * 3 + ch] = v.clamp(0.0, 255.0) as u8;
             }
         }
-    }
+    });
     first
 }
 

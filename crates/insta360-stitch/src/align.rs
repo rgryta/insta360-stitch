@@ -75,22 +75,27 @@ impl Rays {
     }
 }
 
-/// Aligns `image` to `reference` (RGB, `w` x `h`, two lens crops of `h` x `h` side by side). Gives `None` if too few
-/// points are tracked, or for lens crops smaller than 256 pixels (too small for the flow).
-pub(crate) fn align(
+/// Aligns each of `images` to `reference` (RGB, `w` x `h`, two lens crops of `h` x `h` side by side). An image stays
+/// as it is if too few points are tracked. Lens crops smaller than 256 pixels (too small for the flow) are not
+/// aligned.
+pub(crate) fn align_all(
     reference: &[u8],
-    image: &[u8],
+    images: &mut [Vec<u8>],
     w: usize,
     h: usize,
     model: &LensModel,
-) -> Option<Vec<u8>> {
+) {
     if h < 256 || w < 2 * h {
-        return None;
+        return;
     }
     let rays = [Rays::new(model, 0, h), Rays::new(model, 1, h)];
-    let pairs = track(reference, image, w, h, model, &rays);
-    let rotation = fit(&pairs)?;
-    Some(remap(image, w, h, model, &rays, &rotation))
+    // One exposure after the other: a track at the same time as another needs approximately 190 MB more for a
+    // 72 MP photo.
+    for image in images {
+        if let Some(rotation) = fit(&track(reference, image, w, h, model, &rays)) {
+            *image = remap(image, w, h, model, &rays, &rotation);
+        }
+    }
 }
 
 /// Gives the pairs (reference direction, exposure direction) of the tracked points.
@@ -406,7 +411,9 @@ mod tests {
         // The exposure: the scene turned by 1 degree (approximately 3 pixels) and 0.6 times as bright.
         let image = render(&m, size, |d| 0.6 * scene(&apply(&transpose(&turn), d)));
         let darker = render(&m, size, |d| 0.6 * scene(d));
-        let aligned = align(&reference, &image, 2 * size, size, &m).unwrap();
+        let mut images = [image.clone()];
+        align_all(&reference, &mut images, 2 * size, size, &m);
+        let aligned = &images[0];
         let error = |a: &[u8]| {
             let (mut sum, mut n) = (0.0, 0usize);
             for l in 0..2 {
@@ -424,7 +431,7 @@ mod tests {
             }
             (sum / n as f64).sqrt()
         };
-        let (before, after) = (error(&image), error(&aligned));
+        let (before, after) = (error(&image), error(aligned));
         assert!(
             after < 0.15 * before,
             "error {before} before, {after} after"
