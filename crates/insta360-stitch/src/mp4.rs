@@ -406,6 +406,9 @@ pub fn write_spherical_mp4<R: Read + Seek, W: Write>(input: &mut R, output: &mut
         return unsupported("fragmented MP4 files are not supported");
     }
     add_metadata(&mut moov)?;
+    // A moov with size 0 runs to the end of the file. Write its real size, because it is not the last box now.
+    let root = item_at(&moov, 0, moov.len())?;
+    grow(&mut moov, &root, 0)?;
 
     // The new order: ftyp, moov, then the other boxes in their old order.
     let rest: Vec<Item> = items
