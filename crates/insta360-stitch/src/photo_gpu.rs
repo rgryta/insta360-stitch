@@ -350,15 +350,17 @@ fn table(source: &Image, model: &LensModel, seam: &PhotoSeam) -> Option<Vec<f32>
     Some(t)
 }
 
+/// The trailers of the tests (tests/common), for the tests of this module.
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod common;
+
 #[cfg(test)]
 mod tests {
-    #[path = "../../../tests/common/mod.rs"]
-    mod common;
-
+    use super::common::{self, *};
     use super::*;
     use crate::math::{axis_rotation, mul};
     use crate::stitch::stitch_photo_band_with;
-    use common::*;
 
     #[test]
     fn the_gpu_stitch_is_near_the_stitch_on_the_processor() {
