@@ -1530,6 +1530,10 @@ fn video(input: &Path, output: &Path, options: &VideoOptions, flow_threads: usiz
     }
     let trimmed = (start, end) != (options.start, options.end);
     let range = plan_range(&probe, (start, end), trimmed, cut)?;
+    // Only the frames of the range are stitched. A rotation with the rolling shutter rows needs approximately 840
+    // bytes: 90 MB for each hour at 30 fps.
+    let rotations = rotations_of_range(rotations, range);
+    drop(levels);
     if mode != Stabilization::Off
         && !uses_recorded_frame_times(&stitcher.trailer, probe.frame_count)
     {
@@ -1664,7 +1668,7 @@ fn video(input: &Path, output: &Path, options: &VideoOptions, flow_threads: usiz
                 // The frame itself is in the window after the frames before it (fewer at the start).
                 let fusion = frame_itself(near, index, radius).and_then(|p| p.fusion.as_ref());
                 Ok(frames.stitch_yuv420_full(
-                    &rotations[range.first + index],
+                    &rotations[index],
                     flow.as_ref(),
                     fusion,
                     frame,
@@ -1791,6 +1795,14 @@ fn bullet_time_forwards(levels: &[Mat3], sigma: f64) -> Vec<[f64; 3]> {
         .collect()
 }
 
+/// Keeps only the rotations of the frames of `range`. The rotation of the frame `range.first + i` is then at `i`.
+fn rotations_of_range<T>(mut rotations: Vec<T>, range: FrameRange) -> Vec<T> {
+    rotations.truncate(range.first + range.count);
+    rotations.drain(..range.first.min(rotations.len()));
+    rotations.shrink_to_fit();
+    rotations
+}
+
 /// Turns the rotations of `--stabilization off` into the Bullet Time view of each frame (`levels`: the rotations of
 /// `--stabilization lock`, `fps`: the frame rate of the clip). The rolling shutter rotations keep their change in the
 /// frame.
@@ -1845,6 +1857,24 @@ mod tests {
             blend: None,
         };
         (model, pixels)
+    }
+
+    #[test]
+    fn only_the_rotations_of_the_range_stay() {
+        let range = |first, count| FrameRange {
+            first,
+            count,
+            repeat_last: 1,
+        };
+        let kept = rotations_of_range((0..10).collect::<Vec<u32>>(), range(3, 4));
+        assert_eq!(
+            (kept.as_slice(), kept.capacity()),
+            ([3, 4, 5, 6].as_slice(), 4)
+        );
+        assert_eq!(
+            rotations_of_range((0..10).collect::<Vec<u32>>(), range(0, 10)),
+            (0..10).collect::<Vec<_>>()
+        );
     }
 
     #[test]

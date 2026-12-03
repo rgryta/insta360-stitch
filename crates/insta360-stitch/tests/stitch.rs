@@ -419,6 +419,35 @@ fn the_stitcher_keeps_the_seam_of_a_photo_only_for_that_photo() {
 }
 
 #[test]
+fn a_full_photo_does_not_use_the_seam_of_an_earlier_band() {
+    let bytes = trailer(&[
+        record(0x300, &imu_samples(2, 1000, [0, 0, -1024], 1_000_000)),
+        metadata(&[field_bytes(5, OFFSET.as_bytes())]),
+    ]);
+    let (width, height) = (1024, 512);
+    let a: Vec<u8> = (0..width * height * 3)
+        .map(|i| ((i * 7) % 251) as u8)
+        .collect();
+    // Photo c has the bytes of a where the seam cache reads its fingerprint (one byte in each 24) and other
+    // bytes elsewhere: the cache cannot tell c from a.
+    let c: Vec<u8> = a
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| if i % 24 == 0 { v } else { 255 - v })
+        .collect();
+    let image = |data| Image {
+        width,
+        height,
+        channels: 3,
+        data,
+    };
+    let stitcher = Stitcher::new(parse_trailer(&bytes).unwrap());
+    let want_c = stitch_photo(&image(&c), &stitcher.model(height).unwrap()).unwrap();
+    stitcher.photo(&image(&a), Some((10, 7))).unwrap();
+    assert!(stitcher.photo(&image(&c), None).unwrap() == want_c);
+}
+
+#[test]
 fn a_stitcher_can_take_the_level_from_the_trailer_of_another_photo() {
     let make = |gravity| {
         let bytes = trailer(&[

@@ -44,22 +44,62 @@ fn bytes_of(raw: &PyBuffer<u8>) -> &[u8] {
     unsafe { std::slice::from_raw_parts(raw.buf_ptr() as *const u8, raw.len_bytes()) }
 }
 
-/// Stitches the full photo, or only the band `(first_row, rows)`.
-fn photo(
-    stitcher: &core::Stitcher,
-    raw: &[u8],
+/// A new ``bytes`` object and the address of its data, for a worker thread that writes the photo into it.
+struct Output {
+    bytes: Py<PyBytes>,
+    data: *mut u8,
+    len: usize,
+}
+
+// SAFETY: `bytes` keeps the object alive, also when the coroutine is cancelled: the worker thread owns it until it
+// stops. Until the coroutine gives the object to Python, only the worker thread uses it.
+unsafe impl Send for Output {}
+
+/// The async form of ``photo_bytes``. The stitch writes straight into the ``bytes`` object that the coroutine gives:
+/// the output exists one time in memory.
+async fn photo_async(
+    stitcher: Arc<core::Stitcher>,
+    raw: PyBuffer<u8>,
     width: usize,
     height: usize,
     channels: usize,
     band: Option<(usize, usize)>,
-) -> core::Result<Vec<u8>> {
-    let source = core::Image {
-        width,
-        height,
-        channels,
-        data: raw,
-    };
-    stitcher.photo(&source, band)
+) -> PyResult<Py<PyBytes>> {
+    check_contiguous(&raw)?;
+    fn source(data: &[u8], width: usize, height: usize, channels: usize) -> core::Image<'_> {
+        core::Image {
+            width,
+            height,
+            channels,
+            data,
+        }
+    }
+    // Check all the arguments before the allocation.
+    let len =
+        core::photo_len(&source(bytes_of(&raw), width, height, channels), band).map_err(to_py)?;
+    let out = Python::attach(|py| -> PyResult<Output> {
+        let bytes = PyBytes::new_with(py, len, |_| Ok(()))?;
+        // SAFETY: `bytes` is a `bytes` object. The address stays valid while the object exists.
+        let data = unsafe { pyo3::ffi::PyBytes_AsString(bytes.as_ptr()) }.cast::<u8>();
+        Ok(Output {
+            bytes: bytes.unbind(),
+            data,
+            len,
+        })
+    })?;
+    let out = on_worker(move || {
+        // SAFETY: see `Output`. No other code reads or writes the data while the worker thread writes it.
+        let data = unsafe { std::slice::from_raw_parts_mut(out.data, out.len) };
+        let raw = bytes_of(&raw);
+        stitcher.photo_into(
+            &source(raw, width, height, channels),
+            band.map_or(0, |b| b.0),
+            data,
+        )?;
+        Ok(out)
+    })
+    .await?;
+    Ok(out.bytes)
 }
 
 /// Stitches the full photo, or the band `(first_row, rows)`, straight into a new ``bytes`` object: the output exists
@@ -292,12 +332,15 @@ impl Insta360File {
         height: usize,
         channels: usize,
     ) -> PyResult<Py<PyBytes>> {
-        check_contiguous(&raw)?;
-        let stitcher = Arc::clone(&self.stitcher);
-        let out =
-            on_worker(move || photo(&stitcher, bytes_of(&raw), width, height, channels, None))
-                .await?;
-        Ok(Python::attach(|py| PyBytes::new(py, &out).unbind()))
+        photo_async(
+            Arc::clone(&self.stitcher),
+            raw,
+            width,
+            height,
+            channels,
+            None,
+        )
+        .await
     }
 
     /// Stitches only the output rows ``first_row`` to ``first_row + rows - 1`` of the photo.
@@ -340,13 +383,16 @@ impl Insta360File {
         rows: usize,
         channels: usize,
     ) -> PyResult<Py<PyBytes>> {
-        check_contiguous(&raw)?;
-        let stitcher = Arc::clone(&self.stitcher);
         let band = Some((first_row, rows));
-        let out =
-            on_worker(move || photo(&stitcher, bytes_of(&raw), width, height, channels, band))
-                .await?;
-        Ok(Python::attach(|py| PyBytes::new(py, &out).unbind()))
+        photo_async(
+            Arc::clone(&self.stitcher),
+            raw,
+            width,
+            height,
+            channels,
+            band,
+        )
+        .await
     }
 
     /// Makes the remap planes for a .insv file with lens streams of ``lens_width`` x ``lens_height``.

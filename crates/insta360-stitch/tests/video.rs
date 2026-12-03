@@ -814,6 +814,8 @@ fn rolling_rotations_span_the_sweep_around_the_frame_time() {
         assert_eq!(rows.len(), frames.len());
         for (frame, [lens0, lens1]) in frames.iter().zip(&rows).step_by(20) {
             assert_eq!((lens0.len(), lens1.len()), (5, 5));
+            // A video keeps the rows of each frame for the whole run: no unused capacity.
+            assert_eq!((lens0.capacity(), lens1.capacity()), (5, 5));
             // The middle row is at the frame time: the frame rotation itself for lens 0.
             assert!(angle_between(&lens0[2], frame) < 1e-4, "{mode:?}");
             // The first and the last row: the turn of the camera in the sweep, 1.5 degrees.

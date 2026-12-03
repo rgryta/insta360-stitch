@@ -1,4 +1,5 @@
 import asyncio
+import gc
 import os
 import struct
 from datetime import datetime, timezone
@@ -236,6 +237,25 @@ def test_async_forms_give_the_same_results_without_stopping_the_event_loop(synth
         assert b"sv3d" in target.read_bytes()
 
     asyncio.run(main())
+
+
+def test_a_cancelled_async_stitch_keeps_its_output_until_the_worker_stops(synthetic_x5):
+    file = Insta360File(synthetic_x5)
+    pattern = bytes(i * 7 % 251 for i in range(64 * 32 * 3))
+    large = bytes(4096 * 2048 * 3)
+
+    async def main():
+        # The worker thread writes into the output after the cancel. The output must stay alive until it stops.
+        for _ in range(3):
+            task = asyncio.create_task(file.stitch_photo_async(large, 4096, 2048))
+            await asyncio.sleep(0)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            gc.collect()
+        return await file.stitch_photo_async(pattern, 64, 32)
+
+    assert asyncio.run(main()) == file.stitch_photo(pattern, 64, 32)
 
 
 def test_reads_the_preview_with_the_sync_and_the_async_form(tmp_path):

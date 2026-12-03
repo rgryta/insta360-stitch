@@ -259,12 +259,7 @@ impl Handle {
             channels,
             data: raw,
         };
-        Ok(core::stitch_photo_band(
-            &source,
-            &self.stitcher.model(height)?,
-            0,
-            out,
-        )?)
+        Ok(self.stitcher.photo_into(&source, 0, out)?)
     }
 
     /// Makes the remap planes. `width` is `None` for the default width.

@@ -532,14 +532,16 @@ pub fn rolling_rotations(
         .enumerate()
         .map(|(i, frame)| {
             let view = mul(&transpose(&level_at(sequence, lens_times_us[0][i])?), frame);
+            // A collect of `Result` items does not know the length and reserves 8 for 5. A video keeps these rows
+            // for all its frames.
             let lens = |l: usize| -> Result<Vec<Mat3>> {
-                (0..samples)
-                    .map(|k| {
-                        let f = k as f64 / (samples - 1) as f64;
-                        let t = lens_times_us[l][i] + sweep_us * (f - 0.5);
-                        Ok(mul(&level_at(sequence, t)?, &view))
-                    })
-                    .collect()
+                let mut rows = Vec::with_capacity(samples);
+                for k in 0..samples {
+                    let f = k as f64 / (samples - 1) as f64;
+                    let t = lens_times_us[l][i] + sweep_us * (f - 0.5);
+                    rows.push(mul(&level_at(sequence, t)?, &view));
+                }
+                Ok(rows)
             };
             Ok([lens(0)?, lens(1)?])
         })
