@@ -18,7 +18,7 @@
 //! With a lens model, each other exposure is first turned onto the reference (see `align`), as Studio does
 //! before step 2. Not done: brackets of two exposures.
 
-use crate::dis::{reflect101, resize_linear};
+use crate::dis::{linear_columns, linear_coord, linear_row, reflect101};
 use crate::error::{invalid, unsupported, Result};
 use crate::lens::LensModel;
 use crate::stitch::Image;
@@ -66,30 +66,35 @@ pub fn merge_bracket(exposures: &[Image], lens: Option<&LensModel>) -> Result<Me
     let keys: Vec<f32> = exposures.iter().map(|e| key(e.data, w, h)).collect();
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|&a, &b| keys[a].total_cmp(&keys[b]));
-    let mut images: Vec<Vec<u8>> = order.iter().map(|&i| exposures[i].data.to_vec()).collect();
     let reference = if n == 3 { 1 } else { n / 2 };
-    let ref_image = images[reference].clone();
+    // The reference is not changed, thus it is not copied. The others are copies in sorted order, without the
+    // reference.
+    let ref_image = exposures[order[reference]].data;
+    let mut others: Vec<Vec<u8>> = order
+        .iter()
+        .enumerate()
+        .filter(|&(p, _)| p != reference)
+        .map(|(_, &i)| exposures[i].data.to_vec())
+        .collect();
     if let Some(model) = lens {
-        for (p, image) in images.iter_mut().enumerate() {
-            if p != reference {
-                if let Some(aligned) = crate::align::align(&ref_image, image, w, h, model) {
-                    *image = aligned;
-                }
+        for image in &mut others {
+            if let Some(aligned) = crate::align::align(ref_image, image, w, h, model) {
+                *image = aligned;
             }
         }
     }
-    for (p, image) in images.iter_mut().enumerate() {
-        // Studio does not check the second exposure of a bracket of 4 or more.
-        if p == reference || (n > 3 && p == 1) {
+    for (p, image) in others.iter_mut().enumerate() {
+        // Studio does not check the second exposure of a bracket of 4 or more (index 1 is before the reference).
+        if n > 3 && p == 1 {
             continue;
         }
-        consistency(&ref_image, image, w, h);
+        consistency(ref_image, image, w, h);
     }
-    let data = if n == 3 {
-        fuse(&images, w, h, false)
-    } else {
-        fuse(&images, w, h, true)
-    };
+    // The darkest exposure (never the reference) holds the merge.
+    let first = others.remove(0);
+    let mut rest: Vec<&[u8]> = others.iter().map(Vec::as_slice).collect();
+    rest.insert(reference - 1, ref_image);
+    let data = fuse(first, &rest, w, h, n > 3);
     Ok(Merged {
         data,
         reference: order[reference],
@@ -333,29 +338,39 @@ fn consistency(reference: &[u8], image: &mut [u8], w: usize, h: usize) {
         }
         weight.data[i] = v;
     }
-    let weight = resize_linear(&median3(&weight), w, h);
-    for (i, (px, rp)) in image
-        .as_chunks_mut::<3>()
-        .0
-        .iter_mut()
-        .zip(reference.as_chunks::<3>().0)
+    // The full-size weight is sampled one row at a time, the same as `resize_linear` to w x h.
+    let weight = median3(&weight);
+    let xs = linear_columns(&weight, w);
+    let mut keep_row = vec![0f32; w];
+    for (y, (row, ref_row)) in image
+        .chunks_exact_mut(w * 3)
+        .zip(reference.chunks_exact(w * 3))
         .enumerate()
     {
-        let keep = weight.data[i];
-        let gain = if kr < ki {
-            None
-        } else {
-            let y = i32::from(luma(rp));
-            Some((m[y as usize] as f32 + 1.0) / (y as f32 + 1.0))
-        };
-        for c in 0..3 {
-            let rep = match gain {
-                None => m[usize::from(rp[c])] as f32,
-                Some(g) => f32::from(rp[c]) * g,
+        let row_coord = linear_coord(y, weight.h as f64 / h as f64, weight.h);
+        linear_row(&weight, row_coord, &xs, &mut keep_row);
+        for ((px, rp), &keep) in row
+            .as_chunks_mut::<3>()
+            .0
+            .iter_mut()
+            .zip(ref_row.as_chunks::<3>().0)
+            .zip(&keep_row)
+        {
+            let gain = if kr < ki {
+                None
+            } else {
+                let y = i32::from(luma(rp));
+                Some((m[y as usize] as f32 + 1.0) / (y as f32 + 1.0))
             };
-            px[c] = (rep * (1.0 - keep) + f32::from(px[c]) * keep)
-                .round_ties_even()
-                .clamp(0.0, 255.0) as u8;
+            for c in 0..3 {
+                let rep = match gain {
+                    None => m[usize::from(rp[c])] as f32,
+                    Some(g) => f32::from(rp[c]) * g,
+                };
+                px[c] = (rep * (1.0 - keep) + f32::from(px[c]) * keep)
+                    .round_ties_even()
+                    .clamp(0.0, 255.0) as u8;
+            }
         }
     }
 }
@@ -515,13 +530,14 @@ fn tone(t: &Plane) -> Plane {
     out
 }
 
-/// The fusion of the sorted exposures (the reference is checked already).
-fn fuse(images: &[Vec<u8>], w: usize, h: usize, many: bool) -> Vec<u8> {
+/// The fusion of the sorted exposures (the reference is checked already): `first`, then `rest`. The merge is written
+/// into `first`: each pixel reads all the exposures before it is written.
+fn fuse(mut first: Vec<u8>, rest: &[&[u8]], w: usize, h: usize, many: bool) -> Vec<u8> {
     let min_width = if many { 1000 } else { 200 };
     let sw = (w / 4).max(min_width).min(w);
     let sh = sw * h / w;
-    let small: Vec<Vec<u8>> = images
-        .iter()
+    let small: Vec<Vec<u8>> = std::iter::once(first.as_slice())
+        .chain(rest.iter().copied())
         .map(|im| resize_area(im, w, h, sw, sh))
         .collect();
     let grays: Vec<Plane> = small
@@ -555,6 +571,7 @@ fn fuse(images: &[Vec<u8>], w: usize, h: usize, many: bool) -> Vec<u8> {
             wt.data[i] /= sum;
         }
     }
+    drop(small);
     let t = tone(&blend(&grays, &wts));
     for i in 0..sw * sh {
         let mut den = eps;
@@ -567,7 +584,6 @@ fn fuse(images: &[Vec<u8>], w: usize, h: usize, many: bool) -> Vec<u8> {
         }
     }
     let (fy_scale, fx_scale) = (sh as f32 / h as f32, sw as f32 / w as f32);
-    let mut out = vec![0u8; w * h * 3];
     for y in 0..h {
         let fy = y as f32 * fy_scale;
         let y0 = fy as usize;
@@ -585,7 +601,8 @@ fn fuse(images: &[Vec<u8>], w: usize, h: usize, many: bool) -> Vec<u8> {
                 tx * ty,
             );
             let mut acc = [0f32; 3];
-            for (im, wt) in images.iter().zip(&wts) {
+            let images = std::iter::once(first.as_slice()).chain(rest.iter().copied());
+            for (im, wt) in images.zip(&wts) {
                 let v = &wt.data;
                 let wv = a * v[y0 * sw + x0]
                     + b * v[y0 * sw + x1]
@@ -599,11 +616,11 @@ fn fuse(images: &[Vec<u8>], w: usize, h: usize, many: bool) -> Vec<u8> {
                 let v = (acc - OFFSET) * SCALE;
                 // Studio rounds the merge of 3 exposures and truncates the merge of more.
                 let v = if many { v.trunc() } else { v.round_ties_even() };
-                out[(y * w + x) * 3 + ch] = v.clamp(0.0, 255.0) as u8;
+                first[(y * w + x) * 3 + ch] = v.clamp(0.0, 255.0) as u8;
             }
         }
     }
-    out
+    first
 }
 
 #[cfg(test)]
@@ -618,6 +635,65 @@ mod tests {
                 [v as u8, (v * 0.9) as u8, (v * 0.8) as u8]
             })
             .collect()
+    }
+
+    /// A textured ramp with a moved square in exposure `k == 0`, so that the consistency step changes pixels.
+    fn bracket_image(w: usize, h: usize, gain: f32, k: usize) -> Vec<u8> {
+        (0..w * h)
+            .flat_map(|i| {
+                let (x, y) = (i % w, i / w);
+                let noise = ((x * 7919 + y * 104729) % 31) as f32;
+                let mut v =
+                    (x as f32 / w as f32 * 180.0 + y as f32 / h as f32 * 40.0 + noise) * gain;
+                if k == 0 && (w / 3..w / 2).contains(&x) && (h / 4..h / 2).contains(&y) {
+                    v = 250.0 - v * 0.5;
+                }
+                let v = v.clamp(0.0, 255.0);
+                [v as u8, (v * 0.85) as u8, (v * 0.7 + 20.0).min(255.0) as u8]
+            })
+            .collect()
+    }
+
+    /// The FNV-1a hash of the bytes.
+    fn fnv(data: &[u8]) -> u64 {
+        data.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+            (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+        })
+    }
+
+    #[test]
+    fn the_merge_output_does_not_change() {
+        let cases: [(usize, usize, &[f32]); 3] = [
+            (64, 32, &[0.5, 1.0, 1.6]),
+            (70, 38, &[1.4, 0.6, 1.0]),
+            (64, 32, &[1.6, 0.25, 0.5, 1.0, 1.2]),
+        ];
+        let mut got = Vec::new();
+        for (w, h, gains) in cases {
+            let data: Vec<Vec<u8>> = gains
+                .iter()
+                .enumerate()
+                .map(|(k, &g)| bracket_image(w, h, g, k))
+                .collect();
+            let images: Vec<Image> = data
+                .iter()
+                .map(|d| Image {
+                    width: w,
+                    height: h,
+                    channels: 3,
+                    data: d,
+                })
+                .collect();
+            got.push(fnv(&merge_bracket(&images, None).unwrap().data));
+        }
+        assert_eq!(
+            got,
+            [
+                10736965989342557800,
+                282555658273473820,
+                6330518925173942975
+            ]
+        );
     }
 
     #[test]

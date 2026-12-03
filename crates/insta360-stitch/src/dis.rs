@@ -219,31 +219,49 @@ fn extend(img: &Plane<u8>, b: usize) -> Plane<u8> {
 /// OpenCV `resize(INTER_LINEAR)` of a float plane to `w` x `h` (half-pixel centres, borders clamped).
 pub fn resize_linear(src: &Plane<f32>, w: usize, h: usize) -> Plane<f32> {
     let mut out = Plane::new(w, h);
-    let (sx, sy) = (src.w as f64 / w as f64, src.h as f64 / h as f64);
-    let coord = |d: usize, scale: f64, n: usize| -> (usize, usize, f32) {
-        let f = ((d as f64 + 0.5) * scale - 0.5) as f32;
-        let i = f.floor();
-        let mut t = f - i;
-        let mut i = i as isize;
-        if i < 0 {
-            i = 0;
-            t = 0.0;
-        }
-        if i as usize >= n - 1 {
-            return (n - 1, n - 1, 0.0);
-        }
-        (i as usize, i as usize + 1, t)
-    };
+    let xs = linear_columns(src, w);
     for y in 0..h {
-        let (y0, y1, ty) = coord(y, sy, src.h);
-        for x in 0..w {
-            let (x0, x1, tx) = coord(x, sx, src.w);
-            let top = src.at(x0, y0) * (1.0 - tx) + src.at(x1, y0) * tx;
-            let bottom = src.at(x0, y1) * (1.0 - tx) + src.at(x1, y1) * tx;
-            out.data[y * w + x] = top * (1.0 - ty) + bottom * ty;
-        }
+        let row = linear_coord(y, src.h as f64 / h as f64, src.h);
+        linear_row(src, row, &xs, &mut out.data[y * w..(y + 1) * w]);
     }
     out
+}
+
+/// The two source samples and the fraction of output position `d` of [`resize_linear`], for a scale of
+/// `source size / output size` and `n` source samples.
+pub(crate) fn linear_coord(d: usize, scale: f64, n: usize) -> (usize, usize, f32) {
+    let f = ((d as f64 + 0.5) * scale - 0.5) as f32;
+    let i = f.floor();
+    let mut t = f - i;
+    let mut i = i as isize;
+    if i < 0 {
+        i = 0;
+        t = 0.0;
+    }
+    if i as usize >= n - 1 {
+        return (n - 1, n - 1, 0.0);
+    }
+    (i as usize, i as usize + 1, t)
+}
+
+/// The [`linear_coord`] of each column of a [`resize_linear`] of `src` to width `w`.
+pub(crate) fn linear_columns(src: &Plane<f32>, w: usize) -> Vec<(usize, usize, f32)> {
+    let sx = src.w as f64 / w as f64;
+    (0..w).map(|x| linear_coord(x, sx, src.w)).collect()
+}
+
+/// One output row of [`resize_linear`]: `row` is the [`linear_coord`] of the row, `xs` the [`linear_columns`].
+pub(crate) fn linear_row(
+    src: &Plane<f32>,
+    (y0, y1, ty): (usize, usize, f32),
+    xs: &[(usize, usize, f32)],
+    out: &mut [f32],
+) {
+    for (o, &(x0, x1, tx)) in out.iter_mut().zip(xs) {
+        let top = src.at(x0, y0) * (1.0 - tx) + src.at(x1, y0) * tx;
+        let bottom = src.at(x0, y1) * (1.0 - tx) + src.at(x1, y1) * tx;
+        *o = top * (1.0 - ty) + bottom * ty;
+    }
 }
 
 /// The buffers of one scale. With FDS: the masks (I1 with the border), and the texture weight of each I0 pixel.
