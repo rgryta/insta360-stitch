@@ -18,7 +18,7 @@ use crate::math::*;
 
 pub(crate) const W: usize = 200;
 pub(crate) const H: usize = 100;
-const MASK: usize = 800;
+pub(crate) const MASK: usize = 800;
 /// `SeamlessBlenderImpl`: the blend angle of the export (6 degrees), the dynamic-alpha angle of the X5 (15 degrees)
 /// and the angle of the second template (50 degrees).
 const BLEND_DEG: f64 = 6.0;
@@ -61,10 +61,10 @@ const X5_GUARD: [Table; 2] = [
 /// The seam blend of one lens model.
 #[derive(Debug, Clone)]
 pub struct Blend {
-    alpha: Vec<f32>,
-    mask: [Vec<f32>; 2],
+    pub(crate) alpha: Vec<f32>,
+    pub(crate) mask: [Vec<f32>; 2],
     /// The size of the lens images (pixels).
-    size: f64,
+    pub(crate) size: f64,
     /// The lens-guard design (lens type 115).
     pub(crate) guard: bool,
 }

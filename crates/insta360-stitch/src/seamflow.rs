@@ -462,6 +462,12 @@ impl SeamFlow {
         SeamFlow { du, dv, lens }
     }
 
+    /// The change of the sample position (pixels) of each lens on the grid: u, then v.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn planes(&self) -> (&[Vec<f32>; 2], &[Vec<f32>; 2]) {
+        (&self.du, &self.dv)
+    }
+
     /// Studio's lens maps of the two lenses on the 200 x 100 grid (frame / frame size, -1 for no position).
     pub(crate) fn lens_maps(&self) -> &[Vec<[f32; 2]>; 2] {
         &self.lens

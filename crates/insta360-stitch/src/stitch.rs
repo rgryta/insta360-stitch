@@ -90,8 +90,8 @@ fn photo_fusion(source: &Image, model: &LensModel, flow: Option<&SeamFlow>) -> O
 /// The colour fusion and the seam flow of one photo with one lens model (as Studio, one time for each photo).
 /// Make it one time, and give it to [`stitch_photo_band_with`] for each band of the photo.
 pub struct PhotoSeam {
-    fusion: Option<FusionMaps>,
-    flow: Option<SeamFlow>,
+    pub(crate) fusion: Option<FusionMaps>,
+    pub(crate) flow: Option<SeamFlow>,
 }
 
 impl PhotoSeam {

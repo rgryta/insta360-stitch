@@ -312,6 +312,23 @@ full photo calculates its own seam and does not keep it.
 The stitch uses all processor cores. To use fewer cores, set the `RAYON_NUM_THREADS` environment
 variable before the process starts (the CLI has `--threads`).
 
+## Photo stitch on the GPU (Rust)
+
+With the feature `gpu`, `GpuStitcher` stitches a photo on the GPU. Make it one time with `GpuStitcher::new()`: it
+can stitch many photos. For each photo, make the `PhotoSeam` on the processor, then call `upload` with the photo, the
+model and the seam, and call `stitch_band` on the result for each band. After `upload`, the GPU does not read the
+photo again, thus you can release it.
+
+`GpuStitcher::new()` and `upload` give `Error::Unsupported` with the reason when the GPU cannot do it: no GPU, a
+software adapter, `INSTA360_STITCH_NO_GPU`, a photo that is not RGB or that has an odd height, or a lens larger than
+the buffers of the GPU. Then use `stitch_photo_band_with`.
+
+The GPU calculates in 32-bit floating point numbers, thus a pixel can be different from the processor stitch by 1 or
+2. A 72 MP photo takes approximately 30 ms on a desktop GPU (1.4 s on 24 processor threads) and 0.5 s on the GPU of an
+Intel N355 (8 to 10 s on its processor). The upload of the photo to the GPU takes 70 to 250 ms. The GPU keeps the
+photo (212 MB for 72 MP) until you drop the `GpuPhoto`. A GPU that has no separate memory (a laptop, a mini PC or a
+phone) takes this memory from the main memory.
+
 ## Errors
 
 Each API has three types of error:
