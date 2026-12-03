@@ -46,11 +46,6 @@ export declare function addSphericalMetadata(input: string, output: string): Pro
  */
 export const FFMPEG_FILTER: string
 /**
- * An older rule for the strength of `Denoiser` with a manual ISO: 1 at 100 or less, plus 1 for each factor of 4, at
- * most 4. `Insta360File.denoiseSettings` gives the setting of Studio, which the command line tool uses.
- */
-export declare function strengthForIso(iso: number): number
-/**
  * Gives the UTC offset of the camera in minutes, from the camera clock and the same time in UTC.
  * It gives null if the difference is not a real time zone. In that condition, the camera clock is wrong.
  */

@@ -10,13 +10,6 @@ package eu.gryta.insta360stitch
 expect suspend fun addSphericalMetadata(input: String, output: String)
 
 /**
- * An older rule for the `strength` of [Denoiser] with a manual [iso] (see [Insta360File.iso]): 1 at 100 or less, plus
- * 1 for each factor of 4, at most 4. The command line tool now uses the setting of Insta360 Studio for the recording
- * mode, the frame size and the ISO.
- */
-expect fun strengthForIso(iso: Int): Float
-
-/**
  * Gives the UTC offset of the camera in minutes, from the camera clock ([localTime], `YYYYMMDDhhmmss`) and the same
  * time in UTC. It gives null if the difference is not a real time zone. In that condition, the camera clock is wrong.
  */

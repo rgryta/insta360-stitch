@@ -108,13 +108,6 @@ def add_spherical_metadata(input: str | PathLike[str], output: str | PathLike[st
     It raises ``UnsupportedError`` for a fragmented MP4 file. This function releases the GIL.
     """
 
-def strength_for_iso(iso: int) -> float:
-    """An older rule for the strength of ``Denoiser`` with a manual ISO.
-
-    It is 1 at an ISO of 100 or less, plus 1 for each factor of 4, at most 4. ``Insta360File.denoise_settings`` gives
-    the setting of Studio, which the command line tool uses.
-    """
-
 def camera_utc_offset_minutes(local_time: str, utc_unix_seconds: int) -> int | None:
     """Gives the UTC offset of the camera in minutes, from the camera clock and the same time in UTC.
 

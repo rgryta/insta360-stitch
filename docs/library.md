@@ -80,8 +80,6 @@ const settings = file.denoiseSettings(3840, 29.97); // file is an Insta360File
 const denoiser = await Denoiser.create(7680, 3840, 1, settings);
 ```
 
-`strengthForIso` is an older rule for a manual ISO. It is less near to Studio than `denoiseSettings`.
-
 ## Python
 
 ```python
@@ -149,8 +147,6 @@ settings = file.denoise_settings(3840, 29.97)  # file is an Insta360File
 denoiser = Denoiser(7680, 3840, settings=settings)
 ```
 
-`strength_for_iso` is an older rule for a manual ISO. It is less near to Studio than `denoise_settings`.
-
 ## Kotlin
 
 The Kotlin Multiplatform library is `eu.gryta:insta360-stitch` on Maven Central, since version 0.0.3. It has these
@@ -196,6 +192,13 @@ val file = contentResolver.openFileDescriptor(uri, "r")!!.use { Insta360File.ope
 
 `addSphericalMetadata` needs file paths, also on Android. Give it files in the cache folder of the app.
 
+The Kotlin library has no video stitcher. For a video without stabilization, decode the two lens streams with
+`MediaCodec` and stitch them in a GLES or Vulkan shader of the app. `file.videoMaps(lensWidth, lensHeight)` gives the
+planes that `FFMPEG_FILTER` uses: for each output pixel, the pixel position in the stream of lens 0 (`x0`, `y0`) and of
+lens 1 (`x1`, `y1`), as 16-bit little-endian values (65535: outside that lens), and the blend weight of lens 0 (`mask`,
+0 to 255). Load the planes as textures once, then mix the two samples with the weight for each frame. A stabilized
+video needs a different rotation for each frame, thus the planes do not apply to it.
+
 To stitch a full-resolution photo, use the `Bitmap` form. It reads and writes the pixels of the bitmaps directly, thus
 no pixel buffer is on the Java heap:
 
@@ -232,6 +235,12 @@ frames have an order. The optional third argument is the strength (1 by default)
 close it after use. The constructor starts the GPU, which can take seconds: `Denoiser.create(...)` (a `suspend`
 function) does it on `Dispatchers.IO`. `denoiser.gpu` and `denoiser.gpuReason` tell which one filters the frames.
 
+The denoise of 7680 x 3840 frames needs approximately 500 MB of GPU memory, or approximately 470 MB of native memory
+on the processor. The memory changes with the number of pixels: 5760 x 2880 frames need approximately 280 MB on the
+GPU. A phone has no separate GPU memory, thus this memory comes from the memory of the phone. Each `push` also copies
+the frame into native memory and gives a new `ByteArray` for the result. On a phone with 6 to 8 GB, an app that holds
+many frames on the Java heap can be stopped by the low-memory killer.
+
 Insta360 Studio sets the filter from the recording mode, the frame size and the ISO. `file.denoiseSettings(lensSize,
 fps)` gives the same setting (`lensSize` is the width of a lens stream of the file), as the CLI uses it. Give it as
 the fourth argument; the third argument (the strength) then multiplies it. The denoiser is on the JVM and Android.
@@ -241,8 +250,8 @@ val settings = file.denoiseSettings(3840, 29.97) // file is an Insta360File
 val denoiser = Denoiser(7680, 3840, 1f, settings)
 ```
 
-`strengthForIso` (with `file.iso`, an `Int`, in Java an `Integer`) is an older rule for a manual ISO. It is less near
-to Studio than `denoiseSettings`. `iso` and `strengthForIso` are on iOS too.
+`file.iso` (an `Int`, in Java an `Integer`) is the ISO that was set by hand, or null for automatic exposure. It is on
+iOS too.
 
 ## Java
 

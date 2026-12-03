@@ -25,8 +25,6 @@ internal object Native {
     @JvmStatic external fun iso(handle: Long): Int
     @JvmStatic external fun denoiseSettings(handle: Long, lensSize: Int, fps: Double): FloatArray
 
-    @JvmStatic external fun strengthForIso(iso: Int): Float
-
     /** `[width, height]`, or null. */
     @JvmStatic external fun previewSize(handle: Long): IntArray?
 

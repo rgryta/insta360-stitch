@@ -558,13 +558,6 @@ pub fn add_spherical_metadata(input: String, output: String) -> AsyncTask<Spheri
 #[napi]
 pub const FFMPEG_FILTER: &str = core::FFMPEG_FILTER;
 
-/// An older rule for the strength of `Denoiser` with a manual ISO: 1 at 100 or less, plus 1 for each factor of 4, at
-/// most 4. `Insta360File.denoiseSettings` gives the setting of Studio, which the command line tool uses.
-#[napi]
-pub fn strength_for_iso(iso: u32) -> f64 {
-    f64::from(core::strength_for_iso(iso))
-}
-
 /// Gives the UTC offset of the camera in minutes, from the camera clock and the same time in UTC.
 /// It gives null if the difference is not a real time zone. In that condition, the camera clock is wrong.
 #[napi]

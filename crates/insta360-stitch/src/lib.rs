@@ -39,7 +39,7 @@ mod video;
 
 pub use clock::{camera_utc_offset_minutes, wall_clock_seconds};
 pub use denoise::{
-    strength_for_iso, DenoiseSettings, Denoiser, KNEE as DENOISE_KNEE, LIMIT as DENOISE_LIMIT,
+    DenoiseSettings, Denoiser, KNEE as DENOISE_KNEE, LIMIT as DENOISE_LIMIT,
     RADIUS as DENOISE_RADIUS,
 };
 pub use error::{Error, Result};

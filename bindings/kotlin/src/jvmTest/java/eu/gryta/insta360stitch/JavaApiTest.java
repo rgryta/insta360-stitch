@@ -44,7 +44,6 @@ class JavaApiTest {
         try (Insta360File file = Insta360File.open(syntheticX5())) {
             assertNull(file.getIso());
         }
-        assertEquals(2f, Insta360Stitch.strengthForIso(400));
     }
 
     @Test

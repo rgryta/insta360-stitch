@@ -205,12 +205,6 @@ pub unsafe extern "C" fn i360_iso(file: *const Handle) -> u32 {
     unsafe { file_arg(file) }.map_or(0, |file| file.iso() as u32)
 }
 
-/// Gives the denoise strength for an ISO: 1 at 100 or less, plus 1 for each factor of 4, at most 4.
-#[unsafe(no_mangle)]
-pub extern "C" fn i360_strength_for_iso(iso: u32) -> f32 {
-    core::strength_for_iso(iso)
-}
-
 /// Writes the preview size and gives true, or gives false if the trailer has no preview.
 ///
 /// # Safety
@@ -493,8 +487,6 @@ mod tests {
             unsafe { i360_free(file) };
         }
         assert_eq!(unsafe { i360_iso(std::ptr::null()) }, 0);
-        let strengths = [0, 100, 400, 1600, 6400, 100_000].map(|iso| i360_strength_for_iso(iso));
-        assert_eq!(strengths, [1.0, 1.0, 2.0, 3.0, 4.0, 4.0]);
     }
 
     #[test]
