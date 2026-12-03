@@ -2,7 +2,7 @@
 
 use crate::error::{invalid, unsupported, Result};
 use crate::fusion::{photo_fusion_maps, FusionMaps};
-use crate::lens::{blend_weight, output_direction, LensModel, RowMaps};
+use crate::lens::{blend_weight, column_angles, direction, row_angle, LensModel, RowMaps};
 use crate::math::apply;
 use crate::seamflow::SeamFlow;
 
@@ -114,20 +114,23 @@ impl PhotoSeam {
 }
 
 /// Makes one output row of the stitched photo. The size and channels are the same as the source.
+/// `columns` are the [`column_angles`] of the source width.
 fn stitch_row(
     source: &Image,
     model: &LensModel,
     seam: &PhotoSeam,
     y: usize,
+    columns: &[(f64, f64)],
     maps: &mut RowMaps,
     out: &mut [u8],
 ) {
-    let (width, height, channels) = (source.width, source.height, source.channels);
-    model.row(y, width, height, maps);
+    let channels = source.channels;
+    model.row_with(y, columns, source.height, maps);
+    let row = row_angle(y, source.height);
     let mut a = [0f32; 4];
     let mut b = [0f32; 4];
-    for x in 0..width {
-        let d = apply(&model.level, &output_direction(x, y, width, height));
+    for (x, &column) in columns.iter().enumerate() {
+        let d = apply(&model.level, &direction(row, column));
         let mut uv = [(maps.u[0][x], maps.v[0][x]), (maps.u[1][x], maps.v[1][x])];
         let mut alpha = maps.weight0[x];
         if let Some(shift) = seam.flow.as_ref().and_then(|f| f.shift(&d)) {
@@ -199,16 +202,17 @@ pub fn stitch_photo_band_with(
 ) -> Result<()> {
     check_band(source, first_row, out)?;
     let row_len = source.width * source.channels;
+    let columns = &column_angles(source.width);
     #[cfg(feature = "parallel")]
     out.par_chunks_mut(row_len).enumerate().for_each_init(
         || RowMaps::new(source.width),
-        |maps, (i, row)| stitch_row(source, model, seam, first_row + i, maps, row),
+        |maps, (i, row)| stitch_row(source, model, seam, first_row + i, columns, maps, row),
     );
     #[cfg(not(feature = "parallel"))]
     {
         let mut maps = RowMaps::new(source.width);
         for (i, row) in out.chunks_mut(row_len).enumerate() {
-            stitch_row(source, model, seam, first_row + i, &mut maps, row);
+            stitch_row(source, model, seam, first_row + i, columns, &mut maps, row);
         }
     }
     Ok(())
@@ -314,6 +318,7 @@ fn video_band(
     let mut x1 = vec![0u16; width * rows];
     let mut y1 = vec![0u16; width * rows];
     let mut mask = vec![0u8; width * rows];
+    let columns = column_angles(width);
     let fill = |y: usize,
                 maps: &mut RowMaps,
                 x0: &mut [u16],
@@ -321,7 +326,7 @@ fn video_band(
                 x1: &mut [u16],
                 y1: &mut [u16],
                 mask: &mut [u8]| {
-        model.row(y, width, height, maps);
+        model.row_with(y, &columns, height, maps);
         for x in 0..width {
             let mut valid = [false; 2];
             for (l, (xs, ys)) in [(&mut *x0, &mut *y0), (&mut *x1, &mut *y1)]

@@ -385,8 +385,20 @@ impl LensModel {
 
     /// Fills `maps` for row `y` of an equirectangular output of `width` x `height`.
     pub fn row(&self, y: usize, width: usize, height: usize, maps: &mut RowMaps) {
-        for x in 0..width {
-            let sample = self.ray(&output_direction(x, y, width, height));
+        self.row_with(y, &column_angles(width), height, maps);
+    }
+
+    /// As [`LensModel::row`], with the [`column_angles`] of the output width.
+    pub(crate) fn row_with(
+        &self,
+        y: usize,
+        columns: &[(f64, f64)],
+        height: usize,
+        maps: &mut RowMaps,
+    ) {
+        let row = row_angle(y, height);
+        for (x, &column) in columns.iter().enumerate() {
+            let sample = self.ray(&direction(row, column));
             for l in 0..2 {
                 let visible = sample.phi[l] <= self.half_fov;
                 maps.u[l][x] = if visible {
@@ -405,11 +417,32 @@ impl LensModel {
     }
 }
 
-/// The direction of the centre of output pixel (x, y) of an equirectangular output of `width` x `height`.
-pub fn output_direction(x: usize, y: usize, width: usize, height: usize) -> Vec3 {
+/// The direction of the centre of output pixel (x, y) of an equirectangular output of `width` x `height`, for
+/// each pixel. The stitch uses [`direction`] with the tables. The tests compare the two.
+#[cfg(test)]
+pub(crate) fn output_direction(x: usize, y: usize, width: usize, height: usize) -> Vec3 {
     use std::f64::consts::PI;
     let (sp, cp) = (PI * (y as f64 + 0.5) / height as f64).sin_cos();
     let (st, ct) = (2.0 * PI * (x as f64 + 0.5) / width as f64).sin_cos();
+    [-sp * st, cp, sp * ct]
+}
+
+/// The (sin, cos) of the longitude of each column of an output `width` pixels wide. All rows use the same values.
+/// Thus, calculate them one time and not for each pixel.
+pub(crate) fn column_angles(width: usize) -> Vec<(f64, f64)> {
+    use std::f64::consts::PI;
+    (0..width)
+        .map(|x| (2.0 * PI * (x as f64 + 0.5) / width as f64).sin_cos())
+        .collect()
+}
+
+/// The (sin, cos) of the polar angle of row `y` of an output `height` pixels high.
+pub(crate) fn row_angle(y: usize, height: usize) -> (f64, f64) {
+    (std::f64::consts::PI * (y as f64 + 0.5) / height as f64).sin_cos()
+}
+
+/// The direction of the centre of an output pixel, from the (sin, cos) of its row and of its column.
+pub(crate) fn direction((sp, cp): (f64, f64), (st, ct): (f64, f64)) -> Vec3 {
     [-sp * st, cp, sp * ct]
 }
 
@@ -461,4 +494,23 @@ pub fn band_offset(trailer: &Trailer, width: usize, height: usize) -> Result<Opt
         ));
     }
     Ok(Some(width - height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_angle_tables_give_the_same_bits_as_the_per_pixel_direction() {
+        for (width, height) in [(11904, 5952), (7680, 3840), (130, 64)] {
+            let columns = column_angles(width);
+            for y in [0, 1, height / 3, height / 2, height - 1] {
+                for x in [0, 1, width / 4, width / 2 + 1, width - 1] {
+                    let got = direction(row_angle(y, height), columns[x]).map(f64::to_bits);
+                    let want = output_direction(x, y, width, height).map(f64::to_bits);
+                    assert_eq!(got, want, "({x}, {y}) of {width}x{height}");
+                }
+            }
+        }
+    }
 }

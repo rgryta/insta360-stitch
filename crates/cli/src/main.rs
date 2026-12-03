@@ -3,7 +3,7 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-use std::sync::mpsc::{sync_channel, Receiver, RecvError, SendError, SyncSender};
+use std::sync::mpsc::{channel, sync_channel, Receiver, RecvError, SendError, Sender, SyncSender};
 
 use clap::{Parser, Subcommand, ValueEnum};
 use image::{ImageFormat, ImageReader};
@@ -28,7 +28,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 struct Cli {
     /// The number of threads for the stitch. The default is one thread for each CPU core. Use fewer threads to keep
     /// CPU time for other services on the same computer. The seam flow and the colour fusion of a video use 1 or 2 of
-    /// these threads (with 1 thread, the video uses 2)
+    /// these threads (with 1 thread, the video uses 2). The JPEG encode of a photo uses one more thread
     #[arg(long, global = true, value_parser = clap::value_parser!(u16).range(1..))]
     threads: Option<u16>,
     #[command(subcommand)]
@@ -284,7 +284,8 @@ fn info(path: &Path) -> Result<()> {
 const BAND_ROWS: usize = 64;
 
 /// The RGB rows that the JPEG encoder reads. The encoder reads the rows in sequence.
-/// For a photo, the CLI stitches one band of rows at a time. Thus, it does not keep the full output in memory.
+/// For a photo, a second thread stitches one band of rows at a time while the encoder writes the band before it.
+/// Thus, the CLI does not keep the full output in memory.
 enum Rows<'a> {
     Plain {
         rgb: &'a [u8],
@@ -292,24 +293,72 @@ enum Rows<'a> {
         height: usize,
     },
     Stitched {
-        source: Image<'a>,
-        model: &'a LensModel,
-        seam: Box<PhotoSeam>,
-        /// The first row of the band, and the stitched band.
+        width: usize,
+        height: usize,
+        /// The stitched bands in sequence (the first row and the rows), or the stitch error.
+        bands: Receiver<insta360_stitch::Result<(usize, Vec<u8>)>>,
+        /// Gives the used band buffers back to the stitch thread.
+        used: Sender<Vec<u8>>,
+        /// The band that the encoder reads now.
         band: RefCell<(usize, Vec<u8>)>,
+        /// The stitch error. After it, the encoder gets black rows, and the encode fails.
+        error: RefCell<Option<Box<dyn std::error::Error>>>,
     },
 }
 
-impl Rows<'_> {
+impl<'a> Rows<'a> {
     fn size(&self) -> (usize, usize) {
         match self {
-            Rows::Plain { width, height, .. } => (*width, *height),
-            Rows::Stitched { source, .. } => (source.width, source.height),
+            Rows::Plain { width, height, .. } | Rows::Stitched { width, height, .. } => {
+                (*width, *height)
+            }
+        }
+    }
+
+    /// Starts a thread in `scope` that stitches the photo in bands of BAND_ROWS rows, and gives the rows of
+    /// these bands. The thread stops after the last band, after an error, or when the rows are dropped.
+    fn stitched<'scope>(
+        scope: &'scope std::thread::Scope<'scope, 'a>,
+        source: Image<'a>,
+        model: &'a LensModel,
+        seam: &'a PhotoSeam,
+    ) -> Self {
+        // One band in the channel, one band in the encoder and one band in the stitch: the stitch and the encode
+        // run at the same time.
+        let (send, bands) = sync_channel(1);
+        let (used, free) = channel::<Vec<u8>>();
+        scope.spawn(move || {
+            let row_len = source.width * source.channels;
+            for first in (0..source.height).step_by(BAND_ROWS) {
+                let mut band = free.try_recv().unwrap_or_default();
+                band.resize(BAND_ROWS.min(source.height - first) * row_len, 0);
+                let result = stitch_photo_band_with(&source, model, seam, first, &mut band);
+                let failed = result.is_err();
+                if send.send(result.map(|()| (first, band))).is_err() || failed {
+                    return;
+                }
+            }
+        });
+        Rows::Stitched {
+            width: source.width,
+            height: source.height,
+            bands,
+            used,
+            band: RefCell::new((0, Vec::new())),
+            error: RefCell::new(None),
+        }
+    }
+
+    /// The stitch error, if there was one.
+    fn check(&self) -> Result<()> {
+        match self {
+            Rows::Stitched { error, .. } => error.take().map_or(Ok(()), Err),
+            Rows::Plain { .. } => Ok(()),
         }
     }
 }
 
-impl ImageBuffer for Rows<'_> {
+impl ImageBuffer for &Rows<'_> {
     fn get_jpeg_color_type(&self) -> JpegColorType {
         JpegColorType::Ycbcr
     }
@@ -323,7 +372,7 @@ impl ImageBuffer for Rows<'_> {
     }
 
     fn fill_buffers(&self, y: u16, buffers: &mut [Vec<u8>; 4]) {
-        let (width, height) = self.size();
+        let width = self.size().0;
         let (y, row_len) = (usize::from(y), width * 3);
         let mut push = |row: &[u8]| {
             for pixel in row.as_chunks::<3>().0 {
@@ -336,22 +385,30 @@ impl ImageBuffer for Rows<'_> {
         match self {
             Rows::Plain { rgb, .. } => push(&rgb[y * row_len..][..row_len]),
             Rows::Stitched {
-                source,
-                model,
-                seam,
+                bands,
+                used,
                 band,
+                error,
+                ..
             } => {
                 let mut band = band.borrow_mut();
-                let (first, rows) = (band.0, band.1.len() / row_len);
-                if y < first || y >= first + rows {
-                    let rows = BAND_ROWS.min(height - y);
-                    band.0 = y;
-                    band.1.resize(rows * row_len, 0);
-                    // The CLI checked the source and the model before it started the encoder.
-                    stitch_photo_band_with(source, model, seam, y, &mut band.1)
-                        .expect("a valid source");
+                // The encoder asks for the rows in sequence, then for the last row again at the bottom edge.
+                while y >= band.0 + band.1.len() / row_len && error.borrow().is_none() {
+                    match bands.recv() {
+                        Ok(Ok(next)) => {
+                            used.send(std::mem::replace(&mut *band, next).1).ok();
+                        }
+                        Ok(Err(stitch)) => *error.borrow_mut() = Some(stitch.into()),
+                        Err(RecvError) => {
+                            *error.borrow_mut() = Some("the stitch stopped before the end".into())
+                        }
+                    }
                 }
-                push(&band.1[(y - band.0) * row_len..][..row_len]);
+                if error.borrow().is_some() {
+                    push(&vec![0; row_len]);
+                } else {
+                    push(&band.1[(y - band.0) * row_len..][..row_len]);
+                }
             }
         }
     }
@@ -396,8 +453,8 @@ fn write_panorama_jpeg(
             encoder.add_app_segment(1, exif)?;
         }
         encoder.add_app_segment(1, xmp.into_bytes())?;
-        encoder.encode_image(rows)?;
-        Ok(())
+        encoder.encode_image(&rows)?;
+        rows.check()
     })
 }
 
@@ -550,15 +607,13 @@ fn photo(
         channels: 3,
         data: decoded.as_raw(),
     };
-    let rows = Rows::Stitched {
-        seam: Box::new(PhotoSeam::new(&source, &model)?),
-        source,
-        model: &model,
-        band: RefCell::new((0, Vec::new())),
-    };
+    let seam = PhotoSeam::new(&source, &model)?;
     // As the video keeps the metadata of its source, the photo keeps its EXIF (capture time, GPS).
     let exif = exif_segment(File::open(input)?);
-    write_panorama_jpeg(output, rows, quality, exif)
+    std::thread::scope(|scope| {
+        let rows = Rows::stitched(scope, source, &model, &seam);
+        write_panorama_jpeg(output, rows, quality, exif)
+    })
 }
 
 fn preview(input: &Path, output: &Path) -> Result<()> {
@@ -1734,10 +1789,8 @@ mod tests {
     use insta360_stitch::math::IDENTITY;
     use insta360_stitch::{stitch_photo, Lens};
 
-    #[test]
-    fn rows_give_the_encoder_the_stitched_rows_across_bands() {
-        // 128 rows: more than one band of BAND_ROWS.
-        let (width, height) = (256, 128);
+    /// A small test model with two identical lenses, and a photo of `width` x `height` pixels for it.
+    fn test_photo(width: usize, height: usize) -> (LensModel, Vec<u8>) {
         let pixels: Vec<u8> = (0..width * height * 3)
             .map(|i| (i * 7 % 251) as u8)
             .collect();
@@ -1755,6 +1808,14 @@ mod tests {
             level: IDENTITY,
             blend: None,
         };
+        (model, pixels)
+    }
+
+    #[test]
+    fn rows_give_the_encoder_the_stitched_rows_across_bands() {
+        // 150 rows: two full bands of BAND_ROWS and a short band.
+        let (width, height) = (300, 150);
+        let (model, pixels) = test_photo(width, height);
         let source = Image {
             width,
             height,
@@ -1762,26 +1823,68 @@ mod tests {
             data: &pixels,
         };
         let expected = stitch_photo(&source, &model).unwrap();
-        let rows = Rows::Stitched {
-            seam: Box::new(PhotoSeam::new(&source, &model).unwrap()),
-            source,
-            model: &model,
-            band: RefCell::new((0, Vec::new())),
+        let seam = PhotoSeam::new(&source, &model).unwrap();
+        std::thread::scope(|scope| {
+            let rows = Rows::stitched(scope, source, &model, &seam);
+            // The encoder asks for each row in sequence and then gives the last row again at the bottom edge.
+            for y in (0..height).chain([height - 1, height - 1]) {
+                let mut buffers: [Vec<u8>; 4] = Default::default();
+                (&rows).fill_buffers(y as u16, &mut buffers);
+                let want: Vec<u8> = expected[y * width * 3..][..width * 3]
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .map(|p| rgb_to_ycbcr(p[0], p[1], p[2]).0)
+                    .collect();
+                assert_eq!(buffers[0], want, "row {y}");
+            }
+            rows.check().unwrap();
+        });
+    }
+
+    #[test]
+    fn a_stitch_error_stops_the_photo_and_leaves_no_file() {
+        let (width, height) = (256, 128);
+        let (model, pixels) = test_photo(width, height);
+        let good = Image {
+            width,
+            height,
+            channels: 3,
+            data: &pixels,
         };
-        // The encoder asks for each row in sequence and then gives the last row again at the bottom edge.
-        // The last request goes back to an earlier band.
-        let requests = (0..height).chain([height - 1, height - 1, 5]);
-        for y in requests {
-            let mut buffers: [Vec<u8>; 4] = Default::default();
-            rows.fill_buffers(y as u16, &mut buffers);
-            let want: Vec<u8> = expected[y * width * 3..][..width * 3]
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .map(|p| rgb_to_ycbcr(p[0], p[1], p[2]).0)
-                .collect();
-            assert_eq!(buffers[0], want, "row {y}");
-        }
+        let seam = PhotoSeam::new(&good, &model).unwrap();
+        // One byte short: the stitch of the first band fails.
+        let bad = Image {
+            data: &pixels[1..],
+            ..good
+        };
+        let folder = new_temp_folder(&std::env::temp_dir()).unwrap();
+        let output = folder.join("pano.jpg");
+        let result = std::thread::scope(|scope| {
+            write_panorama_jpeg(&output, Rows::stitched(scope, bad, &model, &seam), 90, None)
+        });
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("image data does not match"), "{error}");
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+        std::fs::remove_dir_all(&folder).ok();
+    }
+
+    #[test]
+    fn the_stitch_thread_stops_when_the_encoder_stops_early() {
+        let (width, height) = (512, 256);
+        let (model, pixels) = test_photo(width, height);
+        let source = Image {
+            width,
+            height,
+            channels: 3,
+            data: &pixels,
+        };
+        let seam = PhotoSeam::new(&source, &model).unwrap();
+        // The scope waits for the stitch thread. It must not wait for ever when the rows are dropped.
+        std::thread::scope(|scope| {
+            let rows = Rows::stitched(scope, source, &model, &seam);
+            (&rows).fill_buffers(0, &mut Default::default());
+        });
     }
 
     /// A new, empty folder for one test.
