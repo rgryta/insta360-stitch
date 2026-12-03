@@ -10,7 +10,8 @@ application keeps its image pipeline and its transcode settings. The `Denoiser` 
 one, with the same bytes as on the processor. To use the processor, set the environment variable
 `INSTA360_STITCH_NO_GPU`. The read-only property `gpu` gives the name of the GPU, or null when the processor filters
 the frames. Then `gpuReason` (Python: `gpu_reason`) gives the reason: no GPU, a GPU that cannot do it (for example
-too few storage buffers), or `INSTA360_STITCH_NO_GPU`.
+too few storage buffers), or `INSTA360_STITCH_NO_GPU`. The full photo stitch also runs on the GPU when there is one;
+see [Photo stitch on the GPU](#photo-stitch-on-the-gpu).
 
 ## Node.js
 
@@ -312,7 +313,16 @@ full photo calculates its own seam and does not keep it.
 The stitch uses all processor cores. To use fewer cores, set the `RAYON_NUM_THREADS` environment
 variable before the process starts (the CLI has `--threads`).
 
-## Photo stitch on the GPU (Rust)
+## Photo stitch on the GPU
+
+In Node.js, Python, Kotlin and Java (not iOS), a call for the full photo (`stitchPhoto`, Python `stitch_photo`, the
+Android `Bitmap` form) stitches it on the GPU when there is one. The first full photo of the process starts the GPU,
+which can take up to half a second; the next photos use the same GPU. A band call (`stitchPhotoBand`) always uses the
+processor. After a full photo, the property `photoGpu` (Python: `photo_gpu`) of the file gives the name of the GPU, or
+null when the processor stitched the photo. Then `photoGpuReason` (Python: `photo_gpu_reason`) gives the reason. To
+use the processor, set the environment variable `INSTA360_STITCH_NO_GPU` before the first photo. In Rust,
+`Stitcher::photo_into` and `Stitcher::photo_bands` do the same, and `Stitcher::photo_gpu` tells which one stitched
+the photo.
 
 With the feature `gpu`, `GpuStitcher` stitches a photo on the GPU. Make it one time with `GpuStitcher::new()`: it
 can stitch many photos. For each photo, make the `PhotoSeam` on the processor, then call `upload` with the photo, the
@@ -320,7 +330,7 @@ model and the seam, and call `stitch_band` on the result for each band. After `u
 photo again, thus you can release it.
 
 `GpuStitcher::new()` and `upload` give `Error::Unsupported` with the reason when the GPU cannot do it: no GPU, a
-software adapter, `INSTA360_STITCH_NO_GPU`, a photo that is not RGB or that has an odd height, or a lens larger than
+software adapter, `INSTA360_STITCH_NO_GPU`, a photo that is not RGB or opaque RGBA (an RGBA photo with all alpha values 255), a photo with an odd height, or a lens larger than
 the buffers of the GPU. Then use `stitch_photo_band_with`.
 
 The GPU calculates in 32-bit floating point numbers, thus a pixel can be different from the processor stitch by 1 or

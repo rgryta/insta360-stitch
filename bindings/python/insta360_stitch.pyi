@@ -49,6 +49,14 @@ class Insta360File:
         file, ``fps`` its frame rate. The setting follows the recording mode, the frame size and the ISO.
         """
     @property
+    def photo_gpu(self) -> str | None:
+        """The name of the GPU that stitched the last full photo, or ``None`` when the processor stitched it or before
+        the first full photo. A band (``stitch_photo_band``) is always stitched on the processor."""
+    @property
+    def photo_gpu_reason(self) -> str | None:
+        """Why the processor stitched the last full photo (no GPU, a photo that the GPU cannot stitch, or
+        ``INSTA360_STITCH_NO_GPU``), or ``None`` when a GPU stitched it or before the first full photo."""
+    @property
     def preview_size(self) -> tuple[int, int] | None:
         """The width and height of the preview, or ``None`` if the trailer has no preview."""
     def preview(self) -> tuple[int, int, bytes]:

@@ -124,13 +124,15 @@ def test_stitches_in_full_and_in_bands_from_any_buffer(synthetic_x5):
     pattern = bytes(i * 7 % 251 for i in range(64 * 32 * 3))
     whole = file.stitch_photo(pattern, 64, 32)
     assert len(whole) == len(pattern)
+    # One of the two tells where the full photo was stitched.
+    assert (file.photo_gpu is None) != (file.photo_gpu_reason is None), (file.photo_gpu, file.photo_gpu_reason)
     # A bytearray and a memoryview give the same result as bytes, without a copy.
     assert file.stitch_photo(bytearray(pattern), 64, 32) == whole
     assert file.stitch_photo(memoryview(pattern), 64, 32) == whole
     with pytest.raises(UnsupportedError):
         file.stitch_photo(bytes(27), 3, 3)
     # A band gives the same rows as the full stitch. A band after the last row is an error, also a very large one.
-    assert file.stitch_photo_band(pattern, 64, 32, 10, 7) == whole[10 * 64 * 3 : 17 * 64 * 3]
+    assert near(file.stitch_photo_band(pattern, 64, 32, 10, 7), whole[10 * 64 * 3 : 17 * 64 * 3], file.photo_gpu)
     # A caller error is a ValueError, but not an UnsupportedError.
     for call in [
         lambda: file.stitch_photo_band(pattern, 64, 32, 30, 7),
@@ -140,6 +142,13 @@ def test_stitches_in_full_and_in_bands_from_any_buffer(synthetic_x5):
         with pytest.raises(ValueError) as error:
             call()
         assert not isinstance(error.value, UnsupportedError)
+
+
+def near(band, rows, gpu):
+    """A band is stitched on the processor. A full photo stitched on the GPU is within 2 levels of it."""
+    if gpu is None:
+        return band == rows
+    return len(band) == len(rows) and max(abs(a - b) for a, b in zip(band, rows)) <= 2
 
 
 def make_box(kind, *parts):
@@ -203,7 +212,7 @@ def test_async_forms_give_the_same_results_without_stopping_the_event_loop(synth
         whole = await file.stitch_photo_async(pattern, 64, 32)
         assert whole == file.stitch_photo(pattern, 64, 32)
         band = await file.stitch_photo_band_async(memoryview(pattern), 64, 32, 10, 7)
-        assert band == whole[10 * 64 * 3 : 17 * 64 * 3]
+        assert near(band, whole[10 * 64 * 3 : 17 * 64 * 3], file.photo_gpu)
         maps = await file.video_maps_async(64, 64)
         assert maps == file.video_maps(64, 64)
 

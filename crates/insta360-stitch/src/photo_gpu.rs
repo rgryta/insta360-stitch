@@ -50,6 +50,8 @@ pub struct GpuPhoto<'a> {
     read: wgpu::Buffer,
     width: usize,
     height: usize,
+    /// 3 (RGB) or 4 (opaque RGBA), as the source.
+    channels: usize,
 }
 
 impl GpuStitcher {
@@ -104,8 +106,8 @@ impl GpuStitcher {
     }
 
     /// Puts the photo `source` on the GPU, with the lens model and the seam of this photo. The error is
-    /// [`crate::Error::Unsupported`] for a photo that the GPU cannot stitch (not RGB, an odd height, a model without
-    /// the seam blend, or a lens larger than the limits of the GPU): then use the processor.
+    /// [`crate::Error::Unsupported`] for a photo that the GPU cannot stitch (not RGB or opaque RGBA, an odd height, a
+    /// model without the seam blend, or a lens larger than the limits of the GPU): then use the processor.
     /// After the upload, the GPU does not read `source` again.
     pub fn upload(
         &self,
@@ -114,11 +116,15 @@ impl GpuStitcher {
         seam: &PhotoSeam,
     ) -> Result<GpuPhoto<'_>> {
         check_source(source)?;
-        if source.channels != 3 {
+        let channels = source.channels;
+        if channels != 3 && channels != 4 {
             return unsupported(format!(
-                "the GPU stitches RGB photos, not photos with {} channels",
-                source.channels
+                "the GPU stitches RGB and RGBA photos, not photos with {channels} channels"
             ));
+        }
+        // The GPU stitches the colours. An opaque photo gives an opaque stitch, as on the processor.
+        if channels == 4 && source.data.as_chunks::<4>().0.iter().any(|p| p[3] != 255) {
+            return unsupported("the GPU stitches RGBA photos only when all the pixels are opaque");
         }
         if !source.height.is_multiple_of(2) {
             return unsupported("the GPU stitches photos with an even height");
@@ -184,8 +190,19 @@ impl GpuStitcher {
             for first in (0..h).step_by(rows) {
                 part.clear();
                 for y in first..(first + rows).min(h) {
-                    let from = (y * w + l * h) * 3;
-                    part.extend_from_slice(&source.data[from..from + row]);
+                    let from = (y * w + l * h) * channels;
+                    let pixels = &source.data[from..from + h * channels];
+                    if channels == 3 {
+                        part.extend_from_slice(pixels);
+                    } else {
+                        part.extend(
+                            pixels
+                                .as_chunks::<4>()
+                                .0
+                                .iter()
+                                .flat_map(|p| [p[0], p[1], p[2]]),
+                        );
+                    }
                 }
                 // The last part of a lens fills its last word.
                 part.resize(part.len().next_multiple_of(4), 0);
@@ -222,15 +239,16 @@ impl GpuStitcher {
             read,
             width: w,
             height: h,
+            channels,
         })
     }
 }
 
 impl GpuPhoto<'_> {
     /// Stitches the rows `first_row..first_row + n` into `out`, as [`crate::stitch_photo_band_with`]. `out` must
-    /// contain exactly n full rows of RGB.
+    /// contain exactly n full rows, with the channels of the source.
     pub fn stitch_band(&self, first_row: usize, out: &mut [u8]) -> Result<()> {
-        let row_len = self.width * 3;
+        let row_len = self.width * self.channels;
         if !out.len().is_multiple_of(row_len) || first_row + out.len() / row_len > self.height {
             return crate::error::invalid("the band is outside the photo, or it is not full rows");
         }
@@ -238,6 +256,8 @@ impl GpuPhoto<'_> {
         for (i, chunk) in out.chunks_mut(BAND_ROWS * row_len).enumerate() {
             let first = first_row + i * BAND_ROWS;
             let rows = chunk.len() / row_len;
+            // The GPU gives RGB.
+            let len = (rows * self.width * 3) as u64;
             let params: Vec<u8> = [self.width, self.height, first, rows]
                 .iter()
                 .flat_map(|&v| (v as u32).to_le_bytes())
@@ -250,9 +270,9 @@ impl GpuPhoto<'_> {
                 pass.set_bind_group(0, &self.bind, &[]);
                 pass.dispatch_workgroups((self.width / 4).div_ceil(64) as u32, rows as u32, 1);
             }
-            encoder.copy_buffer_to_buffer(&self.out, 0, &self.read, 0, Some(chunk.len() as u64));
+            encoder.copy_buffer_to_buffer(&self.out, 0, &self.read, 0, Some(len));
             queue.submit([encoder.finish()]);
-            let slice = self.read.slice(..chunk.len() as u64);
+            let slice = self.read.slice(..len);
             let (send, receive) = mpsc::channel();
             slice.map_async(wgpu::MapMode::Read, move |result| {
                 let _ = send.send(result);
@@ -265,7 +285,21 @@ impl GpuPhoto<'_> {
                 .recv()
                 .map_err(|e| lost(&e))?
                 .map_err(|e| lost(&e))?;
-            chunk.copy_from_slice(&slice.get_mapped_range().map_err(|e| lost(&e))?);
+            let rgb = slice.get_mapped_range().map_err(|e| lost(&e))?;
+            if self.channels == 3 {
+                chunk.copy_from_slice(&rgb);
+            } else {
+                for (o, p) in chunk
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(rgb.as_chunks::<3>().0)
+                {
+                    o[..3].copy_from_slice(p);
+                    o[3] = 255;
+                }
+            }
+            drop(rgb);
             self.read.unmap();
         }
         Ok(())
@@ -439,6 +473,30 @@ mod tests {
             assert!(*max <= 2, "max difference {max}");
             // The software adapter on Windows ARM rounds 2.4 % of the bytes to the other level.
             assert!(different * 20 < diffs.len(), "{different} different bytes");
+            // An opaque RGBA photo (an Android bitmap) gives the colours of the RGB photo, and opaque pixels.
+            let rgba: Vec<u8> = data
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .flat_map(|p| [p[0], p[1], p[2], 255])
+                .collect();
+            let rgba = Image {
+                channels: 4,
+                data: &rgba,
+                ..source
+            };
+            let mut stitched = vec![0u8; rgba.data.len()];
+            let photo = gpu.upload(&rgba, &model, &seam).unwrap();
+            photo.stitch_band(0, &mut stitched).unwrap();
+            assert!(stitched
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(on_gpu.as_chunks::<3>().0.iter())
+                .all(|(a, b)| a[..3] == *b && a[3] == 255));
+            let mut band = vec![0u8; 37 * width * 4];
+            photo.stitch_band(201, &mut band).unwrap();
+            assert!(band == stitched[201 * width * 4..238 * width * 4]);
         }
     }
 
@@ -473,6 +531,21 @@ mod tests {
         let seam = PhotoSeam::new(&odd, &model).unwrap();
         assert!(matches!(
             gpu.upload(&odd, &model, &seam),
+            Err(crate::Error::Unsupported(_))
+        ));
+        // One pixel that is not opaque: the GPU does not stitch the transparency.
+        let mut rgba = vec![255u8; 64 * 32 * 4];
+        rgba[4 * 100 + 3] = 254;
+        let rgba = Image {
+            width: 64,
+            height: 32,
+            channels: 4,
+            data: &rgba,
+        };
+        let model = LensModel::new(&trailer, 32, crate::math::IDENTITY).unwrap();
+        let seam = PhotoSeam::new(&rgba, &model).unwrap();
+        assert!(matches!(
+            gpu.upload(&rgba, &model, &seam),
             Err(crate::Error::Unsupported(_))
         ));
     }

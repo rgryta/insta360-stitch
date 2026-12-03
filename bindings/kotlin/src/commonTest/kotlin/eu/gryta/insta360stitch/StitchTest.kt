@@ -1,12 +1,23 @@
 package eu.gryta.insta360stitch
 
 import kotlinx.coroutines.test.runTest
+import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+
+/**
+ * A band is stitched on the processor. On the JVM and Android, a full photo is stitched on the GPU when there is one:
+ * then each byte is within 2 levels of the processor.
+ */
+fun assertNear(expected: ByteArray, actual: ByteArray) {
+    assertEquals(expected.size, actual.size)
+    val max = expected.indices.maxOfOrNull { abs((expected[it].toInt() and 0xff) - (actual[it].toInt() and 0xff)) } ?: 0
+    assertTrue(max <= 2, "max difference $max")
+}
 
 class StitchTest {
     private val pattern = ByteArray(64 * 32 * 3) { ((it * 7) % 251).toByte() }
@@ -18,7 +29,7 @@ class StitchTest {
             assertEquals(pattern.size, whole.size)
             assertFailsWith<Insta360UnsupportedException> { file.stitchPhoto(ByteArray(27), 3, 3, 3) }
             // A band gives the same rows as the full stitch. A band after the last row is an error.
-            assertContentEquals(whole.copyOfRange(10 * 64 * 3, 17 * 64 * 3), file.stitchPhotoBand(pattern, 64, 32, 3, 10, 7))
+            assertNear(whole.copyOfRange(10 * 64 * 3, 17 * 64 * 3), file.stitchPhotoBand(pattern, 64, 32, 3, 10, 7))
             assertFailsWith<IllegalArgumentException> { file.stitchPhotoBand(pattern, 64, 32, 3, 30, 7) }
             // A wrong buffer size is also a caller error, not an unsupported file.
             assertFailsWith<IllegalArgumentException> { file.stitchPhoto(ByteArray(10), 64, 32, 3) }
@@ -36,9 +47,9 @@ class StitchTest {
             // Each row alone gives the same bytes as the full stitch.
             val rows = ByteArray(whole.size)
             for (y in 0 until height) file.stitchPhotoBand(raw, width, height, 3, y, 1).copyInto(rows, y * row)
-            assertContentEquals(whole, rows)
+            assertNear(whole, rows)
             // A band that starts after row 0 and has a short last band (64 + 36 rows).
-            assertContentEquals(whole.copyOfRange(10 * row, 110 * row), file.stitchPhotoBand(raw, width, height, 3, 10, 100))
+            assertNear(whole.copyOfRange(10 * row, 110 * row), file.stitchPhotoBand(raw, width, height, 3, 10, 100))
             assertEquals(0, file.stitchPhotoBand(raw, width, height, 3, 0, 0).size)
             assertEquals(0, file.stitchPhotoBand(raw, width, height, 3, height, 0).size)
             // The bridge refuses a band outside the photo before Java makes the output array.

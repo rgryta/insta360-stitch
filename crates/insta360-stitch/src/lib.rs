@@ -85,6 +85,8 @@ pub struct Stitcher {
     unsupported: Option<String>,
     /// The lens model and the seam of the last photo, for the next band of the same photo.
     photo: std::sync::Mutex<Option<(PhotoKey, PhotoPlan)>>,
+    /// For the last full photo: the name of the GPU that stitched it, or why the processor stitched it.
+    photo_gpu: std::sync::Mutex<Option<std::result::Result<String, String>>>,
 }
 
 type PhotoPlan = std::sync::Arc<(LensModel, PhotoSeam)>;
@@ -118,6 +120,73 @@ fn reason(error: Error) -> String {
         Error::Unsupported(reason) => reason,
         other => other.to_string(),
     }
+}
+
+/// A full photo: its lens model, its seam, and the photo on the GPU of the process when the GPU stitches it.
+struct FullPhoto {
+    model: LensModel,
+    seam: PhotoSeam,
+    /// The name of the GPU and the photo on it, or the reason why the processor stitches the photo.
+    gpu: std::result::Result<OnGpu, String>,
+}
+
+#[cfg(feature = "gpu")]
+type OnGpu = (&'static str, GpuPhoto<'static>);
+#[cfg(not(feature = "gpu"))]
+type OnGpu = std::convert::Infallible;
+
+impl FullPhoto {
+    fn new(source: &Image, model: LensModel) -> Result<Self> {
+        let seam = PhotoSeam::new(source, &model)?;
+        let gpu = on_gpu(source, &model, &seam);
+        Ok(FullPhoto { model, seam, gpu })
+    }
+
+    /// Stitches the rows from `first_row` into `out`. After an error of the GPU, the processor stitches the rest.
+    fn band(&mut self, source: &Image, first_row: usize, out: &mut [u8]) -> Result<()> {
+        #[cfg(feature = "gpu")]
+        if let Ok((_, photo)) = &self.gpu {
+            match photo.stitch_band(first_row, out) {
+                Ok(()) => return Ok(()),
+                Err(error) => self.gpu = Err(reason(error)),
+            }
+        }
+        stitch_photo_band_with(source, &self.model, &self.seam, first_row, out)
+    }
+
+    /// The name of the GPU, or the reason why the processor stitched (a part of) the photo.
+    fn device(&self) -> std::result::Result<String, String> {
+        match &self.gpu {
+            #[cfg(feature = "gpu")]
+            Ok((name, _)) => Ok(name.to_string()),
+            #[cfg(not(feature = "gpu"))]
+            Ok(never) => match *never {},
+            Err(reason) => Err(reason.clone()),
+        }
+    }
+}
+
+/// Puts the photo on the GPU of the process, or gives the reason why the GPU does not stitch it.
+#[cfg(feature = "gpu")]
+fn on_gpu(
+    source: &Image,
+    model: &LensModel,
+    seam: &PhotoSeam,
+) -> std::result::Result<OnGpu, String> {
+    // The setup of the GPU takes up to half a second: the process does it one time, at the first photo.
+    static GPU: std::sync::OnceLock<std::result::Result<GpuStitcher, String>> =
+        std::sync::OnceLock::new();
+    let gpu = GPU
+        .get_or_init(|| GpuStitcher::new().map_err(reason))
+        .as_ref()
+        .map_err(Clone::clone)?;
+    let photo = gpu.upload(source, model, seam).map_err(reason)?;
+    Ok((gpu.name(), photo))
+}
+
+#[cfg(not(feature = "gpu"))]
+fn on_gpu(_: &Image, _: &LensModel, _: &PhotoSeam) -> std::result::Result<OnGpu, String> {
+    Err("the library is built without the feature gpu".to_string())
 }
 
 /// The number of bytes of the stitched photo, or of the band `(first_row, rows)`. It checks the arguments.
@@ -164,6 +233,7 @@ impl Stitcher {
             level,
             unsupported,
             photo: std::sync::Mutex::new(None),
+            photo_gpu: std::sync::Mutex::new(None),
         }
     }
 
@@ -196,7 +266,10 @@ impl Stitcher {
         // A full photo has no next band: it does not need the cache, and the fingerprint of the cache cannot then
         // give it the seam of a different photo.
         if out.len() == source.data.len() {
-            return stitch::stitch_photo_band(source, &self.model(source.height)?, 0, out);
+            let mut photo = FullPhoto::new(source, self.model(source.height)?)?;
+            photo.band(source, 0, out)?;
+            self.set_photo_gpu(photo.device());
+            return Ok(());
         }
         let key = PhotoKey::of(source);
         // The lock stays while the seam is calculated: parallel band calls of one photo then calculate it one
@@ -215,6 +288,43 @@ impl Stitcher {
             }
         };
         stitch_photo_band_with(source, &plan.0, &plan.1, first_row, out)
+    }
+
+    /// Stitches the full photo in bands of `band_rows` rows (at least 1) and gives each band to
+    /// `each(first_row, band)`. A caller that copies the bands into its own output (a Java array) then holds one band
+    /// and not a second copy of the photo. The GPU stitches the photo as in [`Stitcher::photo_into`].
+    pub fn photo_bands<E: From<Error>>(
+        &self,
+        source: &Image,
+        band_rows: usize,
+        mut each: impl FnMut(usize, &[u8]) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        stitch::check_source(source)?;
+        let mut photo = FullPhoto::new(source, self.model(source.height)?)?;
+        let (height, row_len) = (source.height, source.width * source.channels);
+        let band_rows = band_rows.clamp(1, height);
+        let mut buffer = vec![0; band_rows * row_len];
+        for first in (0..height).step_by(band_rows) {
+            let band = &mut buffer[..band_rows.min(height - first) * row_len];
+            photo.band(source, first, band)?;
+            each(first, band)?;
+        }
+        self.set_photo_gpu(photo.device());
+        Ok(())
+    }
+
+    fn set_photo_gpu(&self, device: std::result::Result<String, String>) {
+        *self.photo_gpu.lock().unwrap_or_else(|e| e.into_inner()) = Some(device);
+    }
+
+    /// For the last full photo of [`Stitcher::photo_into`] or [`Stitcher::photo_bands`]: `Ok` with the name of the GPU that stitched it, or `Err`
+    /// with the reason why the processor stitched it. `None` before the first full photo. A band is always stitched
+    /// on the processor.
+    pub fn photo_gpu(&self) -> Option<std::result::Result<String, String>> {
+        self.photo_gpu
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Makes the per-frame stitcher for lens streams of `lens_size` x `lens_size` and an output of `width` pixels.

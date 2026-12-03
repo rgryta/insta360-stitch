@@ -444,7 +444,54 @@ fn a_full_photo_does_not_use_the_seam_of_an_earlier_band() {
     let stitcher = Stitcher::new(parse_trailer(&bytes).unwrap());
     let want_c = stitch_photo(&image(&c), &stitcher.model(height).unwrap()).unwrap();
     stitcher.photo(&image(&a), Some((10, 7))).unwrap();
-    assert!(stitcher.photo(&image(&c), None).unwrap() == want_c);
+    let got = stitcher.photo(&image(&c), None).unwrap();
+    // A full photo on the GPU is within 2 levels of the processor. A wrong seam gives much more.
+    let tolerance = if on_gpu(&stitcher) { 2 } else { 0 };
+    assert!(got.len() == want_c.len());
+    assert!(got
+        .iter()
+        .zip(&want_c)
+        .all(|(g, w)| g.abs_diff(*w) <= tolerance));
+}
+
+fn on_gpu(stitcher: &Stitcher) -> bool {
+    stitcher.photo_gpu().is_some_and(|device| device.is_ok())
+}
+
+#[test]
+fn a_full_photo_tells_the_gpu_or_the_reason_and_its_bands_are_the_same() {
+    let bytes = trailer(&[
+        record(0x300, &imu_samples(2, 1000, [0, 0, -1024], 1_000_000)),
+        metadata(&[field_bytes(5, OFFSET.as_bytes())]),
+    ]);
+    let (width, height) = (512, 256);
+    let data: Vec<u8> = (0..width * height * 3)
+        .map(|i| ((i * 13) % 251) as u8)
+        .collect();
+    let image = Image {
+        width,
+        height,
+        channels: 3,
+        data: &data,
+    };
+    let stitcher = Stitcher::new(parse_trailer(&bytes).unwrap());
+    // A band is always stitched on the processor: it does not tell.
+    stitcher.photo(&image, Some((10, 7))).unwrap();
+    assert!(stitcher.photo_gpu().is_none());
+    let whole = stitcher.photo(&image, None).unwrap();
+    let device = stitcher.photo_gpu().expect("the GPU or the reason");
+    eprintln!("photo GPU: {device:?}");
+    // The bands of photo_bands (100 + 100 + 56 rows) give the bytes of the full photo, on the same device.
+    let mut banded = Vec::new();
+    stitcher
+        .photo_bands(&image, 100, |first, band| {
+            assert_eq!(first * width * 3, banded.len());
+            banded.extend_from_slice(band);
+            Ok::<(), insta360_stitch::Error>(())
+        })
+        .unwrap();
+    assert!(banded == whole);
+    assert_eq!(stitcher.photo_gpu(), Some(device));
 }
 
 #[test]

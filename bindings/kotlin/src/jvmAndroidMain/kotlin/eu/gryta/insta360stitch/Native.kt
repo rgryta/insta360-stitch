@@ -15,6 +15,10 @@ internal object Native {
 
     @JvmStatic external fun unsupportedReason(handle: Long): String?
 
+    @JvmStatic external fun photoGpu(handle: Long): String?
+
+    @JvmStatic external fun photoGpuReason(handle: Long): String?
+
     @JvmStatic external fun localTime(handle: Long): String?
 
     @JvmStatic external fun offsetState(handle: Long): Int

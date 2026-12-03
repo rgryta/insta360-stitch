@@ -126,6 +126,20 @@ impl Insta360File {
         }
     }
 
+    /// The name of the GPU that stitched the last full photo, or null when the processor stitched it or before the
+    /// first full photo. A band (`stitchPhotoBand`) is always stitched on the processor.
+    #[napi(getter)]
+    pub fn photo_gpu(&self) -> Option<String> {
+        self.stitcher.photo_gpu()?.ok()
+    }
+
+    /// Why the processor stitched the last full photo (no GPU, a photo that the GPU cannot stitch, or
+    /// `INSTA360_STITCH_NO_GPU`), or null when a GPU stitched it or before the first full photo.
+    #[napi(getter)]
+    pub fn photo_gpu_reason(&self) -> Option<String> {
+        self.stitcher.photo_gpu()?.err()
+    }
+
     /// The width and height of the preview, or null if the trailer has no preview.
     #[napi(getter)]
     pub fn preview_size(&self) -> Option<Size> {

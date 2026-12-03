@@ -179,10 +179,16 @@ test('stitches off the event loop, in full and in bands', async () => {
   const pattern = Buffer.from(Array.from({ length: 64 * 32 * 3 }, (_, i) => (i * 7) % 251));
   const whole = await file.stitchPhoto(pattern, 64, 32, 3);
   assert.equal(whole.length, pattern.length);
+  // One of the two tells where the full photo was stitched.
+  const gpu = file.photoGpu;
+  assert.notEqual(gpu === null, file.photoGpuReason === null, `${gpu} ${file.photoGpuReason}`);
   await assert.rejects(file.stitchPhoto(Buffer.alloc(27), 3, 3, 3), /unsupported/);
-  // A band gives the same rows as the full stitch. A band after the last row is an error, also a very large one.
+  // A band gives the same rows as the full stitch (a band is stitched on the processor; a full photo on the GPU is
+  // within 2 levels of it). A band after the last row is an error, also a very large one.
   const band = await file.stitchPhotoBand(pattern, 64, 32, 3, 10, 7);
-  assert.deepEqual(band, whole.subarray(10 * 64 * 3, 17 * 64 * 3));
+  const rows = whole.subarray(10 * 64 * 3, 17 * 64 * 3);
+  if (gpu === null) assert.deepEqual(band, rows);
+  else assert.ok(band.length === rows.length && band.every((b, i) => Math.abs(b - rows[i]) <= 2));
   await assert.rejects(file.stitchPhotoBand(pattern, 64, 32, 3, 30, 7), /^Error: invalid argument/);
   await assert.rejects(file.stitchPhotoBand(pattern, 64, 32, 3, 0, 4_000_000_000), /^Error: invalid argument/);
   // A wrong buffer size is also a caller error, not an unsupported file.
