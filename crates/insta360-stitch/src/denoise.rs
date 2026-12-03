@@ -785,7 +785,7 @@ impl Denoiser {
     /// Adds the next frame. If a filtered frame is ready, it replaces the content of `out` and the result is `true`.
     pub fn push(&mut self, frame: &[u8], out: &mut Vec<u8>) -> Result<bool> {
         if self.ended {
-            return invalid("the denoise has finished");
+            return invalid("the denoise has finished, or it stopped after a GPU error");
         }
         if frame.len() != self.frame_bytes() {
             return invalid(format!(
@@ -848,7 +848,11 @@ impl Denoiser {
                     (i, cap, cap * CHROMA_CAP)
                 })
                 .collect();
-            gpu.filter(c, &neighbours, out)?;
+            if let Err(e) = gpu.filter(c, &neighbours, out) {
+                // The next push would write over a frame of this window (the ring has no spare slot): stop.
+                self.ended = true;
+                return Err(e);
+            }
             self.next += 1;
             return Ok(());
         }

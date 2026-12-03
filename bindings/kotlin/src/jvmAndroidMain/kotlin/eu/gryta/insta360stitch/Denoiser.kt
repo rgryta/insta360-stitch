@@ -126,7 +126,10 @@ class Denoiser @JvmOverloads constructor(
             }
         }
 
-        /** The constructor, on [executor]. See [create]. */
+        /**
+         * The constructor, on [executor]. A cancel of the future does not close a denoiser that has started: the
+         * garbage collector frees it later.
+         */
         @JvmStatic
         @JvmOverloads
         fun createAsync(
