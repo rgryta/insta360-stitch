@@ -34,6 +34,21 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test -p insta360-stitch -p insta360-stitch-cli -p insta360-stitch-jni --locked
 
+  no-avx2:
+    # The JPEG encoder uses AVX2 only when the processor has it. This job runs the JPEG tests on an emulated processor
+    # without AVX2, so that the plain code of the encoder is tested too.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y qemu-user
+      - run: cargo test -p insta360-stitch-cli --locked -- panorama_jpeg no_avx2_job
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: qemu-x86_64 -cpu Westmere
+          INSTA360_EXPECT_NO_AVX2: "1"
+
   msrv:
     # The core and the CLI declare rust-version. This job makes sure that they build with it.
     runs-on: ubuntu-latest

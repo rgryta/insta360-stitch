@@ -3012,6 +3012,50 @@ mod tests {
     }
 
     #[test]
+    fn the_panorama_jpeg_decodes_near_its_pixels_with_and_without_avx2() {
+        // jpeg-encoder uses AVX2 when the processor has it, else its plain code. Both give a JPEG near the
+        // pixels. The CI job "no-avx2" runs this test on an x86 processor without AVX2.
+        let (width, height) = (64, 32);
+        let rgb: Vec<u8> = (0..width * height)
+            .flat_map(|i| {
+                let (x, y) = (i % width, i / width);
+                [(x * 4) as u8, (y * 8) as u8, ((x + y) * 3) as u8]
+            })
+            .collect();
+        let rows = Rows::Plain {
+            rgb: &rgb,
+            width,
+            height,
+        };
+        let mut jpeg = Vec::new();
+        encode_panorama(&mut jpeg, &rows, 95, None).unwrap();
+        let decoded = image::load_from_memory(&jpeg).unwrap().to_rgb8();
+        assert_eq!(decoded.dimensions(), (width as u32, height as u32));
+        let diffs: Vec<u32> = rgb
+            .iter()
+            .zip(decoded.as_raw())
+            .map(|(&a, &b)| u32::from(a.abs_diff(b)))
+            .collect();
+        let mean = diffs.iter().sum::<u32>() as f64 / diffs.len() as f64;
+        let max = *diffs.iter().max().unwrap();
+        // The colour subsampling moves the sharp colour steps by up to approximately 20 levels.
+        assert!(mean < 2.0 && max <= 32, "mean {mean:.2}, max {max}");
+    }
+
+    #[test]
+    fn the_no_avx2_job_runs_without_avx2() {
+        // The CI job "no-avx2" sets this variable. The test then makes sure that the emulated processor really has
+        // no AVX2, thus that the JPEG test above used the plain code.
+        if std::env::var_os("INSTA360_EXPECT_NO_AVX2").is_some() {
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            assert!(
+                !std::is_x86_feature_detected!("avx2"),
+                "the processor has AVX2"
+            );
+        }
+    }
+
+    #[test]
     fn the_panorama_jpeg_has_the_exif_then_the_360_metadata_and_no_temporary_file() {
         let folder = new_temp_folder(&std::env::temp_dir()).unwrap();
         let output = folder.join("pano.jpg");
