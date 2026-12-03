@@ -53,6 +53,12 @@ internal object Native {
 
     @JvmStatic external fun denoiserFree(handle: Long)
 
+    /** The name of the GPU of the denoiser, or null. */
+    @JvmStatic external fun denoiserGpu(handle: Long): String?
+
+    /** Why the processor filters the frames, or null. */
+    @JvmStatic external fun denoiserGpuReason(handle: Long): String?
+
     /** Pushes a frame. Gives the filtered frame, or null when none is ready. */
     @JvmStatic external fun denoiserPush(handle: Long, frame: ByteArray): ByteArray?
 

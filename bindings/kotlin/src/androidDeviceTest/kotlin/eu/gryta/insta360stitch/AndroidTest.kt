@@ -5,6 +5,7 @@ import android.graphics.ColorSpace
 import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
+import android.util.Log
 import kotlinx.coroutines.test.runTest
 import java.io.File
 import java.nio.ByteBuffer
@@ -90,6 +91,15 @@ class AndroidTest {
             pfd.close()
             assertEquals(64, file.stitchPhotoBlocking(bitmap()).width)
             assertEquals(64, file.stitchPhotoAsync(bitmap()).get().width)
+        }
+    }
+
+    @Test
+    fun theDenoiserTellsIfTheGpuRuns() = runTest {
+        // An 8K frame: the GPU buffers of a real video. The log shows whether the GPU path starts on this device.
+        Denoiser.create(7680, 3840).use {
+            Log.i("insta360-stitch", "denoise GPU: ${it.gpu}, reason for the processor: ${it.gpuReason}")
+            assertTrue((it.gpu == null) != (it.gpuReason == null))
         }
     }
 }

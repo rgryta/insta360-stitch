@@ -3,14 +3,18 @@
 //! a table of thresholds from the processor: see [`thresholds`].
 //!
 //! Each frame stays on the GPU in one of [`SLOTS`] buffers, with its levels of the search pyramid. A filtered frame
-//! needs one upload (the new frame) and one download (the result).
+//! needs one upload (the new frame) and one download (the result). The shader binds the [`SLOTS`] buffers, the work
+//! buffer and the output buffer: an adapter must give [`SLOTS`] + 2 storage buffers per shader stage.
 
 use std::sync::mpsc;
 
 use super::{block_limit, BLOCK, SEARCH_BLOCK};
 
-/// The frames that the GPU keeps: the window of 2 [`super::RADIUS`] + 1 frames and the next frame.
-const SLOTS: usize = 2 * super::RADIUS + 2;
+/// The frames that the GPU keeps: the window of 2 [`super::RADIUS`] + 1 frames. The upload of frame p can overwrite
+/// frame p - 7, because [`Gpu::filter`] waits for its result before the next upload: the window of the next filter is
+/// p - 6..=p. Do not upload a frame while the filter of an earlier frame runs. The shader has one binding per slot.
+const SLOTS: usize = 2 * super::RADIUS + 1;
+const _: () = assert!(SLOTS == 7, "denoise.wgsl binds 7 slots (s0..s6)");
 /// The bytes of one block of parameters (the alignment of a dynamic uniform offset).
 const PARAMS: u64 = 256;
 /// The fields of the struct `P` of the shader.
@@ -126,17 +130,34 @@ fn spread(groups: usize) -> (u32, u32) {
     (groups.min(MAX) as u32, groups.div_ceil(MAX) as u32)
 }
 
+/// Why there is no GPU denoise.
+#[derive(Debug)]
+pub(super) enum Fail {
+    /// There is no GPU that can do it (no adapter, a software adapter, or limits that are too low).
+    Unavailable(String),
+    /// The setup of a GPU failed (the device or the shader).
+    Failed(String),
+}
+
+impl std::fmt::Display for Fail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Fail::Unavailable(reason) => f.write_str(reason),
+            Fail::Failed(reason) => write!(f, "the setup of the GPU failed: {reason}"),
+        }
+    }
+}
+
 impl Gpu {
-    /// The GPU denoise for frames of `width` x `height` pixels. The error is `None` when there is no GPU that can do
-    /// it, and the message when the setup of a GPU failed. A GPU that is a processor (a software adapter) is used only
-    /// if `software`.
+    /// The GPU denoise for frames of `width` x `height` pixels. The error gives the reason. A GPU that is a processor
+    /// (a software adapter) is used only if `software`.
     pub(super) fn new(
         width: usize,
         height: usize,
         table: &[i32; 511],
         limits: (i32, i32),
         software: bool,
-    ) -> std::result::Result<Gpu, Option<String>> {
+    ) -> std::result::Result<Gpu, Fail> {
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -145,10 +166,13 @@ impl Gpu {
             compatible_surface: None,
             apply_limit_buckets: false,
         }))
-        .map_err(|_| None)?;
+        .map_err(|e| Fail::Unavailable(format!("no GPU adapter: {e}")))?;
         let info = adapter.get_info();
         if info.device_type == wgpu::DeviceType::Cpu && !software {
-            return Err(None);
+            return Err(Fail::Unavailable(format!(
+                "the adapter {} is a software adapter",
+                info.name
+            )));
         }
 
         // The levels: the half size, the quarter size, and smaller levels while a level has 4 blocks on each side.
@@ -182,7 +206,9 @@ impl Gpu {
             });
             shifts += 2 * super::RADIUS * gc * gr * 2;
         }
-        let last = levels.last().ok_or(None)?;
+        let last = levels
+            .last()
+            .ok_or_else(|| Fail::Unavailable("the frame has no search level".into()))?;
         let slot_bytes = (last.offset + (last.width * last.height).next_multiple_of(4)) as u64;
         let found = shifts;
         let motion = found + 2 * super::RADIUS * cols * rows * 3;
@@ -190,24 +216,42 @@ impl Gpu {
         let out_bytes = frame as u64;
 
         let need = wgpu::Limits {
-            max_storage_buffers_per_shader_stage: 10,
+            max_storage_buffers_per_shader_stage: SLOTS as u32 + 2,
             max_storage_buffer_binding_size: slot_bytes.max(work_bytes).max(out_bytes),
             max_buffer_size: slot_bytes.max(work_bytes).max(out_bytes),
             ..wgpu::Limits::default()
         };
         let have = adapter.limits();
-        if have.max_storage_buffers_per_shader_stage < need.max_storage_buffers_per_shader_stage
-            || have.max_storage_buffer_binding_size < need.max_storage_buffer_binding_size
-            || have.max_buffer_size < need.max_buffer_size
-        {
-            return Err(None);
+        for (limit, have, need) in [
+            (
+                "max_storage_buffers_per_shader_stage",
+                u64::from(have.max_storage_buffers_per_shader_stage),
+                u64::from(need.max_storage_buffers_per_shader_stage),
+            ),
+            (
+                "max_storage_buffer_binding_size",
+                have.max_storage_buffer_binding_size,
+                need.max_storage_buffer_binding_size,
+            ),
+            (
+                "max_buffer_size",
+                have.max_buffer_size,
+                need.max_buffer_size,
+            ),
+        ] {
+            if have < need {
+                return Err(Fail::Unavailable(format!(
+                    "the adapter {} gives {limit} {have}, the denoise needs {need}",
+                    info.name
+                )));
+            }
         }
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("denoise"),
             required_limits: need,
             ..Default::default()
         }))
-        .map_err(|e| Some(e.to_string()))?;
+        .map_err(|e| Fail::Failed(e.to_string()))?;
 
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -234,7 +278,7 @@ impl Gpu {
             },
             count: None,
         }];
-        entries.extend((1..=10).map(storage));
+        entries.extend((1..=SLOTS as u32 + 2).map(storage));
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("denoise"),
             entries: &entries,
@@ -303,7 +347,7 @@ impl Gpu {
             entries: &bindings,
         });
         if let Some(e) = pollster::block_on(scope.pop()) {
-            return Err(Some(e.to_string()));
+            return Err(Fail::Failed(e.to_string()));
         }
         let table: Vec<u8> = table.iter().flat_map(|v| v.to_le_bytes()).collect();
         queue.write_buffer(&work, 4 * TABLE_AT as u64, &table);

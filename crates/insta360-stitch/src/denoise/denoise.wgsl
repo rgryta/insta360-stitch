@@ -26,9 +26,8 @@ struct P {
 @group(0) @binding(5) var<storage, read_write> s4: array<u32>;
 @group(0) @binding(6) var<storage, read_write> s5: array<u32>;
 @group(0) @binding(7) var<storage, read_write> s6: array<u32>;
-@group(0) @binding(8) var<storage, read_write> s7: array<u32>;
-@group(0) @binding(9) var<storage, read_write> work: array<i32>;
-@group(0) @binding(10) var<storage, read_write> outw: array<u32>;
+@group(0) @binding(8) var<storage, read_write> work: array<i32>;
+@group(0) @binding(9) var<storage, read_write> outw: array<u32>;
 
 fn word(s: u32, i: u32) -> u32 {
     var v: u32;
@@ -39,8 +38,7 @@ fn word(s: u32, i: u32) -> u32 {
         case 3u: { v = s3[i]; }
         case 4u: { v = s4[i]; }
         case 5u: { v = s5[i]; }
-        case 6u: { v = s6[i]; }
-        default: { v = s7[i]; }
+        default: { v = s6[i]; }
     }
     return v;
 }
@@ -53,8 +51,7 @@ fn put(s: u32, i: u32, v: u32) {
         case 3u: { s3[i] = v; }
         case 4u: { s4[i] = v; }
         case 5u: { s5[i] = v; }
-        case 6u: { s6[i] = v; }
-        default: { s7[i] = v; }
+        default: { s6[i] = v; }
     }
 }
 
