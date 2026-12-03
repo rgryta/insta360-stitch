@@ -77,6 +77,16 @@ export declare class Insta360File {
    * `lensSize` is the width of a lens stream of the file, `fps` its frame rate.
    */
   denoiseSettings(lensSize: number, fps: number): DenoiseSettings
+  /**
+   * The name of the GPU that stitched the last full photo, or null when the processor stitched it or before the
+   * first full photo. A band (`stitchPhotoBand`) is always stitched on the processor.
+   */
+  get photoGpu(): string | null
+  /**
+   * Why the processor stitched the last full photo (no GPU, a photo that the GPU cannot stitch, or
+   * `INSTA360_STITCH_NO_GPU`), or null when a GPU stitched it or before the first full photo.
+   */
+  get photoGpuReason(): string | null
   /** The width and height of the preview, or null if the trailer has no preview. */
   get previewSize(): Size | null
   /** Gives the small equirectangular preview that the camera stitched. */

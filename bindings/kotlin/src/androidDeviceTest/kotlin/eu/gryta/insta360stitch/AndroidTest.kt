@@ -28,6 +28,9 @@ class AndroidTest {
         Insta360File.open(tempFile("IMG_1.insp", SYNTHETIC_X5)).use { file ->
             val out = file.stitchPhoto(bitmap())
             assertEquals(listOf(64, 32, Bitmap.Config.ARGB_8888), listOf(out.width, out.height, out.config))
+            // The log shows whether the GPU stitches photos on this device.
+            Log.i("insta360-stitch", "photo GPU: ${file.photoGpu}, reason for the processor: ${file.photoGpuReason}")
+            assertTrue((file.photoGpu == null) != (file.photoGpuReason == null))
             val pixels = ByteBuffer.allocate(64 * 32 * 4).also { out.copyPixelsToBuffer(it) }.array()
             assertContentEquals(file.stitchPhoto(rgba, 64, 32, 4), pixels)
         }

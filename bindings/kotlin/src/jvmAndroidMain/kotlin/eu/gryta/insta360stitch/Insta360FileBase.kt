@@ -33,6 +33,18 @@ abstract class Insta360FileBase internal constructor(value: Long) : AutoCloseabl
     val iso: Int? get() = handle.use { Native.iso(it) }.takeIf { it > 0 }
 
     /**
+     * The name of the GPU that stitched the last full photo, or null when the processor stitched it or before the
+     * first full photo. A band (`stitchPhotoBand`) is always stitched on the processor.
+     */
+    val photoGpu: String? get() = handle.use { Native.photoGpu(it) }
+
+    /**
+     * Why the processor stitched the last full photo (no GPU, a photo that the GPU cannot stitch, or
+     * `INSTA360_STITCH_NO_GPU`), or null when a GPU stitched it or before the first full photo.
+     */
+    val photoGpuReason: String? get() = handle.use { Native.photoGpuReason(it) }
+
+    /**
      * The denoise setting of Insta360 Studio for this video, for `Denoiser(width, height, strength, settings)`.
      * [lensSize] is the width of a lens stream of the file, [fps] its frame rate. The setting follows the recording
      * mode, the frame size and the ISO.

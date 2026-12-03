@@ -24,6 +24,12 @@ impl From<jni::errors::Error> for JniFailure {
     }
 }
 
+impl From<core::Error> for JniFailure {
+    fn from(error: core::Error) -> Self {
+        JniFailure::Bridge(Failure::Core(error))
+    }
+}
+
 impl From<Failure> for JniFailure {
     fn from(failure: Failure) -> Self {
         JniFailure::Bridge(failure)
@@ -155,6 +161,30 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_unsupportedReason<'lo
         .resolve::<ThrowJava>()
 }
 
+/// The name of the GPU that stitched the last full photo, or null.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_photoGpu<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    file: jlong,
+) -> JString<'local> {
+    let gpu = handle(file).stitcher.photo_gpu().and_then(Result::ok);
+    env.with_env(|env| optional_string(env, gpu.as_deref()))
+        .resolve::<ThrowJava>()
+}
+
+/// Why the processor stitched the last full photo, or null.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_photoGpuReason<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    file: jlong,
+) -> JString<'local> {
+    let reason = handle(file).stitcher.photo_gpu().and_then(Result::err);
+    env.with_env(|env| optional_string(env, reason.as_deref()))
+        .resolve::<ThrowJava>()
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_eu_gryta_insta360stitch_Native_localTime<'local>(
     mut env: EnvUnowned<'local>,
@@ -274,39 +304,30 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_stitch<'local>(
             }
             Ok((source, band, len))
         })?;
-        // A full photo makes its own seam once for all its bands. The cache of the `Stitcher` is for band calls: its
-        // fingerprint can give a full photo the seam of an earlier photo.
-        let plan = (first_row == 0 && rows == source.height)
-            .then(|| {
-                guarded(|| {
-                    let model = file.stitcher.model(source.height)?;
-                    let seam = core::PhotoSeam::new(&source, &model)?;
-                    Ok((model, seam))
-                })
-            })
-            .transpose()?;
         let out = env.new_byte_array(len)?;
-        // Stitch in bands into a small buffer, thus Rust does not hold a second full copy of the photo.
         let row_len = source.width * source.channels;
-        let end = first_row + rows;
-        let mut buffer = vec![0; rows.min(BAND_ROWS) * row_len];
-        let mut row = first_row;
-        loop {
-            let band = &mut buffer[..(end - row).min(BAND_ROWS) * row_len];
-            guarded(|| match &plan {
-                Some((model, seam)) => Ok(core::stitch_photo_band_with(
-                    &source, model, seam, row, band,
-                )?),
-                None => Ok(file.stitcher.photo_into(&source, row, band)?),
-            })?;
+        let copy = |row: usize, band: &[u8]| -> JniResult<()> {
             // SAFETY: i8 and u8 have the same size and alignment. jni's byte_array_from_slice does the same cast.
             let bytes =
                 unsafe { std::slice::from_raw_parts(band.as_ptr().cast::<i8>(), band.len()) };
             out.set_region(env, ((row - first_row) * row_len) as jsize, bytes)?;
+            Ok(())
+        };
+        // Stitch in bands into a small buffer, thus Rust does not hold a second full copy of the photo. A full photo
+        // goes to the GPU when there is one; it makes its own seam: the cache of the `Stitcher` is for band calls,
+        // and its fingerprint can give a full photo the seam of an earlier photo.
+        if first_row == 0 && rows == source.height {
+            file.stitcher.photo_bands(&source, BAND_ROWS, copy)?;
+            return Ok(out);
+        }
+        let end = first_row + rows;
+        let mut buffer = vec![0; rows.min(BAND_ROWS) * row_len];
+        let mut row = first_row;
+        while row < end {
+            let band = &mut buffer[..(end - row).min(BAND_ROWS) * row_len];
+            guarded(|| Ok(file.stitcher.photo_into(&source, row, band)?))?;
+            copy(row, band)?;
             row += band.len() / row_len;
-            if row == end {
-                break;
-            }
         }
         Ok(out)
     })
