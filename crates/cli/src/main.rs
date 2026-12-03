@@ -8,6 +8,8 @@ use std::sync::mpsc::{channel, sync_channel, Receiver, RecvError, SendError, Sen
 use clap::{Parser, Subcommand, ValueEnum};
 use image::{ImageFormat, ImageReader};
 use insta360_stitch::math::{apply, cross, dot, mul, norm, normalize, transpose, Mat3, IDENTITY};
+#[cfg(feature = "gpu")]
+use insta360_stitch::GpuStitcher;
 use insta360_stitch::{
     band_offset, check_different_files, check_photo_layout, frame_times_us, gps_track,
     merge_bracket, preview_rgb, read_imu, read_preview, read_trailer, stitch_photo_band_with,
@@ -319,24 +321,37 @@ impl<'a> Rows<'a> {
         }
     }
 
-    /// Starts a thread in `scope` that stitches the photo in bands of BAND_ROWS rows, and gives the rows of
-    /// these bands. The thread stops after the last band, after an error, or when the rows are dropped.
+    /// Starts a thread in `scope` that stitches the RGB photo `source` on the processor in bands of BAND_ROWS
+    /// rows, and gives the rows of these bands. The thread stops after the last band, after an error, or when the
+    /// rows are dropped.
     fn stitched<'scope>(
         scope: &'scope std::thread::Scope<'scope, 'a>,
         source: Image<'a>,
         model: &'a LensModel,
         seam: &'a PhotoSeam,
     ) -> Self {
+        Rows::bands(scope, source.width, source.height, move |first, band| {
+            stitch_photo_band_with(&source, model, seam, first, band)
+        })
+    }
+
+    /// As [`Rows::stitched`], with `stitch(first_row, band)` for each band of a `width` x `height` RGB photo.
+    fn bands<'scope>(
+        scope: &'scope std::thread::Scope<'scope, 'a>,
+        width: usize,
+        height: usize,
+        stitch: impl Fn(usize, &mut [u8]) -> insta360_stitch::Result<()> + Send + 'scope,
+    ) -> Self {
         // One band in the channel, one band in the encoder and one band in the stitch: the stitch and the encode
         // run at the same time.
         let (send, bands) = sync_channel(1);
         let (used, free) = channel::<Vec<u8>>();
         scope.spawn(move || {
-            let row_len = source.width * source.channels;
-            for first in (0..source.height).step_by(BAND_ROWS) {
+            let row_len = width * 3;
+            for first in (0..height).step_by(BAND_ROWS) {
                 let mut band = free.try_recv().unwrap_or_default();
-                band.resize(BAND_ROWS.min(source.height - first) * row_len, 0);
-                let result = stitch_photo_band_with(&source, model, seam, first, &mut band);
+                band.resize(BAND_ROWS.min(height - first) * row_len, 0);
+                let result = stitch(first, &mut band);
                 let failed = result.is_err();
                 if send.send(result.map(|()| (first, band))).is_err() || failed {
                     return;
@@ -344,8 +359,8 @@ impl<'a> Rows<'a> {
             }
         });
         Rows::Stitched {
-            width: source.width,
-            height: source.height,
+            width,
+            height,
             bands,
             used,
             band: RefCell::new((0, Vec::new())),
@@ -555,6 +570,9 @@ fn photo(
     bracket: &[PathBuf],
 ) -> Result<()> {
     check_output(input, output)?;
+    // The GPU starts while the photo is decoded: its setup can take half a second.
+    #[cfg(feature = "gpu")]
+    let gpu = std::thread::spawn(GpuStitcher::new);
     for other in bracket {
         check_different_files(other, output)
             .map_err(|_| "the output must be a different file than the --bracket photos")?;
@@ -620,10 +638,44 @@ fn photo(
     let seam = PhotoSeam::new(&source, &model)?;
     // As the video keeps the metadata of its source, the photo keeps its EXIF (capture time, GPS).
     let exif = exif_segment(File::open(input)?);
+    #[cfg(feature = "gpu")]
+    {
+        let gpu = gpu.join().map_err(|_| "the setup of the GPU stopped")?;
+        let on_gpu = gpu.as_ref().map_err(reason).and_then(|gpu| {
+            Ok((
+                gpu,
+                gpu.upload(&source, &model, &seam).map_err(|e| reason(&e))?,
+            ))
+        });
+        match on_gpu {
+            Ok((gpu, photo)) => {
+                eprintln!("insta360-stitch: photo stitch on the GPU ({})", gpu.name());
+                // The GPU has the photo: release it on the processor.
+                drop(decoded);
+                return std::thread::scope(|scope| {
+                    let rows = Rows::bands(scope, width, height, |first, band| {
+                        photo.stitch_band(first, band)
+                    });
+                    write_panorama_jpeg(output, rows, quality, exif)
+                });
+            }
+            Err(reason) => eprintln!("insta360-stitch: photo stitch on the processor ({reason})"),
+        }
+    }
     std::thread::scope(|scope| {
         let rows = Rows::stitched(scope, source, &model, &seam);
         write_panorama_jpeg(output, rows, quality, exif)
     })
+}
+
+/// Why the GPU does not stitch, on one line: a reason from the GPU driver can have more than one.
+#[cfg(feature = "gpu")]
+fn reason(error: &insta360_stitch::Error) -> String {
+    match error {
+        insta360_stitch::Error::Unsupported(reason) => reason.clone(),
+        other => other.to_string(),
+    }
+    .replace(['\r', '\n'], " ")
 }
 
 fn preview(input: &Path, output: &Path) -> Result<()> {
