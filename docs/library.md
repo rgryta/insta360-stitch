@@ -80,8 +80,6 @@ const settings = file.denoiseSettings(3840, 29.97); // file is an Insta360File
 const denoiser = await Denoiser.create(7680, 3840, 1, settings);
 ```
 
-`strengthForIso` is an older rule for a manual ISO. It is less near to Studio than `denoiseSettings`.
-
 ## Python
 
 ```python
@@ -148,8 +146,6 @@ stream of the file), as the CLI uses it. Give it as `settings`; `strength` then 
 settings = file.denoise_settings(3840, 29.97)  # file is an Insta360File
 denoiser = Denoiser(7680, 3840, settings=settings)
 ```
-
-`strength_for_iso` is an older rule for a manual ISO. It is less near to Studio than `denoise_settings`.
 
 ## Kotlin
 
@@ -254,8 +250,8 @@ val settings = file.denoiseSettings(3840, 29.97) // file is an Insta360File
 val denoiser = Denoiser(7680, 3840, 1f, settings)
 ```
 
-`strengthForIso` (with `file.iso`, an `Int`, in Java an `Integer`) is an older rule for a manual ISO. It is less near
-to Studio than `denoiseSettings`. `iso` and `strengthForIso` are on iOS too.
+`file.iso` (an `Int`, in Java an `Integer`) is the ISO that was set by hand, or null for automatic exposure. It is on
+iOS too.
 
 ## Java
 

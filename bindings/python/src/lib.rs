@@ -538,13 +538,6 @@ async fn add_spherical_metadata_async(input: PathBuf, output: PathBuf) -> PyResu
     on_worker(move || core::write_spherical_mp4_file(&input, &output)).await
 }
 
-/// An older rule for the strength of ``Denoiser`` with a manual ISO: 1 at 100 or less, plus 1 for each factor of 4,
-/// at most 4. ``Insta360File.denoise_settings`` gives the setting of Studio, which the command line tool uses.
-#[pyfunction]
-fn strength_for_iso(iso: u32) -> f32 {
-    core::strength_for_iso(iso)
-}
-
 /// Gives the UTC offset of the camera in minutes, from the camera clock and the same time in UTC.
 /// It gives ``None`` if the difference is not a real time zone. In that condition, the camera clock is wrong.
 #[pyfunction]
@@ -558,7 +551,6 @@ fn python_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Insta360File>()?;
     m.add_class::<Denoiser>()?;
     m.add_function(wrap_pyfunction!(camera_utc_offset_minutes, m)?)?;
-    m.add_function(wrap_pyfunction!(strength_for_iso, m)?)?;
     m.add_function(wrap_pyfunction!(add_spherical_metadata, m)?)?;
     m.add_function(wrap_pyfunction!(add_spherical_metadata_async, m)?)?;
     m.add("FFMPEG_FILTER", core::FFMPEG_FILTER)?;

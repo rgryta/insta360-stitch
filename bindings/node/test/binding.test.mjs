@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-const { Insta360File, Denoiser, FFMPEG_FILTER, addSphericalMetadata, cameraUtcOffsetMinutes, strengthForIso } = createRequire(import.meta.url)(
+const { Insta360File, Denoiser, FFMPEG_FILTER, addSphericalMetadata, cameraUtcOffsetMinutes } = createRequire(import.meta.url)(
   // The release check sets this to an installed package. Then the tests check what a user gets from npm.
   process.env.INSTA360_STITCH_MODULE ?? '../index.js',
 );
@@ -170,12 +170,6 @@ test('gives the denoise setting of Studio for the mode and the ISO, and the deno
   const denoiser = new Denoiser(WIDTH, HEIGHT, 16, { knee: 1800 / 64, limit: 20 });
   assert.equal(denoiser.frameBytes, WIDTH * HEIGHT * 3 / 2);
   assert.throws(() => new Denoiser(WIDTH, HEIGHT, 1, { knee: 0, limit: 4 }), /invalid argument/);
-});
-
-test('gives the denoise strength for an ISO: 1 up to 100, plus 1 per factor of 4, at most 4', () => {
-  const strengths = [0, 100, 400, 1600, 6400, 100_000].map(strengthForIso);
-  assert.deepEqual(strengths, [1, 1, 2, 3, 4, 4]);
-  assert.ok(strengthForIso(200) > 1 && strengthForIso(200) < 2);
 });
 
 test('stitches off the event loop, in full and in bands', async () => {

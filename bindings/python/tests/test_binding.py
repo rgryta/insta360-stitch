@@ -14,7 +14,6 @@ from insta360_stitch import (
     add_spherical_metadata,
     add_spherical_metadata_async,
     camera_utc_offset_minutes,
-    strength_for_iso,
 )
 
 FIXTURES = os.environ.get("INSTA360_FIXTURES")
@@ -116,12 +115,6 @@ def test_gives_the_denoise_setting_of_studio_and_the_denoiser_takes_it(tmp_path)
     assert (denoiser.gpu is None) != (denoiser.gpu_reason is None), (denoiser.gpu, denoiser.gpu_reason)
     with pytest.raises(ValueError):
         Denoiser(128, 96, 1.0, (0.0, 4))
-
-
-def test_gives_the_denoise_strength_for_an_iso():
-    # 1 up to an ISO of 100, plus 1 for each factor of 4, at most 4.
-    assert [strength_for_iso(iso) for iso in (0, 100, 400, 1600, 6400, 100_000)] == [1, 1, 2, 3, 4, 4]
-    assert 1 < strength_for_iso(200) < 2
 
 
 def test_stitches_in_full_and_in_bands_from_any_buffer(synthetic_x5):
