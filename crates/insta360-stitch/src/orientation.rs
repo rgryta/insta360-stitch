@@ -562,7 +562,8 @@ fn direction_lock(
 ) -> Result<()> {
     let times: Vec<f64> = times_us.iter().map(|t| t / 1e6).collect();
     // The ray to the centre of the image of lens 1, and the camera up axis at right angles to it.
-    let model = crate::lens::LensModel::new(trailer, 1000, IDENTITY)?;
+    // The lens projection only: the blend masks do not change the ray.
+    let model = crate::lens::LensModel::without_blend(trailer, 1000, IDENTITY)?;
     let start = apply(&transpose(&model.lenses[1].rotation), &[0.0, 0.0, 1.0]);
     let axis = model
         .pixel_ray(1, 999.0 / 2.0, 999.0 / 2.0, &start)
