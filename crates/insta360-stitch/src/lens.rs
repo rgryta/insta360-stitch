@@ -140,9 +140,9 @@ impl RowMaps {
 }
 
 impl LensModel {
-    /// Makes the model for the calibration of a trailer.
-    /// It refuses cameras, lens guards and calibrations that it cannot stitch.
-    pub fn new(trailer: &Trailer, lens_size: usize, level: Mat3) -> Result<Self> {
+    /// Refuses the cameras, lens guards and calibrations that `new` cannot stitch, in the same order, but does not
+    /// make the blend masks. It gives the lens coefficients and the half field of view.
+    pub(crate) fn check(trailer: &Trailer) -> Result<([f64; 5], f64)> {
         let o = &trailer.offset;
         let lens_word = o[15] as u32;
         let Some(coefficients) = lens_coefficients(lens_word & 0xff) else {
@@ -161,6 +161,15 @@ impl LensModel {
         if !(calib_width > 0.0 && r0 > 0.0 && r1 > 0.0) {
             return unsupported("invalid lens calibration");
         }
+        Ok((coefficients, half_fov))
+    }
+
+    /// Makes the model for the calibration of a trailer.
+    /// It refuses cameras, lens guards and calibrations that it cannot stitch.
+    pub fn new(trailer: &Trailer, lens_size: usize, level: Mat3) -> Result<Self> {
+        let (coefficients, half_fov) = Self::check(trailer)?;
+        let o = &trailer.offset;
+        let (r0, r1, calib_width) = (o[1], o[7], o[13]);
         let lens_size = lens_size as f64;
         let p = mul(&axis_rotation('x', 90.0), &axis_rotation('y', 90.0));
         let rotation = |l: usize| {

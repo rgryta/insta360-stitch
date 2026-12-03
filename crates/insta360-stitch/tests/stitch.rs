@@ -994,3 +994,55 @@ fn a_video_crop_moves_the_lens_centres_as_insta360() {
     assert!((stream.lenses[0].cx - 2670.45 * s).abs() < 1e-9);
     assert!((stream.lenses[0].mei.unwrap().fx - 4263.35 * s).abs() < 1e-9);
 }
+
+#[test]
+fn gives_the_unsupported_reasons_in_order_level_lens_type_lens_guard_calibration() {
+    let imu = record(0x300, &imu_samples(2, 1000, [0, 0, -1024], 1_000_000));
+    let make = |offset: &str, with_imu: bool, offset_state: u64| {
+        let meta = metadata(&[
+            field_bytes(5, offset.as_bytes()),
+            field_varint(68, offset_state),
+        ]);
+        let records = if with_imu {
+            vec![imu.clone(), meta]
+        } else {
+            vec![meta]
+        };
+        parse_trailer(&trailer(&records)).unwrap()
+    };
+    let level = "no IMU record in trailer";
+    let lens_type = "unsupported lens type 114 (only the Insta360 X5 is supported)";
+    let guard = "unsupported lens guard or accessory (offset state 4)";
+    let calibration = "invalid lens calibration";
+    let bad_type = OFFSET.replace("_1137", "_1138");
+    let bad_calibration = OFFSET.replace("_10752_", "_0_");
+    let all_bad = bad_type.replace("_10752_", "_0_");
+    let good = make(OFFSET, true, 0);
+    assert_eq!(Stitcher::new(good.clone()).unsupported_reason(), None);
+    // (trailer, own reason, reason with the level of `good`)
+    let cases = [
+        (make(OFFSET, false, 0), level, None),
+        (make(&bad_type, true, 0), lens_type, Some(lens_type)),
+        (make(OFFSET, true, 4), guard, Some(guard)),
+        (
+            make(&bad_calibration, true, 0),
+            calibration,
+            Some(calibration),
+        ),
+        (make(&bad_calibration, true, 4), guard, Some(guard)),
+        (make(&all_bad, true, 4), lens_type, Some(lens_type)),
+        (make(&all_bad, false, 4), level, Some(lens_type)),
+    ];
+    for (t, own, borrowed) in cases {
+        let stitcher = Stitcher::new(t.clone());
+        assert_eq!(stitcher.unsupported_reason(), Some(own));
+        let model = stitcher.model(1000).err().map(|e| e.to_string());
+        assert_eq!(model, Some(format!("unsupported: {own}")));
+        let with_good_level = Stitcher::new(t.clone()).with_level_of(&good);
+        assert_eq!(with_good_level.unsupported_reason(), borrowed);
+        // Only the level comes from the reference.
+        let lent = Stitcher::new(good.clone()).with_level_of(&t);
+        let lent_reason = (own == level).then_some(level);
+        assert_eq!(lent.unsupported_reason(), lent_reason);
+    }
+}
