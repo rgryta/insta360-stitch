@@ -278,7 +278,11 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_stitch<'local>(
         // Check all the arguments before Java makes the output array.
         let (source, (first_row, rows), len) = guarded(|| {
             let (source, band) = photo_band(&raw, width, height, channels, first_row, rows)?;
-            Ok((source, band, core::photo_len(&source, Some(band))?))
+            let len = core::photo_len(&source, Some(band))?;
+            if let Some(reason) = file.stitcher.unsupported_reason() {
+                return Err(core::Error::Unsupported(reason.into()).into());
+            }
+            Ok((source, band, len))
         })?;
         let out = env.new_byte_array(len)?;
         // Stitch in bands into a small buffer, thus Rust does not hold a second full copy of the photo.
@@ -286,7 +290,6 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_stitch<'local>(
         let end = first_row + rows;
         let mut buffer = vec![0; rows.min(BAND_ROWS) * row_len];
         let mut row = first_row;
-        // One pass also when rows is 0: the stitch then still refuses an unsupported file.
         loop {
             let band = &mut buffer[..(end - row).min(BAND_ROWS) * row_len];
             guarded(|| Ok(file.stitcher.photo_into(&source, row, band)?))?;
