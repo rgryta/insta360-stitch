@@ -103,6 +103,24 @@ fn size(value: i32, name: &str) -> Result<usize, Failure> {
         .map_err(|_| invalid(format!("{name} must not be negative, it is {value}")))
 }
 
+/// Converts the Kotlin arguments of a photo stitch: gives the photo and the band `(first_row, rows)`.
+fn photo_band(
+    raw: &[u8],
+    width: i32,
+    height: i32,
+    channels: i32,
+    first_row: i32,
+    rows: i32,
+) -> Result<(core::Image<'_>, (usize, usize)), Failure> {
+    let source = core::Image {
+        width: size(width, "width")?,
+        height: size(height, "height")?,
+        channels: size(channels, "channels")?,
+        data: raw,
+    };
+    Ok((source, (size(first_row, "firstRow")?, size(rows, "rows")?)))
+}
+
 /// The remap planes for ffmpeg: x0, y0, x1 and y1 as little-endian `u16`, then the mask.
 pub struct Maps {
     pub width: usize,
@@ -211,13 +229,7 @@ impl Handle {
         first_row: i32,
         rows: i32,
     ) -> Result<Vec<u8>, Failure> {
-        let source = core::Image {
-            width: size(width, "width")?,
-            height: size(height, "height")?,
-            channels: size(channels, "channels")?,
-            data: raw,
-        };
-        let band = (size(first_row, "firstRow")?, size(rows, "rows")?);
+        let (source, band) = photo_band(raw, width, height, channels, first_row, rows)?;
         Ok(self.stitcher.photo(&source, Some(band))?)
     }
 

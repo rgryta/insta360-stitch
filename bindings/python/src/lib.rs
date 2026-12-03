@@ -110,15 +110,16 @@ fn map_bytes(
     Ok((width, height, planes, mask))
 }
 
-fn maps_dict<'py>(py: Python<'py>, maps: &MapBytes) -> PyResult<Bound<'py, PyDict>> {
+/// Takes the planes by value: each plane is released after its copy into Python, thus only one is held two times.
+fn maps_dict<'py>(py: Python<'py>, maps: MapBytes) -> PyResult<Bound<'py, PyDict>> {
     let (width, height, planes, mask) = maps;
     let dict = PyDict::new(py);
     dict.set_item("width", width)?;
     dict.set_item("height", height)?;
     for (name, plane) in ["x0", "y0", "x1", "y1"].into_iter().zip(planes) {
-        dict.set_item(name, PyBytes::new(py, plane))?;
+        dict.set_item(name, PyBytes::new(py, &plane))?;
     }
-    dict.set_item("mask", PyBytes::new(py, mask))?;
+    dict.set_item("mask", PyBytes::new(py, &mask))?;
     Ok(dict)
 }
 
@@ -362,7 +363,7 @@ impl Insta360File {
     ) -> PyResult<Bound<'py, PyDict>> {
         let maps =
             py.detach(|| guarded(|| map_bytes(&self.stitcher, lens_width, lens_height, width)))?;
-        maps_dict(py, &maps)
+        maps_dict(py, maps)
     }
 
     /// The async form of ``video_maps``.
@@ -375,7 +376,7 @@ impl Insta360File {
     ) -> PyResult<Py<PyDict>> {
         let stitcher = Arc::clone(&self.stitcher);
         let maps = on_worker(move || map_bytes(&stitcher, lens_width, lens_height, width)).await?;
-        Python::attach(|py| Ok(maps_dict(py, &maps)?.unbind()))
+        Python::attach(|py| Ok(maps_dict(py, maps)?.unbind()))
     }
 }
 

@@ -26,6 +26,28 @@ class StitchTest {
     }
 
     @Test
+    fun stitchesAPhotoOfManyBands() = runTest {
+        // 150 rows: the full stitch has two bands of 64 rows and a short last band of 22 rows.
+        val (width, height) = 300 to 150
+        val raw = ByteArray(width * height * 3) { ((it * 13) % 251).toByte() }
+        val row = width * 3
+        Insta360File.open(tempFile("IMG_1.insp", SYNTHETIC_X5)).use { file ->
+            val whole = file.stitchPhoto(raw, width, height, 3)
+            // Each row alone gives the same bytes as the full stitch.
+            val rows = ByteArray(whole.size)
+            for (y in 0 until height) file.stitchPhotoBand(raw, width, height, 3, y, 1).copyInto(rows, y * row)
+            assertContentEquals(whole, rows)
+            // A band that starts after row 0 and has a short last band (64 + 36 rows).
+            assertContentEquals(whole.copyOfRange(10 * row, 110 * row), file.stitchPhotoBand(raw, width, height, 3, 10, 100))
+            assertEquals(0, file.stitchPhotoBand(raw, width, height, 3, 0, 0).size)
+            assertEquals(0, file.stitchPhotoBand(raw, width, height, 3, height, 0).size)
+            // The bridge refuses a band outside the photo before Java makes the output array.
+            val e = assertFailsWith<IllegalArgumentException> { file.stitchPhotoBand(raw, width, height, 3, 0, Int.MAX_VALUE) }
+            assertEquals("invalid argument: rows 0..0+2147483647 are outside the photo", e.message)
+        }
+    }
+
+    @Test
     fun refusesNegativeAndHugeIntegers() = runTest {
         Insta360File.open(tempFile("IMG_1.insp", SYNTHETIC_X5)).use { file ->
             // The core also refuses these values. The bridge check gives a clear message.
