@@ -133,7 +133,8 @@ pub fn photo_len(source: &Image, band: Option<(usize, usize)>) -> Result<usize> 
 impl Stitcher {
     pub fn new(trailer: Trailer) -> Self {
         let level = orientation(&trailer).map_err(reason);
-        Self::with_level(trailer, level)
+        let lens = LensModel::check(&trailer).err().map(reason);
+        Self::with_level(trailer, level, lens)
     }
 
     /// Takes the level rotation (which way is down) from the IMU data of `reference`, the trailer of a different
@@ -141,14 +142,17 @@ impl Stitcher {
     /// of the first photo in our test, thus the exposures line up. The calibration and the lens guard stay the own.
     pub fn with_level_of(self, reference: &Trailer) -> Self {
         let level = orientation(reference).map_err(reason);
-        Self::with_level(self.trailer, level)
+        let lens = LensModel::check(&self.trailer).err().map(reason);
+        Self::with_level(self.trailer, level, lens)
     }
 
-    fn with_level(trailer: Trailer, level: std::result::Result<math::Mat3, String>) -> Self {
-        let unsupported = match &level {
-            Ok(level) => LensModel::new(&trailer, 1, *level).err().map(reason),
-            Err(why) => Some(why.clone()),
-        };
+    /// The level reason comes before the lens reason `lens`.
+    fn with_level(
+        trailer: Trailer,
+        level: std::result::Result<math::Mat3, String>,
+        lens: Option<String>,
+    ) -> Self {
+        let unsupported = level.as_ref().err().cloned().or(lens);
         Stitcher {
             trailer,
             level,
