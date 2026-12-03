@@ -9,6 +9,7 @@
 use std::sync::mpsc;
 
 use super::{block_limit, BLOCK, SEARCH_BLOCK};
+pub(super) use crate::gpu::Fail;
 
 /// The frames that the GPU keeps: the window of 2 [`super::RADIUS`] + 1 frames. The upload of frame p can overwrite
 /// frame p - 7, because [`Gpu::filter`] waits for its result before the next upload: the window of the next filter is
@@ -130,24 +131,6 @@ fn spread(groups: usize) -> (u32, u32) {
     (groups.min(MAX) as u32, groups.div_ceil(MAX) as u32)
 }
 
-/// Why there is no GPU denoise.
-#[derive(Debug)]
-pub(super) enum Fail {
-    /// There is no GPU that can do it (no adapter, a software adapter, or limits that are too low).
-    Unavailable(String),
-    /// The setup of a GPU failed (the device or the shader).
-    Failed(String),
-}
-
-impl std::fmt::Display for Fail {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Fail::Unavailable(reason) => f.write_str(reason),
-            Fail::Failed(reason) => write!(f, "the setup of the GPU failed: {reason}"),
-        }
-    }
-}
-
 impl Gpu {
     /// The GPU denoise for frames of `width` x `height` pixels. The error gives the reason. A GPU that is a processor
     /// (a software adapter) is used only if `software`.
@@ -158,22 +141,7 @@ impl Gpu {
         limits: (i32, i32),
         software: bool,
     ) -> std::result::Result<Gpu, Fail> {
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            force_fallback_adapter: false,
-            compatible_surface: None,
-            apply_limit_buckets: false,
-        }))
-        .map_err(|e| Fail::Unavailable(format!("no GPU adapter: {e}")))?;
-        let info = adapter.get_info();
-        if info.device_type == wgpu::DeviceType::Cpu && !software {
-            return Err(Fail::Unavailable(format!(
-                "the adapter {} is a software adapter",
-                info.name
-            )));
-        }
+        let (adapter, info) = crate::gpu::adapter(software)?;
 
         // The levels: the half size, the quarter size, and smaller levels while a level has 4 blocks on each side.
         let (cols, rows) = (width.div_ceil(BLOCK), height.div_ceil(BLOCK));
@@ -519,9 +487,7 @@ impl Gpu {
         slice.map_async(wgpu::MapMode::Read, move |result| {
             let _ = send.send(result);
         });
-        // A lost device (driver reset, eGPU removed) is an error of the call, not a panic of the process.
-        let lost =
-            |e: &dyn std::fmt::Display| std::io::Error::other(format!("the GPU stopped: {e}"));
+        let lost = crate::gpu::lost;
         self.device
             .poll(wgpu::PollType::wait_indefinitely())
             .map_err(|e| lost(&e))?;

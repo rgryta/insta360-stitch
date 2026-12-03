@@ -25,11 +25,15 @@ mod dis;
 mod error;
 mod fusion;
 mod gps;
+#[cfg(feature = "gpu")]
+mod gpu;
 mod hdr;
 mod lens;
 pub mod math;
 mod mp4;
 mod orientation;
+#[cfg(feature = "gpu")]
+mod photo_gpu;
 mod preview;
 mod seamflow;
 mod stitch;
@@ -54,6 +58,8 @@ pub use orientation::{
     box_gravity_quats, butter2_lowpass, filtfilt2, frame_orientations, orientation,
     rolling_rotations, Biquad, GravityQuats, Stabilization,
 };
+#[cfg(feature = "gpu")]
+pub use photo_gpu::{GpuPhoto, GpuStitcher};
 pub use preview::preview_rgb;
 pub use stitch::{
     check_photo_layout, stitch_photo, stitch_photo_band, stitch_photo_band_with, stitch_photo_rows,
