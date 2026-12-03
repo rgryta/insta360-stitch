@@ -1,11 +1,11 @@
 package eu.gryta.insta360stitch
 
 import kotlinx.coroutines.Dispatchers
-import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.withContext
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.cancellation.CancellationException
 
 /** The setting of [Denoiser]: the knee and the limit, in levels. See [Insta360File.denoiseSettings]. */
 data class DenoiseSettings(val knee: Float, val limit: Int)
@@ -127,8 +127,8 @@ class Denoiser @JvmOverloads constructor(
         }
 
         /**
-         * The constructor, on [executor]. A cancel of the future does not close a denoiser that has started: the
-         * garbage collector frees it later.
+         * The constructor, on [executor]. If the future is cancelled, the start continues to its end, and the new
+         * denoiser is closed.
          */
         @JvmStatic
         @JvmOverloads
@@ -138,7 +138,18 @@ class Denoiser @JvmOverloads constructor(
             strength: Float = 1.0f,
             settings: DenoiseSettings? = null,
             executor: Executor = defaultExecutor,
-        ): CompletableFuture<Denoiser> =
-            CompletableFuture.supplyAsync({ Denoiser(width, height, strength, settings) }, executor)
+        ): CompletableFuture<Denoiser> {
+            val future = CompletableFuture<Denoiser>()
+            executor.execute {
+                try {
+                    val made = Denoiser(width, height, strength, settings)
+                    // A cancelled future does not take the denoiser.
+                    if (!future.complete(made)) made.close()
+                } catch (e: Throwable) {
+                    future.completeExceptionally(e)
+                }
+            }
+            return future
+        }
     }
 }

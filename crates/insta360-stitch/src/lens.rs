@@ -141,8 +141,9 @@ impl RowMaps {
 
 impl LensModel {
     /// Refuses the cameras, lens guards and calibrations that `new` cannot stitch, in the same order, but does not
-    /// make the blend masks. It gives the lens coefficients and the half field of view.
-    pub(crate) fn check(trailer: &Trailer) -> Result<([f64; 5], f64)> {
+    /// make the blend masks. It gives the lens coefficients, the half field of view and the checked calibration
+    /// (lens radii and calibration width), which `new` uses.
+    pub(crate) fn check(trailer: &Trailer) -> Result<([f64; 5], f64, [f64; 3])> {
         let o = &trailer.offset;
         let lens_word = o[15] as u32;
         let Some(coefficients) = lens_coefficients(lens_word & 0xff) else {
@@ -161,15 +162,22 @@ impl LensModel {
         if !(calib_width > 0.0 && r0 > 0.0 && r1 > 0.0) {
             return unsupported("invalid lens calibration");
         }
-        Ok((coefficients, half_fov))
+        Ok((coefficients, half_fov, [r0, r1, calib_width]))
     }
 
     /// Makes the model for the calibration of a trailer.
     /// It refuses cameras, lens guards and calibrations that it cannot stitch.
     pub fn new(trailer: &Trailer, lens_size: usize, level: Mat3) -> Result<Self> {
-        let (coefficients, half_fov) = Self::check(trailer)?;
+        // Studio converts only the v6 calibration to the lens-guard design (lens type 115).
+        let guard = trailer.offset_v6.is_some() && trailer.offset_state == PREMIUM_GUARD;
+        Ok(Self::without_blend(trailer, lens_size, level)?.with_blend(lens_size as f64, guard))
+    }
+
+    /// Makes the model as `new` does, but without the seam blend (`blend` is `None`). The lens projection is the
+    /// same as in `new`.
+    pub(crate) fn without_blend(trailer: &Trailer, lens_size: usize, level: Mat3) -> Result<Self> {
+        let (coefficients, half_fov, [r0, r1, calib_width]) = Self::check(trailer)?;
         let o = &trailer.offset;
-        let (r0, r1, calib_width) = (o[1], o[7], o[13]);
         let lens_size = lens_size as f64;
         let p = mul(&axis_rotation('x', 90.0), &axis_rotation('y', 90.0));
         let rotation = |l: usize| {
@@ -236,16 +244,13 @@ impl LensModel {
                     mei: Some(mei),
                 }
             });
-            // Studio converts only the v6 calibration to the lens-guard design (lens type 115).
-            let guard = trailer.offset_state == PREMIUM_GUARD;
             return Ok(LensModel {
                 lenses,
                 coefficients,
                 half_fov: MEI_MAX_ANGLE_DEG,
                 level,
                 blend: None,
-            }
-            .with_blend(lens_size, guard));
+            });
         }
         let scale = 2.0 * lens_size / calib_width;
         let lenses = [
@@ -271,8 +276,7 @@ impl LensModel {
             half_fov,
             level,
             blend: None,
-        }
-        .with_blend(lens_size, false))
+        })
     }
 
     /// Adds the seam blend of the Studio export for lens images of `size` pixels.

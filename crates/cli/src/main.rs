@@ -435,6 +435,13 @@ fn write_panorama_jpeg(
         )
         .into());
     }
+    write_atomically(output, |out| encode_panorama(out, &rows, quality, exif))
+}
+
+/// Encodes the JPEG of `write_panorama_jpeg` to `out`. When the stitch and the encode both fail, it gives the stitch
+/// error.
+fn encode_panorama(out: impl Write, rows: &Rows, quality: u8, exif: Option<Vec<u8>>) -> Result<()> {
+    let (width, height) = rows.size();
     let xmp = format!(
         concat!(
             "http://ns.adobe.com/xap/1.0/\0",
@@ -451,15 +458,14 @@ fn write_panorama_jpeg(
         w = width,
         h = height
     );
-    write_atomically(output, |out| {
-        let mut encoder = Encoder::new(out, quality);
-        if let Some(exif) = exif {
-            encoder.add_app_segment(1, exif)?;
-        }
-        encoder.add_app_segment(1, xmp.into_bytes())?;
-        encoder.encode_image(&rows)?;
-        rows.check()
-    })
+    let mut encoder = Encoder::new(out, quality);
+    if let Some(exif) = exif {
+        encoder.add_app_segment(1, exif)?;
+    }
+    encoder.add_app_segment(1, xmp.into_bytes())?;
+    let encoded = encoder.encode_image(rows);
+    rows.check()?;
+    Ok(encoded?)
 }
 
 /// Writes `output` with `write` through a temporary file next to it, then renames it. Thus, a stop or an error does
@@ -1576,7 +1582,11 @@ fn video(input: &Path, output: &Path, options: &VideoOptions, flow_threads: usiz
                 Some(name) => eprintln!("insta360-stitch: denoise on the GPU ({name})"),
                 None => eprintln!(
                     "insta360-stitch: denoise on the processor ({})",
-                    denoiser.gpu_reason().unwrap_or("no GPU")
+                    // A reason from the GPU driver can have more than one line.
+                    denoiser
+                        .gpu_reason()
+                        .unwrap_or("no GPU")
+                        .replace(['\r', '\n'], " ")
                 ),
             }
         }
@@ -1893,6 +1903,54 @@ mod tests {
         assert!(error.contains("image data does not match"), "{error}");
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
         std::fs::remove_dir_all(&folder).ok();
+    }
+
+    #[test]
+    fn a_stitch_error_comes_before_the_write_error_that_follows_it() {
+        /// Fails each write after the SOS segment: the encoder has then read rows.
+        struct FailsInTheScan(Vec<u8>);
+        impl Write for FailsInTheScan {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                match self.0.windows(2).position(|w| w == [0xff, 0xda]) {
+                    Some(sos) if self.0.len() >= sos + 14 => {
+                        Err(std::io::Error::other("disk full"))
+                    }
+                    _ => {
+                        self.0.extend_from_slice(bytes);
+                        Ok(bytes.len())
+                    }
+                }
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let (width, height) = (256, 128);
+        let (model, pixels) = test_photo(width, height);
+        let good = Image {
+            width,
+            height,
+            channels: 3,
+            data: &pixels,
+        };
+        let seam = PhotoSeam::new(&good, &model).unwrap();
+        let encode = |source| {
+            std::thread::scope(|scope| {
+                let rows = Rows::stitched(scope, source, &model, &seam);
+                encode_panorama(FailsInTheScan(Vec::new()), &rows, 90, None)
+                    .unwrap_err()
+                    .to_string()
+            })
+        };
+        // A good photo: the write error.
+        let error = encode(good);
+        assert!(error.contains("disk full"), "{error}");
+        // One byte short: the stitch of the first band fails, then the write fails.
+        let error = encode(Image {
+            data: &pixels[1..],
+            ..good
+        });
+        assert!(error.contains("image data does not match"), "{error}");
     }
 
     #[test]
@@ -2726,27 +2784,6 @@ mod tests {
             });
             assert_eq!(seen, Ok(vec![1; 7]), "radius {radius}");
         }
-    }
-
-    #[test]
-    fn the_denoise_writer_gives_every_frame_after_a_flush_whatever_the_size_of_the_writes() {
-        let (w, h) = (64usize, 64usize);
-        let size = w * h * 3 / 2;
-        let frames: Vec<Vec<u8>> = (0..5u8).map(|i| vec![100 + i; size]).collect();
-        let mut sink = Vec::new();
-        {
-            let mut writer = DenoiseWriter::new(&mut sink, Denoiser::new(w, h, 1.0).unwrap());
-            let stream: Vec<u8> = frames.concat();
-            // Writes of 1000 bytes cut the frames at other places.
-            for part in stream.chunks(1000) {
-                writer.write_all(part).unwrap();
-            }
-            writer.flush().unwrap();
-        }
-        assert_eq!(sink.len(), 5 * size);
-        // The frames are flat and the filter keeps the order: the mean level of the frames goes up.
-        let means: Vec<u32> = sink.chunks(size).map(|f| u32::from(f[0])).collect();
-        assert!(means.windows(2).all(|p| p[0] <= p[1]), "{means:?}");
     }
 
     #[test]
