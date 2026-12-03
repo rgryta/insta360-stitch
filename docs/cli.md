@@ -153,9 +153,10 @@ decoder, for example `-hwaccel_device`. An option of the user replaces a default
 
 For a faster video, use `--hwaccel auto` and a hardware encoder. With `auto`, ffmpeg uses the CPU
 decoder when it finds no hardware decoder. On a computer without an NVIDIA GPU, `auto` can show
-`Cannot load libcuda.so.1` and `Device creation failed`: ffmpeg tries CUDA first, then it uses the next decoder.
-The video is correct. To remove these messages, set the decoder, for example `--hwaccel vaapi`. On a computer with an NVIDIA GPU, use `--encoder hevc_nvenc`
-with the quality options of [Hardware encoding](hardware-encoding.md): without them, ffmpeg uses its
+`Cannot load libcuda.so.1` and `Device creation failed`: ffmpeg tries CUDA first, then it uses the next
+decoder. The video is correct. To remove these messages, set the decoder, for example `--hwaccel vaapi`.
+
+On a computer with an NVIDIA GPU, use `--encoder hevc_nvenc` with the quality options of [Hardware encoding](hardware-encoding.md): without them, ffmpeg uses its
 low default bitrate. On a desktop at 8K, it was approximately 2 times faster than libx264, and
 `--hwaccel cuda` made it approximately 30% faster again. `hevc_vaapi` and `hevc_qsv` also need the
 device and the upload of the frames to the GPU. The defaults stay the CPU decoder and
