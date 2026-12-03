@@ -88,22 +88,45 @@ pub struct FusionHistory {
     threshold: Option<f64>,
 }
 
+/// The parts of the video colour fusion that come only from the model and the lens size: the lens positions of the
+/// band samples and the invalid mask. Make it one time for each video.
+#[derive(Debug, Clone)]
+pub(crate) struct FusionGeometry {
+    /// The positions in the two lenses of band sample (x, y), at index y * 800 + x.
+    lens_pos: Vec<[(f64, f64); 2]>,
+    invalid: Vec<bool>,
+}
+
+impl FusionGeometry {
+    /// `size` is the lens image size (pixels). The model must have its level rotation; the module uses the camera
+    /// frame.
+    pub(crate) fn new(model: &LensModel, size: usize) -> Self {
+        let unlevel = transpose(&model.level);
+        let (bw, bh) = BAND_SAMPLES;
+        let lens_pos = (0..bh)
+            .flat_map(|y| (0..bw).map(move |x| (x, y)))
+            .map(|(x, y)| {
+                let (sx, sy) = video_band_position(x, y);
+                let d = seam_direction(BAND[0] as f64 + sy, sx);
+                let ray = model.ray(&apply(&unlevel, &camera_from_pano(&d)));
+                [(ray.u[0], ray.v[0]), (ray.u[1], ray.v[1])]
+            })
+            .collect();
+        FusionGeometry {
+            lens_pos,
+            invalid: invalid_mask(model, size),
+        }
+    }
+}
+
 /// Computes the gain maps for one video frame (the photo uses [`photo_fusion_maps`]). `sample(lens, u, v)` gives the
-/// colour [r, g, b] (0 to 255) at the lens pixel position (u, v), bilinear. `size` is the lens image size (pixels).
-/// The model must have its level rotation; the module uses the camera frame. It starts from `history` and updates
-/// it.
-pub fn fusion_maps_after(
-    model: &LensModel,
-    size: usize,
+/// colour [r, g, b] (0 to 255) at the lens pixel position (u, v), bilinear. `geometry` comes from the model and the
+/// lens size. It starts from `history` and updates it.
+pub(crate) fn fusion_maps_after(
+    geometry: &FusionGeometry,
     sample: impl Fn(usize, f64, f64) -> [f32; 3],
     history: &mut FusionHistory,
 ) -> FusionMaps {
-    let unlevel = transpose(&model.level);
-    let lens_position = |d: &Vec3| {
-        let ray = model.ray(&apply(&unlevel, &camera_from_pano(d)));
-        [(ray.u[0], ray.v[0]), (ray.u[1], ray.v[1])]
-    };
-    let invalid = invalid_mask(model, size);
     // The band images: 800 x 16 bilinear samples (rounded to 8 bits, aligned corners), then the mean of each 4 x 4
     // block.
     let (bw, bh) = BAND_SAMPLES;
@@ -117,8 +140,7 @@ pub fn fusion_maps_after(
     ];
     for y in 0..bh {
         for x in 0..bw {
-            let (sx, sy) = video_band_position(x, y);
-            let p = lens_position(&seam_direction(BAND[0] as f64 + sy, sx));
+            let p = geometry.lens_pos[y * bw + x];
             let cell = (y * BAND.len() / bh) * W + x * W / bw;
             for l in 0..2 {
                 let c = sample(l, p[l].0, p[l].1);
@@ -134,7 +156,7 @@ pub fn fusion_maps_after(
             *out = std::array::from_fn(|k| (sum[k] as f32 / block).round_ties_even() as u8);
         }
     }
-    mgp(&band, &invalid, history)
+    mgp(&band, &geometry.invalid, history)
 }
 
 /// The seam-sphere position (column, band row) of band pixel (x, y) of a video frame: aligned corners, as the photo

@@ -100,7 +100,9 @@ struct VideoOptions {
     /// `--preset` sets the speed of libx265. Not with `--encoder` or `--crf`
     #[arg(long, num_args = 0..=1, default_missing_value = "libx265", conflicts_with_all = ["encoder", "crf"])]
     studio_encode: Option<StudioEncoder>,
-    /// The ffmpeg video encoder, for example libx264, libx265, hevc_vaapi or hevc_qsv
+    /// The ffmpeg video encoder, for example libx264, libx265, hevc_nvenc, hevc_vaapi or hevc_qsv. A hardware
+    /// encoder is much faster at 8K: on an NVIDIA GPU, use hevc_nvenc (approximately 2 times faster, no other
+    /// option is necessary). hevc_vaapi and hevc_qsv need more options, see docs/hardware-encoding.md
     #[arg(long, default_value = "libx264")]
     encoder: String,
     /// The quality for libx264 and libx265 (lower is better)
@@ -113,7 +115,9 @@ struct VideoOptions {
     /// --encoder-arg=-b:v --encoder-arg=80M
     #[arg(long = "encoder-arg", allow_hyphen_values = true)]
     encoder_args: Vec<String>,
-    /// The ffmpeg hardware decoder (-hwaccel), for example vaapi, qsv, cuda or d3d11va
+    /// The ffmpeg hardware decoder (-hwaccel), for example auto, vaapi, qsv, cuda or d3d11va. Use auto for a faster
+    /// video: ffmpeg uses the CPU decoder when it finds no hardware decoder. `--decoder-arg` options (for example
+    /// -hwaccel_device) apply to the decoder that ffmpeg selects
     #[arg(long)]
     hwaccel: Option<String>,
     /// The threads of the ffmpeg decoder for each lens stream. More threads use much more memory: at 8K,

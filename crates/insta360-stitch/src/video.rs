@@ -16,7 +16,7 @@
 //! not 1.
 
 use crate::error::{invalid, unsupported, Result};
-use crate::fusion::{FusionHistory, FusionMaps};
+use crate::fusion::{FusionGeometry, FusionHistory, FusionMaps};
 use crate::lens::{blend_weight, LensModel};
 use crate::math::{apply, Mat3};
 use crate::seamflow::{Flows, SeamFlow, Strips};
@@ -93,6 +93,8 @@ pub struct FrameStitcher {
     step: usize,
     /// The seam strips, made at the first seam flow. `None` for a model without the Studio blend.
     strips: OnceLock<Option<Strips>>,
+    /// The lens positions and the invalid mask of the colour fusion, made at the first colour fusion.
+    fusion: OnceLock<FusionGeometry>,
     /// sin and cos of the polar angle of each grid row, and of the azimuth of each grid column.
     /// Grid point (i, j) is at the centre of output pixel (i * step, j * step).
     grid_rows: Vec<(f64, f64)>,
@@ -129,6 +131,7 @@ impl FrameStitcher {
             width,
             step,
             strips: OnceLock::new(),
+            fusion: OnceLock::new(),
             grid_rows: (0..=height.div_ceil(step))
                 .map(|j| angle(j * step, 1.0, height))
                 .collect(),
@@ -184,10 +187,10 @@ impl FrameStitcher {
                     continue;
                 }
                 let row = row_rotation(rows, (ray.v[l] / size).clamp(0.0, 1.0));
-                let lens = self.model.ray(&apply(&row, &p));
-                point[2 * l] = lens.u[l] as f32;
-                point[2 * l + 1] = lens.v[l] as f32;
-                point[5 + l] = (self.model.half_fov - lens.phi[l]) as f32;
+                let (u, v, phi) = self.model.lens_ray(l, &apply(&row, &p));
+                point[2 * l] = u as f32;
+                point[2 * l + 1] = v as f32;
+                point[5 + l] = (self.model.half_fov - phi) as f32;
             }
             let d = apply(&rotation.centre, &p);
             if let Some(shift) = seam.and_then(|seam| seam.shift(&d)) {
@@ -267,9 +270,11 @@ impl FrameStitcher {
         }
         let size = self.lens_size;
         let lenses = Lenses::new(src, size);
+        let geometry = self
+            .fusion
+            .get_or_init(|| FusionGeometry::new(&self.model, size));
         Ok(FrameFusion(crate::fusion::fusion_maps_after(
-            &self.model,
-            size,
+            geometry,
             |l, u, v| {
                 lenses
                     .rgb(l, u as f32, v as f32)
