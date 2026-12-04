@@ -12,7 +12,7 @@ Use `insta360-stitch <command> --help` for all the options of a command. `--thre
 of all commands: it sets the threads of the stitch. The default is one thread for each CPU core.
 Use fewer threads to keep CPU time for other services on the same computer. The JPEG encode of
 a photo uses one more thread. `--gpu auto|off` is also an option of all commands, as "Image Processing Acceleration"
-in Insta360 Studio: `auto` (the default) uses the GPU for the photo stitch and the denoise when there is one, `off`
+in Insta360 Studio: `auto` (the default) uses the GPU for the photo stitch, the video stitch and the denoise when there is one, `off`
 always uses the processor.
 
 The output replaces a file that has the same name. The CLI refuses an output that is the input, or that has the
@@ -109,6 +109,17 @@ The merge holds all the photos in memory: approximately 0.4 GB for each 72 MP ph
 The `video` command needs `ffmpeg` and `ffprobe` on the `PATH`. ffmpeg decodes the two lens
 streams, the tool stitches each frame, and a second ffmpeg encodes the result. The three steps
 run at the same time.
+
+The command stitches the frames on the GPU when there is one (with Vulkan, DirectX 12 or Metal), and shows the name of
+the GPU. The seam flow and the colour fusion solve stay on the processor. On two test clips, 99.96 % of the output
+bytes were the same as the stitch on the processor, and almost all other bytes were different by 1 (3 bytes of 265
+million were different by 3 to 10). On the same GPU, each run gives the same bytes. 120 frames of 8K
+(`--hwaccel auto --encoder hevc_nvenc`) take 12.2 s in place of 17.7 s on a desktop with an RTX 4070 Ti, and approximately
+28 s in place of 101 to 111 s on an Intel N355 with its integrated GPU (`--hwaccel vaapi --encoder hevc_qsv`, on a
+server with other work). On the desktop, the process uses 705 MB of memory in place of 389 MB. The GPU needs an output
+width that is a multiple of 8. Without a GPU, the processor does the stitch, and the command shows the reason. To use
+the processor when there is a GPU, use `--gpu off` or set the environment variable `INSTA360_STITCH_NO_GPU` (to any
+value).
 
 ### Stabilization
 

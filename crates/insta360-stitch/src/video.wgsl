@@ -1,4 +1,4 @@
-// PROTOTYPE: the video stitch of FrameStitcher::stitch_yuv420_full on the GPU, with the grid of `FrameStitcher::grid`
+// The video stitch of FrameStitcher::stitch_yuv420_full on the GPU, with the grid of `FrameStitcher::grid`
 // and the gains of `FrameStitcher::fused` made on the GPU too. The lens model functions are those of photo.wgsl.
 
 struct Params {

@@ -355,6 +355,25 @@ Intel N355 (8 to 10 s on its processor). On a Pixel 7 (Mali-G710 GPU), `stitchPh
 photo (212 MB for 72 MP) until you drop the `GpuPhoto`. A GPU that has no separate memory (a laptop, a mini PC or a
 phone) takes this memory from the main memory.
 
+## Video stitch on the GPU
+
+In Rust with the feature `gpu`, `FrameStitcher::gpu_video()` makes a `GpuVideo` for the frames of one
+`FrameStitcher`. `FrameStitcher::stitch_yuv420_gpu` is `stitch_yuv420_full` on the GPU, with two differences:
+
+- It takes the output buffer by value and gives the output of the frame before (`None` at the first frame). Thus the
+  processor sends frame n and copies out frame n - 1 while the GPU stitches. After the last frame,
+  `FrameStitcher::finish_gpu` gives the last output.
+- A frame can have at most 64 row rotations for each lens (the CLI uses 5).
+
+`gpu_video()` gives `Error::Unsupported` with the reason when the GPU cannot do it: no GPU, a software adapter,
+`INSTA360_STITCH_NO_GPU`, a model without the seam blend, or an output width that is not a multiple of 8. Then use
+`stitch_yuv420_full`. The seam flow (`frame_flow`) and the colour fusion (`frame_fusion_after`) stay on the processor.
+
+The GPU calculates in 32-bit floating point numbers. On two test clips, 99.96 % of the bytes were the same as the
+processor stitch, and almost all other bytes were different by 1. An 8K frame takes approximately 3 to 6 ms on an RTX 4070
+Ti and 120 ms on the GPU of an Intel N355 (approximately 0.45 s on its processor). The GPU keeps the lens planes of one
+frame, the output frame and two read buffers (approximately 180 MB at 8K).
+
 ## Errors
 
 Each API has three types of error:
