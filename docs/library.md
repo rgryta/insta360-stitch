@@ -351,7 +351,7 @@ the buffers of the GPU. Then use `stitch_photo_band_with`.
 
 The GPU calculates in 32-bit floating point numbers, thus a pixel can be different from the processor stitch by 1 or
 2. A 72 MP photo takes approximately 30 ms on a desktop GPU (1.4 s on 24 processor threads) and 0.5 s on the GPU of an
-Intel N355 (8 to 10 s on its processor). The upload of the photo to the GPU takes 70 to 250 ms. The GPU keeps the
+Intel N355 (8 to 10 s on its processor). On a Pixel 7 (Mali-G710 GPU), `stitchPhoto` of an Android `Bitmap` takes approximately 3 s (11 s on its processor). The upload of the photo to the GPU takes 70 to 250 ms. The GPU keeps the
 photo (212 MB for 72 MP) until you drop the `GpuPhoto`. A GPU that has no separate memory (a laptop, a mini PC or a
 phone) takes this memory from the main memory.
 

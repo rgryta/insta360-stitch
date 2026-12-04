@@ -126,12 +126,24 @@ fn lens_ray(l: u32, pos: vec3f) -> vec3f {
 }
 
 fn byte_of(l: u32, i: u32) -> f32 {
-    var w: u32;
-    if (l == 0u) { w = src0[i >> 2u]; } else { w = src1[i >> 2u]; }
-    return f32((w >> ((i & 3u) * 8u)) & 255u);
+    return f32((word(l, i >> 2u) >> ((i & 3u) * 8u)) & 255u);
 }
 
-// Bilinear sample of lens l at (u, v); a neighbour outside the lens crop is black.
+// Word w of lens l.
+fn word(l: u32, w: u32) -> u32 {
+    if (l == 0u) { return src0[w]; }
+    return src1[w];
+}
+
+// Byte k (0 to 11) of the 3 words a, b and c.
+fn byte_in(a: u32, b: u32, c: u32, k: u32) -> f32 {
+    let w = select(select(a, b, k >= 4u), c, k >= 8u);
+    return f32((w >> ((k & 3u) * 8u)) & 255u);
+}
+
+// Bilinear sample of lens l at (u, v); a neighbour outside the lens crop is black. The two neighbours of a row are 6
+// bytes in 3 words: 3 loads in place of 6. On a Mali GPU, the loads are the slowest step of the stitch. The sum has
+// the order of `stitch.rs`: (x0, y0), (x1, y0), (x0, y1), (x1, y1).
 fn sample(l: u32, u: f32, v: f32) -> vec3f {
     let h = i32(p.height);
     let x0f = floor(u);
@@ -141,17 +153,31 @@ fn sample(l: u32, u: f32, v: f32) -> vec3f {
     let x0 = i32(x0f);
     let y0 = i32(y0f);
     var acc = vec3f(0.0);
-    for (var k = 0; k < 4; k++) {
-        let dx = k & 1;
-        let dy = k >> 1;
-        let x = x0 + dx;
+    for (var dy = 0; dy < 2; dy++) {
         let y = y0 + dy;
-        if (x < 0 || x >= h || y < 0 || y >= h) { continue; }
-        var w = fx;
-        if (dx == 0) { w = 1.0 - fx; }
-        if (dy == 0) { w = w * (1.0 - fy); } else { w = w * fy; }
-        let i = (u32(y) * p.height + u32(x)) * 3u;
-        acc = acc + vec3f(byte_of(l, i), byte_of(l, i + 1u), byte_of(l, i + 2u)) * w;
+        if (y < 0 || y >= h) { continue; }
+        var wy = 1.0 - fy;
+        if (dy == 1) { wy = fy; }
+        if (x0 >= 0 && x0 + 1 < h) {
+            let i = (u32(y) * p.height + u32(x0)) * 3u;
+            let at = i >> 2u;
+            let a = word(l, at);
+            let b = word(l, at + 1u);
+            let c = word(l, at + 2u);
+            let o = i & 3u;
+            acc = acc + vec3f(byte_in(a, b, c, o), byte_in(a, b, c, o + 1u), byte_in(a, b, c, o + 2u)) * ((1.0 - fx) * wy);
+            acc = acc + vec3f(byte_in(a, b, c, o + 3u), byte_in(a, b, c, o + 4u), byte_in(a, b, c, o + 5u)) * (fx * wy);
+            continue;
+        }
+        // At the left or the right edge of the lens crop: one neighbour.
+        for (var dx = 0; dx < 2; dx++) {
+            let x = x0 + dx;
+            if (x < 0 || x >= h) { continue; }
+            var w = fx;
+            if (dx == 0) { w = 1.0 - fx; }
+            let i = (u32(y) * p.height + u32(x)) * 3u;
+            acc = acc + vec3f(byte_of(l, i), byte_of(l, i + 1u), byte_of(l, i + 2u)) * (w * wy);
+        }
     }
     return acc;
 }
