@@ -314,8 +314,12 @@ fn info(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The number of output rows that the CLI stitches at one time.
+/// The number of output rows that the CLI stitches at one time on the processor.
 const BAND_ROWS: usize = 64;
+/// The number of output rows of a band on the GPU. Each band waits for the GPU: on a Mali GPU (Pixel 7), bands of 64
+/// rows made the stitch of a 72 MP photo 1.3 s slower.
+#[cfg(feature = "gpu")]
+const GPU_BAND_ROWS: usize = 256;
 
 /// The RGB rows that the JPEG encoder reads. The encoder reads the rows in sequence.
 /// For a photo, a second thread stitches one band of rows at a time while the encoder writes the band before it.
@@ -358,16 +362,22 @@ impl<'a> Rows<'a> {
         model: &'a LensModel,
         seam: &'a PhotoSeam,
     ) -> Self {
-        Rows::bands(scope, source.width, source.height, move |first, band| {
-            stitch_photo_band_with(&source, model, seam, first, band)
-        })
+        Rows::bands(
+            scope,
+            source.width,
+            source.height,
+            BAND_ROWS,
+            move |first, band| stitch_photo_band_with(&source, model, seam, first, band),
+        )
     }
 
-    /// As [`Rows::stitched`], with `stitch(first_row, band)` for each band of a `width` x `height` RGB photo.
+    /// As [`Rows::stitched`], with `stitch(first_row, band)` for each band of `band_rows` rows of a `width` x `height`
+    /// RGB photo.
     fn bands<'scope>(
         scope: &'scope std::thread::Scope<'scope, 'a>,
         width: usize,
         height: usize,
+        band_rows: usize,
         stitch: impl Fn(usize, &mut [u8]) -> insta360_stitch::Result<()> + Send + 'scope,
     ) -> Self {
         // One band in the channel, one band in the encoder and one band in the stitch: the stitch and the encode
@@ -376,9 +386,9 @@ impl<'a> Rows<'a> {
         let (used, free) = channel::<Vec<u8>>();
         scope.spawn(move || {
             let row_len = width * 3;
-            for first in (0..height).step_by(BAND_ROWS) {
+            for first in (0..height).step_by(band_rows) {
                 let mut band = free.try_recv().unwrap_or_default();
-                band.resize(BAND_ROWS.min(height - first) * row_len, 0);
+                band.resize(band_rows.min(height - first) * row_len, 0);
                 let result = stitch(first, &mut band);
                 let failed = result.is_err();
                 if send.send(result.map(|()| (first, band))).is_err() || failed {
@@ -687,7 +697,7 @@ fn photo(
                 // The GPU has the photo: release it on the processor.
                 drop(decoded);
                 return std::thread::scope(|scope| {
-                    let rows = Rows::bands(scope, width, height, |first, band| {
+                    let rows = Rows::bands(scope, width, height, GPU_BAND_ROWS, |first, band| {
                         photo.stitch_band(first, band)
                     });
                     write_panorama_jpeg(output, rows, quality, exif)

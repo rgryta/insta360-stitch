@@ -198,13 +198,16 @@ impl GpuStitcher {
                     if channels == 3 {
                         part.extend_from_slice(pixels);
                     } else {
-                        part.extend(
-                            pixels
-                                .as_chunks::<4>()
-                                .0
-                                .iter()
-                                .flat_map(|p| [p[0], p[1], p[2]]),
-                        );
+                        let at = part.len();
+                        part.resize(at + h * 3, 0);
+                        for (rgb, rgba) in part[at..]
+                            .as_chunks_mut::<3>()
+                            .0
+                            .iter_mut()
+                            .zip(pixels.as_chunks::<4>().0)
+                        {
+                            *rgb = [rgba[0], rgba[1], rgba[2]];
+                        }
                     }
                 }
                 // The last part of a lens fills its last word.
@@ -256,6 +259,9 @@ impl GpuPhoto<'_> {
             return crate::error::invalid("the band is outside the photo, or it is not full rows");
         }
         let (stitcher, queue) = (self.stitcher, &self.stitcher.queue);
+        // For RGBA: the band in the memory of the processor. The mapped memory can be uncached (Mali): reads of 3
+        // bytes from it made the stitch of a 72 MP photo 1.6 s slower than one copy and the reads from this copy.
+        let mut copy = Vec::new();
         for (i, chunk) in out.chunks_mut(BAND_ROWS * row_len).enumerate() {
             let first = first_row + i * BAND_ROWS;
             let rows = chunk.len() / row_len;
@@ -292,18 +298,21 @@ impl GpuPhoto<'_> {
             if self.channels == 3 {
                 chunk.copy_from_slice(&rgb);
             } else {
+                copy.clear();
+                copy.extend_from_slice(&rgb);
+            }
+            drop(rgb);
+            self.read.unmap();
+            if self.channels == 4 {
                 for (o, p) in chunk
                     .as_chunks_mut::<4>()
                     .0
                     .iter_mut()
-                    .zip(rgb.as_chunks::<3>().0)
+                    .zip(copy.as_chunks::<3>().0)
                 {
-                    o[..3].copy_from_slice(p);
-                    o[3] = 255;
+                    *o = [p[0], p[1], p[2], 255];
                 }
             }
-            drop(rgb);
-            self.read.unmap();
         }
         Ok(())
     }
@@ -443,9 +452,11 @@ mod tests {
             Err(fail) => panic!("{fail}"),
         };
         eprintln!("GPU: {}", gpu.name());
-        for bytes in [first, v6] {
-            let model =
-                LensModel::new(&crate::parse_trailer(&bytes).unwrap(), height, level).unwrap();
+        // The third model has lens 0 near the edge of its crop: the samples there have only one neighbour in a row.
+        for (bytes, shift) in [(&first, 0.0), (&v6, 0.0), (&first, 40.0)] {
+            let mut model =
+                LensModel::new(&crate::parse_trailer(bytes).unwrap(), height, level).unwrap();
+            model.lenses[0].cx += shift;
             let seam = PhotoSeam::new(&source, &model).unwrap();
             let flow = seam.flow.as_ref().expect("a seam flow");
             assert!(flow.planes().0.iter().flatten().any(|&v| v != 0.0));
