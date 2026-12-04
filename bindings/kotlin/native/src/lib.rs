@@ -326,7 +326,7 @@ mod tests {
     use std::io::{Seek, SeekFrom};
     use std::os::fd::AsRawFd;
 
-    use super::Handle;
+    use super::{core, Handle};
 
     const FIXTURE: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
