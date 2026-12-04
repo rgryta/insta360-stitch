@@ -40,8 +40,10 @@ is the same.
 
 The command stitches the photo on the GPU when there is one (with Vulkan, DirectX 12 or Metal), and shows the name of
 the GPU. Each pixel is within 2 levels of the stitch on the processor. On a 72 MP photo, the JPEG has a PSNR of 72 dB
-against the processor. With an RTX 4070 Ti and 24 processor threads, the command takes 1.5 s in place of 2.1 s. The GPU needs
-more memory: approximately 360 MB in place of 240 MB. Without a GPU, the processor does the stitch, and the command shows the reason. To use
+against the processor. With an RTX 4070 Ti and 24 processor threads, the command takes 1.5 s in place of 2.1 s. On an
+Intel N355 with its integrated GPU, it takes 2.5 s in place of 14 to 21 s (on a server with other work). The GPU needs more
+memory, because the photo is on the processor and on the GPU while it goes to the GPU: on the N355, 550 MB in place of
+240 MB (an integrated GPU uses the main memory); on the RTX 4070 Ti, 300 MB in place of 240 MB. Without a GPU, the processor does the stitch, and the command shows the reason. To use
 the processor when there is a GPU, set the environment variable `INSTA360_STITCH_NO_GPU` (to any value).
 
 ### HDR bracket (external HDR)

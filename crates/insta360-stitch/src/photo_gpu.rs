@@ -30,7 +30,7 @@ const HEAD: usize = 128;
 /// The rows that one dispatch makes, at most. The output and the read buffer have this size.
 const BAND_ROWS: usize = 256;
 /// The bytes of one part of the upload. The copy of each part in the staging memory is released before the next part.
-const UPLOAD_BYTES: usize = 16 << 20;
+const UPLOAD_BYTES: usize = 4 << 20;
 
 /// The photo stitch on the GPU. Make it one time: it can stitch many photos, one after the other.
 pub struct GpuStitcher {
@@ -72,6 +72,9 @@ impl GpuStitcher {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("photo"),
             required_limits: limits.clone(),
+            // With the default (performance), the allocator keeps large blocks: on the GPU of an Intel N355, 72 MP
+            // took 450 MB in place of the 230 MB of its buffers. The time did not change.
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..Default::default()
         }))
         .map_err(|e| Fail::Failed(e.to_string()))?;
