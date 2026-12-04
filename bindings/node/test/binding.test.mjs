@@ -195,6 +195,22 @@ test('stitches off the event loop, in full and in bands', async () => {
   await assert.rejects(file.stitchPhoto(Buffer.alloc(10), 64, 32, 3), /^Error: invalid argument/);
 });
 
+test('the GPU off stitches and denoises on the processor', async () => {
+  const file = await Insta360File.open(syntheticX5(), 'off');
+  const pattern = Buffer.from(Array.from({ length: 64 * 32 * 3 }, (_, i) => (i * 7) % 251));
+  const whole = await file.stitchPhoto(pattern, 64, 32, 3);
+  assert.equal(file.photoGpu, null);
+  assert.equal(file.photoGpuReason, 'the GPU is off (gpu option)');
+  // The processor gives the bytes of the bands exactly.
+  assert.deepEqual(await file.stitchPhotoBand(pattern, 64, 32, 3, 10, 7), whole.subarray(10 * 64 * 3, 17 * 64 * 3));
+  await assert.rejects(Insta360File.open(syntheticX5(), 'on'), /invalid argument/);
+  const denoiser = new Denoiser(WIDTH, HEIGHT, 1, null, 'off');
+  assert.equal(denoiser.gpu, null);
+  assert.equal(denoiser.gpuReason, 'the GPU is off (gpu option)');
+  assert.equal((await Denoiser.create(WIDTH, HEIGHT, 1, null, 'off')).gpu, null);
+  assert.throws(() => new Denoiser(WIDTH, HEIGHT, 1, null, 'on'), /invalid argument/);
+});
+
 // A minimal MP4 file as ffmpeg writes it without faststart: ftyp, mdat, then moov with one video track.
 const box = (kind, ...parts) => {
   const body = Buffer.concat(parts);

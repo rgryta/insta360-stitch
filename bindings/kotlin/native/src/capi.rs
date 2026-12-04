@@ -132,7 +132,10 @@ pub unsafe extern "C" fn i360_open(
                 return Err(invalid("out is null"));
             }
             // SAFETY: as the function contract says.
-            let handle = Handle::open(unsafe { str_arg(path, "path") }?.to_owned())?;
+            let handle = Handle::open(
+                unsafe { str_arg(path, "path") }?.to_owned(),
+                core::GpuMode::Auto,
+            )?;
             // SAFETY: `out` is not null and valid.
             unsafe { *out = Box::into_raw(Box::new(handle)) };
             Ok(())

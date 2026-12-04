@@ -14,7 +14,7 @@ use insta360_stitch::{
     band_offset, check_different_files, check_photo_layout, frame_times_us, gps_track,
     merge_bracket, preview_rgb, read_imu, read_preview, read_trailer, stitch_photo_band_with,
     uses_recorded_frame_times, video_sample_times, write_spherical_mp4_file, DenoiseSettings,
-    Denoiser, FrameFlow, FrameFusion, FrameRotation, Image, Imu, LensModel, PhotoSeam,
+    Denoiser, FrameFlow, FrameFusion, FrameRotation, GpuMode, Image, Imu, LensModel, PhotoSeam,
     Stabilization, Stitcher, Trailer, MAX_VIDEO_WIDTH,
 };
 use jpeg_encoder::{rgb_to_ycbcr, Encoder, ImageBuffer, JpegColorType};
@@ -33,6 +33,11 @@ struct Cli {
     /// these threads (with 1 thread, the video uses 2). The JPEG encode of a photo uses one more thread
     #[arg(long, global = true, value_parser = clap::value_parser!(u16).range(1..))]
     threads: Option<u16>,
+    /// The use of the GPU for the photo stitch and the denoise of a video, as "Image Processing Acceleration" in
+    /// Insta360 Studio. `auto` uses the GPU when there is one, and the processor when the GPU cannot do the work. `off`
+    /// always uses the processor
+    #[arg(long, global = true, value_enum, default_value_t = GpuArg::Auto)]
+    gpu: GpuArg,
     #[command(subcommand)]
     command: Commands,
 }
@@ -185,6 +190,21 @@ enum StudioEncoder {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
+enum GpuArg {
+    Auto,
+    Off,
+}
+
+impl From<GpuArg> for GpuMode {
+    fn from(value: GpuArg) -> Self {
+        match value {
+            GpuArg::Auto => GpuMode::Auto,
+            GpuArg::Off => GpuMode::Off,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
 enum StabilizationArg {
     Lock,
     Follow,
@@ -227,6 +247,7 @@ fn main() -> ExitCode {
             .build_global()
             .expect("the thread pool is not in use yet");
     }
+    let gpu = GpuMode::from(cli.gpu);
     let result = match cli.command {
         Commands::Gpx { input, output, raw } => gpx(&input, &output, !raw),
         Commands::Info { file } => info(&file),
@@ -236,13 +257,20 @@ fn main() -> ExitCode {
             quality,
             level_from,
             bracket,
-        } => photo(&input, &output, quality, level_from.as_deref(), &bracket),
+        } => photo(
+            &input,
+            &output,
+            quality,
+            level_from.as_deref(),
+            &bracket,
+            gpu,
+        ),
         Commands::Preview { input, output } => preview(&input, &output),
         Commands::Video {
             input,
             output,
             options,
-        } => video(&input, &output, &options, flow_threads),
+        } => video(&input, &output, &options, flow_threads, gpu),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -568,11 +596,14 @@ fn photo(
     quality: u8,
     level_from: Option<&Path>,
     bracket: &[PathBuf],
+    gpu: GpuMode,
 ) -> Result<()> {
     check_output(input, output)?;
     // The GPU starts while the photo is decoded: its setup can take half a second.
     #[cfg(feature = "gpu")]
-    let gpu = std::thread::spawn(GpuStitcher::new);
+    let gpu = (gpu == GpuMode::Auto).then(|| std::thread::spawn(GpuStitcher::new));
+    #[cfg(not(feature = "gpu"))]
+    let _ = gpu;
     for other in bracket {
         check_different_files(other, output)
             .map_err(|_| "the output must be a different file than the --bracket photos")?;
@@ -640,7 +671,10 @@ fn photo(
     let exif = exif_segment(File::open(input)?);
     #[cfg(feature = "gpu")]
     {
-        let gpu = gpu.join().map_err(|_| "the setup of the GPU stopped")?;
+        let gpu = match gpu {
+            Some(setup) => setup.join().map_err(|_| "the setup of the GPU stopped")?,
+            None => Err(insta360_stitch::Error::Unsupported("--gpu off".into())),
+        };
         let on_gpu = gpu.as_ref().map_err(reason).and_then(|gpu| {
             Ok((
                 gpu,
@@ -1499,7 +1533,13 @@ fn encoder_command(
     command
 }
 
-fn video(input: &Path, output: &Path, options: &VideoOptions, flow_threads: usize) -> Result<()> {
+fn video(
+    input: &Path,
+    output: &Path,
+    options: &VideoOptions,
+    flow_threads: usize,
+    gpu: GpuMode,
+) -> Result<()> {
     check_output(input, output)?;
     let mut reader = BufReader::new(File::open(input)?);
     let trailer = read_trailer(&mut reader)?;
@@ -1631,7 +1671,8 @@ fn video(input: &Path, output: &Path, options: &VideoOptions, flow_threads: usiz
         // the two processes running.
         let denoiser = options
             .denoise
-            .then(|| Denoiser::with_settings(frames.width(), frames.height(), denoise))
+            // The settings have the strength already: 1 keeps them.
+            .then(|| Denoiser::with_gpu(frames.width(), frames.height(), 1.0, Some(denoise), gpu))
             .transpose()?;
         if let Some(denoiser) = &denoiser {
             match denoiser.gpu() {
@@ -2112,10 +2153,10 @@ mod tests {
         .unwrap();
         let out = folder.join("merged.jpg");
         let others = [photo_file.clone(), photo_file.clone()];
-        photo(&photo_file, &out, 95, None, &others).unwrap();
+        photo(&photo_file, &out, 95, None, &others, GpuMode::Auto).unwrap();
         assert!(std::fs::metadata(&out).unwrap().len() > 0);
         let two = folder.join("two.jpg");
-        let error = photo(&photo_file, &two, 95, None, &others[..1]).unwrap_err();
+        let error = photo(&photo_file, &two, 95, None, &others[..1], GpuMode::Auto).unwrap_err();
         assert!(error.to_string().contains("2 exposures"), "{error}");
         assert!(!two.exists());
         let error = photo(
@@ -2124,6 +2165,7 @@ mod tests {
             95,
             None,
             &[out.clone(), photo_file.clone()],
+            GpuMode::Auto,
         )
         .unwrap_err();
         assert!(error.to_string().contains("--bracket"), "{error}");
@@ -2140,9 +2182,17 @@ mod tests {
         )
         .unwrap();
         let (plain, same) = (folder.join("plain.jpg"), folder.join("same.jpg"));
-        photo(&photo_file, &plain, 95, None, &[]).unwrap();
+        photo(&photo_file, &plain, 95, None, &[], GpuMode::Auto).unwrap();
         // The photo as its own reference gives its own level, thus the same output.
-        photo(&photo_file, &same, 95, Some(&photo_file), &[]).unwrap();
+        photo(
+            &photo_file,
+            &same,
+            95,
+            Some(&photo_file),
+            &[],
+            GpuMode::Auto,
+        )
+        .unwrap();
         assert_eq!(
             std::fs::read(&plain).unwrap(),
             std::fs::read(&same).unwrap()
@@ -2150,9 +2200,17 @@ mod tests {
         let not_a_photo = folder.join("note.txt");
         std::fs::write(&not_a_photo, b"not an Insta360 file").unwrap();
         let out = folder.join("out.jpg");
-        assert!(photo(&photo_file, &out, 95, Some(&not_a_photo), &[]).is_err());
+        assert!(photo(
+            &photo_file,
+            &out,
+            95,
+            Some(&not_a_photo),
+            &[],
+            GpuMode::Auto
+        )
+        .is_err());
         assert!(!out.exists());
-        let error = photo(&photo_file, &out, 95, Some(&out), &[])
+        let error = photo(&photo_file, &out, 95, Some(&out), &[], GpuMode::Auto)
             .unwrap_err()
             .to_string();
         assert!(error.contains("--level-from"), "{error}");
@@ -2294,9 +2352,9 @@ mod tests {
         let file = folder.join("VID_1.insv");
         std::fs::write(&file, b"original footage").unwrap();
         let results = [
-            photo(&file, &file, 95, None, &[]),
+            photo(&file, &file, 95, None, &[], GpuMode::Auto),
             preview(&file, &file),
-            video(&file, &file, &test_video_options(), 2),
+            video(&file, &file, &test_video_options(), 2, GpuMode::Auto),
         ];
         for result in results {
             let error = result.unwrap_err().to_string();
@@ -2770,6 +2828,43 @@ mod tests {
         assert!(parse(&["--start", "-1"]).is_err());
         assert!(parse(&["--end", "nan"]).is_err());
         assert!(parse(&["--start", "abc"]).is_err());
+    }
+
+    #[test]
+    fn the_gpu_is_a_global_option_auto_or_off() {
+        let gpu = |args: &[&str]| {
+            Cli::try_parse_from([&["insta360-stitch"], args].concat())
+                .map(|cli| GpuMode::from(cli.gpu))
+        };
+        assert_eq!(gpu(&["photo", "a", "b"]).unwrap(), GpuMode::Auto);
+        assert_eq!(
+            gpu(&["photo", "a", "b", "--gpu", "off"]).unwrap(),
+            GpuMode::Off
+        );
+        assert_eq!(
+            gpu(&["--gpu", "off", "video", "a", "b"]).unwrap(),
+            GpuMode::Off
+        );
+        assert!(gpu(&["photo", "a", "b", "--gpu", "on"]).is_err());
+    }
+
+    #[test]
+    fn a_photo_with_the_gpu_off_is_the_same_as_with_the_gpu() {
+        let folder = test_folder("gpu-off");
+        let photo_file = folder.join("IMG_1.insp");
+        std::fs::write(
+            &photo_file,
+            include_bytes!("../../../tests/fixtures/synthetic_x5.insp"),
+        )
+        .unwrap();
+        let (auto, off) = (folder.join("auto.jpg"), folder.join("off.jpg"));
+        photo(&photo_file, &auto, 95, None, &[], GpuMode::Auto).unwrap();
+        photo(&photo_file, &off, 95, None, &[], GpuMode::Off).unwrap();
+        let decode = |path: &Path| image::open(path).unwrap().to_rgb8().into_raw();
+        let (auto, off) = (decode(&auto), decode(&off));
+        assert_eq!(auto.len(), off.len());
+        // The GPU can be 1 level off on a few bytes; the JPEG encode can make that 2 or 3.
+        assert!(auto.iter().zip(&off).all(|(a, b)| a.abs_diff(*b) <= 8));
     }
 
     #[test]

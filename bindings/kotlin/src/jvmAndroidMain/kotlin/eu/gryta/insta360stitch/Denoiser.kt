@@ -36,6 +36,7 @@ data class DenoiseSettings(val knee: Float, val limit: Int)
  * @param strength multiplies the knee and the limit of the filter; the default is 1.
  * @param settings the setting of Insta360 Studio ([Insta360File.denoiseSettings]); without it, a fixed setting near
  *   Studio for a normal 8K video.
+ * @param gpu the use of the GPU ([GpuMode]); the default is [GpuMode.AUTO].
  * @throws IllegalArgumentException if the size, the strength or the setting is wrong.
  */
 class Denoiser @JvmOverloads constructor(
@@ -43,11 +44,12 @@ class Denoiser @JvmOverloads constructor(
     val height: Int,
     strength: Float = 1.0f,
     settings: DenoiseSettings? = null,
+    gpu: GpuMode = GpuMode.AUTO,
 ) : AutoCloseable {
     private val handle = NativeHandle(
         when (settings) {
-            null -> Native.denoiserNew(width, height, strength)
-            else -> Native.denoiserWithSettings(width, height, strength, settings.knee, settings.limit)
+            null -> Native.denoiserNew(width, height, strength, gpu == GpuMode.OFF)
+            else -> Native.denoiserWithSettings(width, height, strength, settings.knee, settings.limit, gpu == GpuMode.OFF)
         },
         "denoiser",
         Native::denoiserFree,
@@ -62,8 +64,8 @@ class Denoiser @JvmOverloads constructor(
     val gpu: String? = handle.use(Native::denoiserGpu)
 
     /**
-     * Why the processor filters the frames (no GPU, a GPU that cannot do it, or `INSTA360_STITCH_NO_GPU`), or null
-     * when a GPU filters them.
+     * Why the processor filters the frames (no GPU, a GPU that cannot do it, [GpuMode.OFF] or
+     * `INSTA360_STITCH_NO_GPU`), or null when a GPU filters them.
      */
     val gpuReason: String? = handle.use(Native::denoiserGpuReason)
 
@@ -116,10 +118,11 @@ class Denoiser @JvmOverloads constructor(
             height: Int,
             strength: Float = 1.0f,
             settings: DenoiseSettings? = null,
+            gpu: GpuMode = GpuMode.AUTO,
         ): Denoiser {
             var made: Denoiser? = null
             try {
-                return withContext(Dispatchers.IO) { Denoiser(width, height, strength, settings).also { made = it } }
+                return withContext(Dispatchers.IO) { Denoiser(width, height, strength, settings, gpu).also { made = it } }
             } catch (e: CancellationException) {
                 made?.close()
                 throw e
@@ -138,11 +141,12 @@ class Denoiser @JvmOverloads constructor(
             strength: Float = 1.0f,
             settings: DenoiseSettings? = null,
             executor: Executor = defaultExecutor,
+            gpu: GpuMode = GpuMode.AUTO,
         ): CompletableFuture<Denoiser> {
             val future = CompletableFuture<Denoiser>()
             executor.execute {
                 try {
-                    val made = Denoiser(width, height, strength, settings)
+                    val made = Denoiser(width, height, strength, settings, gpu)
                     // A cancelled future does not take the denoiser.
                     if (!future.complete(made)) made.close()
                 } catch (e: Throwable) {

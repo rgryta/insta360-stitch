@@ -58,8 +58,11 @@ export declare class Insta360File {
   /**
    * Reads the trailer. It reads only the records that the stitcher needs, and not the image or video data.
    * The read and the level rotation run on the libuv thread pool. Thus, they do not stop the event loop.
+   * `gpu` is the use of the GPU for a full photo, as "Image Processing Acceleration" in Insta360 Studio: `'auto'`
+   * (the default) uses the GPU when there is one and the processor when the GPU cannot do the work, `'off'` always
+   * uses the processor.
    */
-  static open(path: string): Promise<Insta360File>
+  static open(path: string, gpu?: 'auto' | 'off'): Promise<Insta360File>
   /** Is `true` if the library supports the calibration, the lens guard and the IMU data. */
   get stitchable(): boolean
   /** The reason why the library cannot stitch the file, or null. */
@@ -119,14 +122,14 @@ export declare class Denoiser {
   /**
    * A denoise for frames of `width` x `height` pixels (even, at least 64). `settings` (from
    * `Insta360File.denoiseSettings`) is the setting of Studio; without it, a fixed setting near Studio for a normal
-   * 8K video. `strength` multiplies the knee and the limit; the default is 1.
+   * 8K video. `strength` multiplies the knee and the limit; the default is 1. `gpu` is as in `Insta360File.open`.
    */
-  constructor(width: number, height: number, strength?: number | undefined | null, settings?: DenoiseSettings | undefined | null)
+  constructor(width: number, height: number, strength?: number | undefined | null, settings?: DenoiseSettings | undefined | null, gpu?: 'auto' | 'off')
   /**
    * The async form of the constructor. The start of the GPU can take seconds; it runs on the libuv thread pool,
    * thus it does not stop the event loop.
    */
-  static create(width: number, height: number, strength?: number | undefined | null, settings?: DenoiseSettings | undefined | null): Promise<Denoiser>
+  static create(width: number, height: number, strength?: number | undefined | null, settings?: DenoiseSettings | undefined | null, gpu?: 'auto' | 'off'): Promise<Denoiser>
   /** The number of bytes of a frame: `width * height * 3 / 2`. */
   get frameBytes(): number
   /** The name of the GPU that filters the frames, or null when the processor filters them. */

@@ -9,7 +9,8 @@ internal object Native {
         loadNativeLibrary()
     }
 
-    @JvmStatic external fun open(path: String): Long
+    /** [gpuOff]: the processor stitches the full photos ([GpuMode.OFF]). */
+    @JvmStatic external fun open(path: String, gpuOff: Boolean): Long
 
     @JvmStatic external fun free(handle: Long)
 
@@ -50,8 +51,8 @@ internal object Native {
     @JvmStatic external fun videoMaps(handle: Long, lensWidth: Int, lensHeight: Int, width: Int, size: IntArray): Array<ByteArray>
 
     /** A pointer to a new denoiser. [strength] multiplies the knee and the limit of the filter. */
-    @JvmStatic external fun denoiserNew(width: Int, height: Int, strength: Float): Long
-    @JvmStatic external fun denoiserWithSettings(width: Int, height: Int, strength: Float, knee: Float, limit: Int): Long
+    @JvmStatic external fun denoiserNew(width: Int, height: Int, strength: Float, gpuOff: Boolean): Long
+    @JvmStatic external fun denoiserWithSettings(width: Int, height: Int, strength: Float, knee: Float, limit: Int, gpuOff: Boolean): Long
 
     @JvmStatic external fun denoiserFree(handle: Long)
 
@@ -75,7 +76,7 @@ internal object Native {
     @JvmStatic external fun ffmpegFilter(): String
 
     /** Android only: reads the trailer from a file descriptor. The bridge keeps its own duplicate. */
-    @JvmStatic external fun openFd(fd: Int): Long
+    @JvmStatic external fun openFd(fd: Int, gpuOff: Boolean): Long
 
     /** Android only: stitches [source] into [output] (both `ARGB_8888`, the same size), without a copy. */
     @JvmStatic external fun stitchBitmap(handle: Long, source: Any, output: Any)

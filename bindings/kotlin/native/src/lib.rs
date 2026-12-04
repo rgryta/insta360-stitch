@@ -133,20 +133,20 @@ pub struct Maps {
 }
 
 impl Handle {
-    /// Reads the trailer of the file at `path`.
-    fn open(path: String) -> Result<Handle, Failure> {
+    /// Reads the trailer of the file at `path`. `gpu` is for the full photos.
+    fn open(path: String, gpu: core::GpuMode) -> Result<Handle, Failure> {
         let file = File::open(&path).map_err(core::Error::Io)?;
         let trailer = core::read_trailer(&mut BufReader::new(file))?;
         Ok(Handle {
             source: Source::Path(path),
-            stitcher: Arc::new(core::Stitcher::new(trailer)),
+            stitcher: Arc::new(core::Stitcher::new(trailer).with_gpu(gpu)),
         })
     }
 
     /// Reads the trailer of an open file. The handle keeps its own duplicate of the descriptor, thus the caller can
     /// close its descriptor.
     #[cfg(all(unix, not(target_os = "ios")))]
-    fn open_fd(fd: i32) -> Result<Handle, Failure> {
+    fn open_fd(fd: i32, gpu: core::GpuMode) -> Result<Handle, Failure> {
         use std::os::fd::BorrowedFd;
         if fd < 0 {
             return Err(invalid(format!("the file descriptor {fd} is not valid")));
@@ -163,7 +163,7 @@ impl Handle {
         let trailer = core::read_trailer(&mut BufReader::new(reader))?;
         Ok(Handle {
             source: Source::File(file),
-            stitcher: Arc::new(core::Stitcher::new(trailer)),
+            stitcher: Arc::new(core::Stitcher::new(trailer).with_gpu(gpu)),
         })
     }
 
@@ -294,10 +294,11 @@ impl DenoiseHandle {
         height: i32,
         strength: f32,
         settings: Option<(f32, i32)>,
+        gpu: core::GpuMode,
     ) -> Result<DenoiseHandle, Failure> {
         let (width, height) = (size(width, "width")?, size(height, "height")?);
         let settings = settings.map(|(knee, limit)| core::DenoiseSettings { knee, limit });
-        let denoiser = core::Denoiser::with_strength(width, height, strength, settings)?;
+        let denoiser = core::Denoiser::with_gpu(width, height, strength, settings, gpu)?;
         Ok(DenoiseHandle {
             gpu: denoiser.gpu().map(str::to_string),
             gpu_reason: denoiser.gpu_reason().map(str::to_string),
@@ -337,7 +338,9 @@ mod tests {
     fn open_fd_does_not_move_the_file_position() {
         let mut file = std::fs::File::open(FIXTURE).unwrap();
         file.seek(SeekFrom::Start(100)).unwrap();
-        let handle = Handle::open_fd(file.as_raw_fd()).ok().unwrap();
+        let handle = Handle::open_fd(file.as_raw_fd(), core::GpuMode::Auto)
+            .ok()
+            .unwrap();
         assert_eq!(file.stream_position().unwrap(), 100);
         assert_eq!(handle.preview().ok().unwrap().0, 2);
         assert_eq!(file.stream_position().unwrap(), 100);

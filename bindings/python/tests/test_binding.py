@@ -116,6 +116,24 @@ def test_gives_the_denoise_setting_of_studio_and_the_denoiser_takes_it(tmp_path)
     assert (denoiser.gpu is None) != (denoiser.gpu_reason is None), (denoiser.gpu, denoiser.gpu_reason)
     with pytest.raises(ValueError):
         Denoiser(128, 96, 1.0, (0.0, 4))
+    off = Denoiser(128, 96, gpu="off")
+    assert off.gpu is None and off.gpu_reason == "the GPU is off (gpu option)"
+    with pytest.raises(ValueError):
+        Denoiser(128, 96, gpu="on")
+
+
+def test_the_gpu_off_stitches_a_full_photo_on_the_processor(synthetic_x5):
+    file = Insta360File(synthetic_x5, gpu="off")
+    pattern = bytes(i * 7 % 251 for i in range(64 * 32 * 3))
+    whole = file.stitch_photo(pattern, 64, 32)
+    assert file.photo_gpu is None and file.photo_gpu_reason == "the GPU is off (gpu option)"
+    # The processor gives the bytes of the bands exactly.
+    assert file.stitch_photo_band(pattern, 64, 32, 10, 7) == whole[10 * 64 * 3 : 17 * 64 * 3]
+    opened = asyncio.run(Insta360File.open_async(synthetic_x5, gpu="off"))
+    opened.stitch_photo(pattern, 64, 32)
+    assert opened.photo_gpu_reason == "the GPU is off (gpu option)"
+    with pytest.raises(ValueError):
+        Insta360File(synthetic_x5, gpu="on")
 
 
 def test_stitches_in_full_and_in_bands_from_any_buffer(synthetic_x5):

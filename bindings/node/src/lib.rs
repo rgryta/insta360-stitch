@@ -71,9 +71,15 @@ pub struct Insta360File {
 impl Insta360File {
     /// Reads the trailer. It reads only the records that the stitcher needs, and not the image or video data.
     /// The read and the level rotation run on the libuv thread pool. Thus, they do not stop the event loop.
+    /// `gpu` is the use of the GPU for a full photo, as "Image Processing Acceleration" in Insta360 Studio: `'auto'`
+    /// (the default) uses the GPU when there is one and the processor when the GPU cannot do the work, `'off'` always
+    /// uses the processor.
     #[napi(ts_return_type = "Promise<Insta360File>")]
-    pub fn open(path: String) -> AsyncTask<OpenFile> {
-        AsyncTask::new(OpenFile { path })
+    pub fn open(
+        path: String,
+        #[napi(ts_arg_type = "'auto' | 'off'")] gpu: Option<String>,
+    ) -> AsyncTask<OpenFile> {
+        AsyncTask::new(OpenFile { path, gpu })
     }
 
     /// Is `true` if the library supports the calibration, the lens guard and the IMU data.
@@ -224,6 +230,12 @@ impl Insta360File {
 
 pub struct OpenFile {
     path: String,
+    gpu: Option<String>,
+}
+
+/// The `gpu` argument: `'auto'` (also when it is not given) or `'off'`.
+fn gpu_mode(gpu: Option<&str>) -> Result<core::GpuMode> {
+    gpu.unwrap_or("auto").parse().map_err(to_js)
 }
 
 impl Task for OpenFile {
@@ -232,9 +244,10 @@ impl Task for OpenFile {
 
     fn compute(&mut self) -> Result<Self::Output> {
         guarded(|| {
+            let gpu = gpu_mode(self.gpu.as_deref())?;
             let file = File::open(&self.path).map_err(|e| to_js(core::Error::Io(e)))?;
             let trailer = core::read_trailer(&mut BufReader::new(file)).map_err(to_js)?;
-            Ok(core::Stitcher::new(trailer))
+            Ok(core::Stitcher::new(trailer).with_gpu(gpu))
         })
     }
 
@@ -250,6 +263,7 @@ pub struct CreateDenoiser {
     size: (usize, usize),
     strength: f32,
     settings: Option<core::DenoiseSettings>,
+    gpu: Option<String>,
 }
 
 impl CreateDenoiser {
@@ -258,6 +272,7 @@ impl CreateDenoiser {
         height: u32,
         strength: Option<f64>,
         settings: Option<DenoiseSettings>,
+        gpu: Option<String>,
     ) -> CreateDenoiser {
         CreateDenoiser {
             size: (width as usize, height as usize),
@@ -266,6 +281,7 @@ impl CreateDenoiser {
                 knee: s.knee as f32,
                 limit: s.limit,
             }),
+            gpu,
         }
     }
 }
@@ -277,7 +293,8 @@ impl Task for CreateDenoiser {
     fn compute(&mut self) -> Result<Self::Output> {
         let (width, height) = self.size;
         guarded(|| {
-            core::Denoiser::with_strength(width, height, self.strength, self.settings)
+            let gpu = gpu_mode(self.gpu.as_deref())?;
+            core::Denoiser::with_gpu(width, height, self.strength, self.settings, gpu)
                 .map_err(to_js)
         })
     }
@@ -435,15 +452,16 @@ impl Drop for Busy {
 impl Denoiser {
     /// A denoise for frames of `width` x `height` pixels (even, at least 64). `settings` (from
     /// `Insta360File.denoiseSettings`) is the setting of Studio; without it, a fixed setting near Studio for a normal
-    /// 8K video. `strength` multiplies the knee and the limit; the default is 1.
+    /// 8K video. `strength` multiplies the knee and the limit; the default is 1. `gpu` is as in `Insta360File.open`.
     #[napi(constructor)]
     pub fn new(
         width: u32,
         height: u32,
         strength: Option<f64>,
         settings: Option<DenoiseSettings>,
+        #[napi(ts_arg_type = "'auto' | 'off'")] gpu: Option<String>,
     ) -> Result<Denoiser> {
-        CreateDenoiser::new(width, height, strength, settings)
+        CreateDenoiser::new(width, height, strength, settings, gpu)
             .compute()
             .map(Denoiser::of)
     }
@@ -456,8 +474,9 @@ impl Denoiser {
         height: u32,
         strength: Option<f64>,
         settings: Option<DenoiseSettings>,
+        #[napi(ts_arg_type = "'auto' | 'off'")] gpu: Option<String>,
     ) -> AsyncTask<CreateDenoiser> {
-        AsyncTask::new(CreateDenoiser::new(width, height, strength, settings))
+        AsyncTask::new(CreateDenoiser::new(width, height, strength, settings, gpu))
     }
 
     fn of(denoiser: core::Denoiser) -> Denoiser {
