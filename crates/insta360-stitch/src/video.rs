@@ -330,6 +330,7 @@ impl FrameStitcher {
             Some(SeamFlow::from_flows(&self.model, strips.as_ref()?, &flow.0))
         });
         let grid = self.grid(rotation, seam.as_ref());
+        let fused = fusion.map(|fusion| self.fused(rotation, fusion, &grid));
         let gw = self.grid_cols.len();
         let size = self.lens_size;
         let (luma, chroma) = src.split_at(size * size * 2);
@@ -340,23 +341,35 @@ impl FrameStitcher {
 
         let line = |y: f32| grid_line(&grid, gw, self.step, y);
         let luma_lens = [&luma[..size * size], &luma[size * size..]];
-        let luma_row = |y: usize, row: &mut [u8]| {
-            fill(&line(y as f32), self.step, row.len(), 1, |p, x| {
-                row[x] = blend(p, luma_lens, size);
-            });
-        };
         let half = size / 2;
         let cb_lens = [&cb[..half * half], &cb[half * half..]];
         let cr_lens = [&cr[..half * half], &cr[half * half..]];
-        // Chroma (x, y) is at luma column 2x and between luma rows 2y and 2y + 1 (4:2:0, left siting).
-        let chroma_row = |y: usize, (row_b, row_r): (&mut [u8], &mut [u8])| {
-            // The luma grid line at this row; chroma x is luma column 2x.
+        let lenses = Lenses::new(src, size);
+        // Two luma rows and one chroma row (4:2:0, left siting) at a time. The colour fusion makes the pixels of its
+        // active cells; the blend does not make them first.
+        let pair = |cy: usize, (luma_rows, row_b, row_r): (&mut [u8], &mut [u8], &mut [u8])| {
+            let active = fused.as_ref().map(|f| self.active_columns(f, cy));
+            let skip = |x: usize| active.as_ref().is_some_and(|a| a[x]);
+            for (y, row) in [2 * cy, 2 * cy + 1]
+                .into_iter()
+                .zip(luma_rows.chunks_mut(w))
+            {
+                fill(&line(y as f32), self.step, w, 1, |p, x| {
+                    if !skip(x) {
+                        row[x] = blend(p, luma_lens, size);
+                    }
+                });
+            }
+            // Chroma (x, y) is at luma column 2x and between luma rows 2y and 2y + 1.
             fill(
-                &line(2.0 * y as f32 + 0.5),
+                &line(2.0 * cy as f32 + 0.5),
                 self.step,
-                2 * row_b.len(),
+                w,
                 2,
                 |p, luma_x| {
+                    if skip(luma_x) {
+                        return;
+                    }
                     let x = luma_x / 2;
                     // Luma pixel centre (u, v) is at chroma (u / 2, (v - 0.5) / 2).
                     let c = [
@@ -372,34 +385,25 @@ impl FrameStitcher {
                     row_r[x] = blend(&c, cr_lens, half);
                 },
             );
+            if let (Some(fused), Some(active)) = (&fused, &active) {
+                self.fuse(fused, active, &lenses, cy, (luma_rows, row_b, row_r));
+            }
         };
         #[cfg(feature = "parallel")]
-        {
-            out_luma
-                .par_chunks_mut(w)
-                .enumerate()
-                .for_each(|(y, row)| luma_row(y, row));
-            out_cb
-                .par_chunks_mut(w / 2)
-                .zip(out_cr.par_chunks_mut(w / 2))
-                .enumerate()
-                .for_each(|(y, rows)| chroma_row(y, rows));
-        }
+        out_luma
+            .par_chunks_mut(2 * w)
+            .zip(out_cb.par_chunks_mut(w / 2))
+            .zip(out_cr.par_chunks_mut(w / 2))
+            .enumerate()
+            .for_each(|(cy, ((l, b), r))| pair(cy, (l, b, r)));
         #[cfg(not(feature = "parallel"))]
+        for (cy, ((l, b), r)) in out_luma
+            .chunks_mut(2 * w)
+            .zip(out_cb.chunks_mut(w / 2))
+            .zip(out_cr.chunks_mut(w / 2))
+            .enumerate()
         {
-            for (y, row) in out_luma.chunks_mut(w).enumerate() {
-                luma_row(y, row);
-            }
-            for (y, rows) in out_cb
-                .chunks_mut(w / 2)
-                .zip(out_cr.chunks_mut(w / 2))
-                .enumerate()
-            {
-                chroma_row(y, rows);
-            }
-        }
-        if let Some(fusion) = fusion {
-            self.fuse(rotation, fusion, &grid, src, (out_luma, out_cb, out_cr));
+            pair(cy, (l, b, r));
         }
         Ok(())
     }
@@ -416,18 +420,8 @@ impl FrameStitcher {
         [a[0], a[1], a[2], b[0], b[1], b[2]]
     }
 
-    /// The colour fusion: near the seam, where a gain is not 1, it makes the pixels again with the colour of each
-    /// lens changed before the blend (c' = (c + 255) * gain - 255 in RGB, as the Studio shader). It uses the same
-    /// grid, thus the pixels agree with the first pass where the gain is 1.
-    fn fuse(
-        &self,
-        rotation: &FrameRotation,
-        fusion: &FrameFusion,
-        grid: &[Point],
-        src: &[u8],
-        (out_luma, out_cb, out_cr): (&mut [u8], &mut [u8], &mut [u8]),
-    ) {
-        type Wide = [f32; 13];
+    /// The colour fusion of one frame on the grid: each grid point with its gains, and the active grid cells.
+    fn fused(&self, rotation: &FrameRotation, fusion: &FrameFusion, grid: &[Point]) -> Fused {
         let gw = self.grid_cols.len();
         let wide_point = |k: usize| -> Wide {
             let gains = self.grid_gains(rotation, fusion, k);
@@ -440,19 +434,55 @@ impl FrameStitcher {
         // A grid cell (the square between four points) is active if one of its gains is not 1.
         let changed = |p: &Wide| p[7..].iter().any(|g| (g - 1.0).abs() > GAIN_EPSILON);
         let cells = gw - 1;
-        let active: Vec<bool> = (0..grid.len() / gw - 1)
-            .flat_map(|j| (0..cells).map(move |i| (j, i)))
-            .map(|(j, i)| {
-                [(j, i), (j, i + 1), (j + 1, i), (j + 1, i + 1)]
-                    .iter()
-                    .any(|&(j, i)| changed(&wide[j * gw + i]))
-            })
-            .collect();
-        let rows = grid.len() / gw - 1;
+        let cell = |c: usize| {
+            let (j, i) = (c / cells, c % cells);
+            [(j, i), (j, i + 1), (j + 1, i), (j + 1, i + 1)]
+                .iter()
+                .any(|&(j, i)| changed(&wide[j * gw + i]))
+        };
+        let count = (grid.len() / gw - 1) * cells;
+        #[cfg(feature = "parallel")]
+        let active: Vec<bool> = (0..count).into_par_iter().map(cell).collect();
+        #[cfg(not(feature = "parallel"))]
+        let active: Vec<bool> = (0..count).map(cell).collect();
+        Fused { wide, active }
+    }
 
-        let lenses = Lenses::new(src, self.lens_size);
-        // Y, Cb and Cr of the pixel at wide point `p`: the colour of each lens (chroma as in the first pass), changed
-        // by its gain, then the blend.
+    /// For each luma column of chroma row `cy`: if the colour fusion makes its pixels (its cell in luma row 2cy or
+    /// 2cy + 1 is active).
+    fn active_columns(&self, fused: &Fused, cy: usize) -> Vec<bool> {
+        let (step, cells) = (self.step, self.grid_cols.len() - 1);
+        let rows = fused.active.len() / cells;
+        let cell_row = |y: usize| (y / step).min(rows - 1);
+        let (j0, j1) = (cell_row(2 * cy), cell_row(2 * cy + 1));
+        let cell = |i: usize| fused.active[j0 * cells + i] || fused.active[j1 * cells + i];
+        // Column x is in cell min(x / step, cells - 1).
+        let mut columns = Vec::with_capacity(self.width);
+        for i in 0..cells - 1 {
+            let n = step.min(self.width - columns.len());
+            columns.extend(std::iter::repeat_n(cell(i), n));
+        }
+        let rest = self.width - columns.len();
+        columns.extend(std::iter::repeat_n(cell(cells - 1), rest));
+        columns
+    }
+
+    /// The colour fusion of chroma row `cy` (luma rows 2cy and 2cy + 1): near the seam, where a gain is not 1, it
+    /// makes the pixels with the colour of each lens changed before the blend (c' = (c + 255) * gain - 255 in RGB, as
+    /// the Studio shader). It uses the same grid as the blend, thus the pixels agree with the blend where the gain
+    /// is 1. `active` is from `active_columns`.
+    fn fuse(
+        &self,
+        fused: &Fused,
+        active: &[bool],
+        lenses: &Lenses,
+        cy: usize,
+        (luma_rows, row_b, row_r): (&mut [u8], &mut [u8], &mut [u8]),
+    ) {
+        let gw = self.grid_cols.len();
+        let cells = gw - 1;
+        // Y, Cb and Cr of the pixel at wide point `p`: the colour of each lens (chroma as in the blend), changed by
+        // its gain, then the blend.
         let pixel = |p: &Wide| -> [f32; 3] {
             let colour = |l: usize| -> [f32; 3] {
                 let c = lenses.rgb(l, p[2 * l], p[2 * l + 1]);
@@ -472,45 +502,21 @@ impl FrameStitcher {
             ycc_from_rgb(&c)
         };
         let (w, step) = (self.width, self.step);
-        // Two luma rows and one chroma row (4:2:0, left siting) at a time.
-        let pair = |cy: usize, (luma_rows, row_b, row_r): (&mut [u8], &mut [u8], &mut [u8])| {
-            let (top, bottom) = luma_rows.split_at_mut(w);
-            let lines = [2 * cy, 2 * cy + 1].map(|y| grid_line(&wide, gw, step, y as f32));
-            let cell_row = |y: usize| (y / step).min(rows - 1);
-            let (j0, j1) = (cell_row(2 * cy), cell_row(2 * cy + 1));
-            for x in 0..w {
-                let i = (x / step).min(cells - 1);
-                if !(active[j0 * cells + i] || active[j1 * cells + i]) {
-                    continue;
-                }
-                let f = (x - i * step) as f32 / step as f32;
-                let at = |line: &[Wide]| -> Wide {
-                    std::array::from_fn(|k| line[i][k] + (line[i + 1][k] - line[i][k]) * f)
-                };
-                let (c0, c1) = (pixel(&at(&lines[0])), pixel(&at(&lines[1])));
-                top[x] = byte(c0[0]);
-                bottom[x] = byte(c1[0]);
-                if x % 2 == 0 {
-                    row_b[x / 2] = byte((c0[1] + c1[1]) / 2.0);
-                    row_r[x / 2] = byte((c0[2] + c1[2]) / 2.0);
-                }
+        let (top, bottom) = luma_rows.split_at_mut(w);
+        let lines = [2 * cy, 2 * cy + 1].map(|y| grid_line(&fused.wide, gw, step, y as f32));
+        for x in (0..w).filter(|&x| active[x]) {
+            let i = (x / step).min(cells - 1);
+            let f = (x - i * step) as f32 / step as f32;
+            let at = |line: &[Wide]| -> Wide {
+                std::array::from_fn(|k| line[i][k] + (line[i + 1][k] - line[i][k]) * f)
+            };
+            let (c0, c1) = (pixel(&at(&lines[0])), pixel(&at(&lines[1])));
+            top[x] = byte(c0[0]);
+            bottom[x] = byte(c1[0]);
+            if x % 2 == 0 {
+                row_b[x / 2] = byte((c0[1] + c1[1]) / 2.0);
+                row_r[x / 2] = byte((c0[2] + c1[2]) / 2.0);
             }
-        };
-        #[cfg(feature = "parallel")]
-        out_luma
-            .par_chunks_mut(2 * w)
-            .zip(out_cb.par_chunks_mut(w / 2))
-            .zip(out_cr.par_chunks_mut(w / 2))
-            .enumerate()
-            .for_each(|(cy, ((l, b), r))| pair(cy, (l, b, r)));
-        #[cfg(not(feature = "parallel"))]
-        for (cy, ((l, b), r)) in out_luma
-            .chunks_mut(2 * w)
-            .zip(out_cb.chunks_mut(w / 2))
-            .zip(out_cr.chunks_mut(w / 2))
-            .enumerate()
-        {
-            pair(cy, (l, b, r));
         }
     }
 }
@@ -561,6 +567,16 @@ fn fill<const N: usize>(
             }
         }
     }
+}
+
+/// A grid point of the colour fusion: the `Point`, then the gains of lens 0 and lens 1 ([r, g, b] each).
+type Wide = [f32; 13];
+
+/// The colour fusion of one frame on the grid (see `FrameStitcher::fused`): the grid points with their gains, and
+/// for each grid cell if one of its gains is not 1 (then the fusion makes its pixels).
+struct Fused {
+    wide: Vec<Wide>,
+    active: Vec<bool>,
 }
 
 /// The planes of the two lenses of a yuv420p frame (lens 0 on top).
