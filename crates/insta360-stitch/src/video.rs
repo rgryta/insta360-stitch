@@ -675,10 +675,22 @@ pub struct GpuVideo {
     chroma: wgpu::Texture,
     frame: wgpu::Buffer,
     out: wgpu::Buffer,
-    read: wgpu::Buffer,
+    // Two read-back buffers: the GPU fills one while the processor copies the other.
+    read: [wgpu::Buffer; 2],
     bind: wgpu::BindGroup,
+    // The frame that the GPU stitches now. The next call gives its output.
+    pending: std::sync::Mutex<Option<Pending>>,
     // PROTOTYPE: timestamps of the 4 kernels (I116_TS), and the resolve buffer.
     stamps: Option<(wgpu::QuerySet, wgpu::Buffer)>,
+}
+
+/// PROTOTYPE: a frame on the GPU, with the output buffer that it goes into.
+#[cfg(feature = "gpu")]
+struct Pending {
+    slot: usize,
+    out: Vec<u8>,
+    submission: wgpu::SubmissionIndex,
+    mapped: std::sync::mpsc::Receiver<std::result::Result<(), wgpu::BufferAsyncError>>,
 }
 
 #[cfg(feature = "gpu")]
@@ -876,7 +888,7 @@ impl FrameStitcher {
         queue.write_buffer(&table, 0, &bytes);
         let frame = buffer("frame", (F_MAPS + 10 * MAP + 18 * GPU_ROWS) * 4, input);
         let out = buffer("out", self.output_frame_bytes(), wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
-        let read = buffer("read", self.output_frame_bytes() + 64, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+        let read = [0, 1].map(|_| buffer("read", self.output_frame_bytes() + 64, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST));
         let stamps = device.features().contains(wgpu::Features::TIMESTAMP_QUERY).then(|| {
             let set = device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("stamps"), ty: wgpu::QueryType::Timestamp, count: 8 });
             (set, buffer("resolve", 64, wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC))
@@ -897,10 +909,12 @@ impl FrameStitcher {
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(&edge) },
             ],
         });
-        Ok(GpuVideo { device, queue, pipelines, luma, chroma, frame, out, read, bind, stamps })
+        Ok(GpuVideo { device, queue, pipelines, luma, chroma, frame, out, read, bind, stamps, pending: Default::default() })
     }
 
     /// PROTOTYPE: as `stitch_yuv420_full`, on the GPU.
+    /// PROTOTYPE: as `stitch_yuv420_full`, on the GPU, one frame late: it starts the stitch of `src` into `out`,
+    /// and gives the output of the frame before (none at the first frame). [`Self::finish_gpu`] gives the last.
     pub fn stitch_yuv420_gpu(
         &self,
         gpu: &GpuVideo,
@@ -908,8 +922,8 @@ impl FrameStitcher {
         flow: Option<&FrameFlow>,
         fusion: Option<&FrameFusion>,
         src: &[u8],
-        out: &mut [u8],
-    ) -> Result<()> {
+        out: Vec<u8>,
+    ) -> Result<Option<Vec<u8>>> {
         let t0 = std::time::Instant::now();
         if rotation.rows.iter().any(|r| r.len() == 1 || r.len() > GPU_ROWS) {
             return invalid("PROTOTYPE: 0 or 2 to 64 row rotations");
@@ -995,58 +1009,82 @@ impl FrameStitcher {
             pass.set_pipeline(pipeline);
             pass.dispatch_workgroups(x as u32, y as u32, 1);
         }
+        let mut pending = gpu.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let slot = pending.as_ref().map_or(0, |p| 1 - p.slot);
+        let read = &gpu.read[slot];
         let len = out.len() as u64;
-        encoder.copy_buffer_to_buffer(&gpu.out, 0, &gpu.read, 0, Some(len));
+        encoder.copy_buffer_to_buffer(&gpu.out, 0, read, 0, Some(len));
         if let Some((set, resolve)) = &gpu.stamps {
             encoder.resolve_query_set(set, 0..8, resolve, 0);
-            encoder.copy_buffer_to_buffer(resolve, 0, &gpu.read, len.next_multiple_of(8), Some(64));
+            encoder.copy_buffer_to_buffer(resolve, 0, read, len.next_multiple_of(8), Some(64));
         }
-        q.submit([encoder.finish()]);
-        let slice = gpu.read.slice(..);
-        let (send, receive) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
+        let submission = q.submit([encoder.finish()]);
+        let (send, mapped) = std::sync::mpsc::channel();
+        read.slice(..).map_async(wgpu::MapMode::Read, move |r| {
             let _ = send.send(r);
         });
-        let lost = |e: &dyn std::fmt::Display| crate::Error::Io(crate::gpu::lost(e));
-        gpu.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| lost(&e))?;
-        receive.recv().map_err(|e| lost(&e))?.map_err(|e| lost(&e))?;
         let t2 = std::time::Instant::now();
-        {
-            let mapped = slice.get_mapped_range().map_err(|e| lost(&e))?;
-            out.copy_from_slice(&mapped[..len as usize]);
-            if gpu.stamps.is_some() {
-                let at = len.next_multiple_of(8) as usize;
-                let tick = |i: usize| u64::from_le_bytes(mapped[at + 8 * i..at + 8 * i + 8].try_into().unwrap());
-                let period = q.get_timestamp_period() as f64;
-                static K: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
-                for k in 0..3 {
-                    let ns = (tick(2 * k + 1).saturating_sub(tick(2 * k)) as f64 * period) as u64;
-                    K[k].fetch_add(ns, std::sync::atomic::Ordering::Relaxed);
-                }
-                STAMPS.get_or_init(|| &K);
-            }
-        }
-        gpu.read.unmap();
-        let t3 = std::time::Instant::now();
+        let earlier = pending.replace(Pending { slot, out, submission, mapped });
+        let done = earlier.map(|p| self.collect_gpu(gpu, p)).transpose()?;
         use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-        static T: [AtomicU64; 4] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+        static T: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
         T[0].fetch_add((t1 - t0).as_micros() as u64, Relaxed);
         T[1].fetch_add((t2 - t1).as_micros() as u64, Relaxed);
-        T[2].fetch_add((t3 - t2).as_micros() as u64, Relaxed);
-        let n = T[3].fetch_add(1, Relaxed) + 1;
+        let n = T[2].fetch_add(1, Relaxed) + 1;
         if n % 40 == 0 {
             eprintln!("GV seam={}ms frame={}ms src={}ms", V[0].load(Relaxed) / n / 1000, V[1].load(Relaxed) / n / 1000, V[2].load(Relaxed) / n / 1000);
             if let Some(k) = STAMPS.get() {
                 let ms = |i: usize| k[i].load(Relaxed) as f64 / n as f64 / 1e6;
                 eprintln!("GV kernels grid={:.1}ms cells={:.1}ms stitch={:.1}ms", ms(0), ms(1), ms(2));
             }
-            eprintln!("GV n={n} cpu+upload={}ms gpu+wait={}ms copyout={}ms", T[0].load(Relaxed) / n / 1000, T[1].load(Relaxed) / n / 1000, T[2].load(Relaxed) / n / 1000);
+            let c = |i: usize| COLLECT[i].load(Relaxed) / n / 1000;
+            eprintln!("GV n={n} cpu+upload={}ms submit={}ms wait={}ms copyout={}ms", T[0].load(Relaxed) / n / 1000, T[1].load(Relaxed) / n / 1000, c(0), c(1));
         }
-        Ok(())
+        Ok(done)
+    }
+
+    /// PROTOTYPE: the output of the last frame of [`Self::stitch_yuv420_gpu`].
+    pub fn finish_gpu(&self, gpu: &GpuVideo) -> Result<Option<Vec<u8>>> {
+        let pending = gpu.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        pending.map(|p| self.collect_gpu(gpu, p)).transpose()
+    }
+
+    /// Waits for the frame `p` on the GPU and copies its output.
+    fn collect_gpu(&self, gpu: &GpuVideo, p: Pending) -> Result<Vec<u8>> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let t0 = std::time::Instant::now();
+        let lost = |e: &dyn std::fmt::Display| crate::Error::Io(crate::gpu::lost(e));
+        gpu.device
+            .poll(wgpu::PollType::Wait { submission_index: Some(p.submission), timeout: None })
+            .map_err(|e| lost(&e))?;
+        p.mapped.recv().map_err(|e| lost(&e))?.map_err(|e| lost(&e))?;
+        let t1 = std::time::Instant::now();
+        let mut out = p.out;
+        let read = &gpu.read[p.slot];
+        {
+            let mapped = read.slice(..).get_mapped_range().map_err(|e| lost(&e))?;
+            let len = out.len();
+            out.copy_from_slice(&mapped[..len]);
+            if gpu.stamps.is_some() {
+                let at = len.next_multiple_of(8);
+                let tick = |i: usize| u64::from_le_bytes(mapped[at + 8 * i..at + 8 * i + 8].try_into().unwrap());
+                let period = gpu.queue.get_timestamp_period() as f64;
+                static K: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+                for (k, total) in K.iter().enumerate().take(3) {
+                    total.fetch_add((tick(2 * k + 1).saturating_sub(tick(2 * k)) as f64 * period) as u64, Relaxed);
+                }
+                STAMPS.get_or_init(|| &K);
+            }
+        }
+        read.unmap();
+        COLLECT[0].fetch_add((t1 - t0).as_micros() as u64, Relaxed);
+        COLLECT[1].fetch_add(t1.elapsed().as_micros() as u64, Relaxed);
+        Ok(out)
     }
 }
+
+#[cfg(feature = "gpu")]
+static COLLECT: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
 #[cfg(test)]
 mod tests {
