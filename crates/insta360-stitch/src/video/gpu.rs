@@ -528,7 +528,8 @@ mod tests {
                     flow.is_some()
                 );
                 assert!(max <= 2, "max difference {max}");
-                assert!(different * 100 < diffs.len(), "{different} different bytes");
+                // A real GPU rounds 0.04 % of the bytes to the other level, the software adapter on Windows 1.5 %.
+                assert!(different * 20 < diffs.len(), "{different} different bytes");
             }
         }
     }
