@@ -204,8 +204,8 @@ frame. On the desktop with NVENC, an 8K video took 30% more time with the seam f
 `--no-seam-flow` (measured one after the other), and the CLI keeps 3 more decoded frames (130 MB at 8K). The `--width 1920`
 row and the peak memory of the N355 were measured with the lens table of version 0.0.1; the grid
 stitch is faster. The rows above are for the stitch on the processor. With the stitch on the GPU (the default when
-there is one), 120 frames of 8K take 12.2 s in place of 17.7 s on the desktop (NVENC), and approximately 28 s in place
-of 101 to 111 s on the N355 (VAAPI, other services running). See [the CLI documentation](https://github.com/rgryta/insta360-stitch/blob/main/docs/cli.md#video).
+there is one), 120 frames of 8K take 12.3 s in place of 17.7 s on the desktop (NVENC), and approximately 29 s in place
+of 81 to 111 s on the N355 (VAAPI, other services running). See [the CLI documentation](https://github.com/rgryta/insta360-stitch/blob/main/docs/cli.md#video).
 
 ## Documentation
 

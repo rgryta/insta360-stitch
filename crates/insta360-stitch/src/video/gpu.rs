@@ -96,9 +96,9 @@ impl FrameStitcher {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("video"),
             required_limits: adapter.limits(),
-            // The buffers are made one time for each video. With the performance hint, the upload of a frame on the
-            // GPU of an Intel N355 took 9 to 21 ms in place of 30 to 48 ms, with the same memory.
-            memory_hints: wgpu::MemoryHints::Performance,
+            // The performance hint gave the same time on an Intel N355 and on an RTX 4070 Ti, but 140 MB more memory
+            // on the RTX 4070 Ti.
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..Default::default()
         }))
         .map_err(|e| Fail::Failed(e.to_string()))?;

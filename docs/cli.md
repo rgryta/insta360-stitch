@@ -114,9 +114,10 @@ The command stitches the frames on the GPU when there is one (with Vulkan, Direc
 the GPU. The seam flow and the colour fusion solve stay on the processor. On two test clips, 99.96 % of the output
 bytes were the same as the stitch on the processor, and almost all other bytes were different by 1 (3 bytes of 265
 million were different by 3 to 10). On the same GPU, each run gives the same bytes. 120 frames of 8K
-(`--hwaccel auto --encoder hevc_nvenc`) take 12.2 s in place of 17.7 s on a desktop with an RTX 4070 Ti, and approximately
-28 s in place of 101 to 111 s on an Intel N355 with its integrated GPU (`--hwaccel vaapi --encoder hevc_qsv`, on a
-server with other work). On the desktop, the process uses 705 MB of memory in place of 389 MB. The GPU needs an output
+(`--hwaccel auto --encoder hevc_nvenc`) take 12.3 s in place of 17.7 s on a desktop with an RTX 4070 Ti, and approximately
+29 s in place of 81 to 111 s on an Intel N355 with its integrated GPU (`--hwaccel vaapi --encoder hevc_qsv`, on a
+server with other work). The process uses more memory: 420 MB in place of 372 MB on the N355, 566 MB in place of 389 MB
+on the desktop. The GPU needs an output
 width that is a multiple of 8. Without a GPU, the processor does the stitch, and the command shows the reason. To use
 the processor when there is a GPU, use `--gpu off` or set the environment variable `INSTA360_STITCH_NO_GPU` (to any
 value).
