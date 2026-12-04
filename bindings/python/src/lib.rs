@@ -200,6 +200,11 @@ where
     }
 }
 
+/// The `gpu` argument: "auto" or "off".
+fn gpu_mode(gpu: &str) -> PyResult<core::GpuMode> {
+    gpu.parse().map_err(to_py)
+}
+
 /// An Insta360 .insp or .insv file. The constructor reads its trailer.
 #[pyclass(frozen, module = "insta360_stitch")]
 struct Insta360File {
@@ -210,11 +215,11 @@ struct Insta360File {
 
 impl Insta360File {
     /// Reads the trailer and calculates the level rotation.
-    fn read(path: PathBuf) -> core::Result<Self> {
+    fn read(path: PathBuf, gpu: core::GpuMode) -> core::Result<Self> {
         let trailer = core::read_trailer(&mut BufReader::new(File::open(&path)?))?;
         Ok(Insta360File {
             path,
-            stitcher: Arc::new(core::Stitcher::new(trailer)),
+            stitcher: Arc::new(core::Stitcher::new(trailer).with_gpu(gpu)),
         })
     }
 }
@@ -223,14 +228,18 @@ impl Insta360File {
 impl Insta360File {
     /// Reads the trailer. The read and the level rotation release the GIL.
     #[new]
-    fn new(py: Python<'_>, path: PathBuf) -> PyResult<Self> {
-        py.detach(|| guarded(|| Insta360File::read(path)))
+    #[pyo3(signature = (path, *, gpu = "auto"))]
+    fn new(py: Python<'_>, path: PathBuf, gpu: &str) -> PyResult<Self> {
+        let gpu = gpu_mode(gpu)?;
+        py.detach(|| guarded(|| Insta360File::read(path, gpu)))
     }
 
     /// The async form of the constructor. The event loop does not wait while the trailer is read.
     #[staticmethod]
-    async fn open_async(path: PathBuf) -> PyResult<Insta360File> {
-        on_worker(move || Insta360File::read(path)).await
+    #[pyo3(signature = (path, *, gpu = "auto".to_string()))]
+    async fn open_async(path: PathBuf, gpu: String) -> PyResult<Insta360File> {
+        let gpu = gpu_mode(&gpu)?;
+        on_worker(move || Insta360File::read(path, gpu)).await
     }
 
     /// Is ``True`` if the library supports the calibration, the lens guard and the IMU data.
@@ -489,18 +498,20 @@ impl Denoiser {
     /// the limit of the filter. ``settings`` (from ``Insta360File.denoise_settings``) is the setting of Studio;
     /// without it, a fixed setting near Studio for a normal 8K video.
     #[new]
-    #[pyo3(signature = (width, height, strength = 1.0, settings = None))]
+    #[pyo3(signature = (width, height, strength = 1.0, settings = None, *, gpu = "auto"))]
     fn new(
         py: Python<'_>,
         width: usize,
         height: usize,
         strength: f32,
         settings: Option<(f32, i32)>,
+        gpu: &str,
     ) -> PyResult<Self> {
         let settings = settings.map(|(knee, limit)| core::DenoiseSettings { knee, limit });
+        let gpu = gpu_mode(gpu)?;
         // The start of the GPU can take seconds: other threads run meanwhile.
         let denoiser = py.detach(|| {
-            guarded(|| core::Denoiser::with_strength(width, height, strength, settings))
+            guarded(|| core::Denoiser::with_gpu(width, height, strength, settings, gpu))
         })?;
         Ok(Denoiser {
             frame_bytes: denoiser.frame_bytes(),

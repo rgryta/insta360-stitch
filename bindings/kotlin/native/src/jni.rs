@@ -7,6 +7,15 @@ use jni::strings::JNIString;
 use jni::sys::{jboolean, jdouble, jfloat, jint, jlong, jsize};
 use jni::{jni_str, Env, EnvUnowned};
 
+/// The `gpuOff` argument of the open and denoiser functions.
+fn gpu_mode(off: jboolean) -> core::GpuMode {
+    if off {
+        core::GpuMode::Off
+    } else {
+        core::GpuMode::Auto
+    }
+}
+
 use crate::{add_spherical_metadata, core, guarded, photo_band, DenoiseHandle, Failure, Handle};
 
 /// The rows of one band in `stitch`.
@@ -130,10 +139,11 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_open<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     path: JString<'local>,
+    gpu_off: jboolean,
 ) -> jlong {
     env.with_env(|env| -> JniResult<jlong> {
         let path = path.try_to_string(env)?;
-        let handle = guarded(|| Handle::open(path))?;
+        let handle = guarded(|| Handle::open(path, gpu_mode(gpu_off)))?;
         Ok(Box::into_raw(Box::new(handle)) as jlong)
     })
     .resolve::<ThrowJava>()
@@ -406,9 +416,11 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_denoiserNew<'local>(
     width: jint,
     height: jint,
     strength: jfloat,
+    gpu_off: jboolean,
 ) -> jlong {
     env.with_env(|_env| -> JniResult<jlong> {
-        let denoiser = guarded(|| DenoiseHandle::new(width, height, strength, None))?;
+        let denoiser =
+            guarded(|| DenoiseHandle::new(width, height, strength, None, gpu_mode(gpu_off)))?;
         Ok(Box::into_raw(Box::new(denoiser)) as jlong)
     })
     .resolve::<ThrowJava>()
@@ -424,10 +436,12 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_denoiserWithSettings<
     strength: jfloat,
     knee: jfloat,
     limit: jint,
+    gpu_off: jboolean,
 ) -> jlong {
     env.with_env(|_env| -> JniResult<jlong> {
+        let settings = Some((knee, limit));
         let denoiser =
-            guarded(|| DenoiseHandle::new(width, height, strength, Some((knee, limit))))?;
+            guarded(|| DenoiseHandle::new(width, height, strength, settings, gpu_mode(gpu_off)))?;
         Ok(Box::into_raw(Box::new(denoiser)) as jlong)
     })
     .resolve::<ThrowJava>()
@@ -510,9 +524,10 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_openFd<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     fd: jint,
+    gpu_off: jboolean,
 ) -> jlong {
     env.with_env(|_env| -> JniResult<jlong> {
-        let handle = guarded(|| Handle::open_fd(fd))?;
+        let handle = guarded(|| Handle::open_fd(fd, gpu_mode(gpu_off)))?;
         Ok(Box::into_raw(Box::new(handle)) as jlong)
     })
     .resolve::<ThrowJava>()

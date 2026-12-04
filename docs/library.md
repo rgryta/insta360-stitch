@@ -7,10 +7,10 @@ remap planes that you give to your own ffmpeg, for a video without stabilization
 Python packages have only the remap planes for now. The `Denoiser` filters the noise of stitched
 video frames, in every language except iOS. Thus, the core stays small, and your
 application keeps its image pipeline and its transcode settings. The `Denoiser` runs on the GPU when there is
-one, with the same bytes as on the processor. To use the processor, set the environment variable
-`INSTA360_STITCH_NO_GPU`. The read-only property `gpu` gives the name of the GPU, or null when the processor filters
+one, with the same bytes as on the processor. To use the processor, give the GPU option `off` (see
+[The GPU option](#the-gpu-option)) or set the environment variable `INSTA360_STITCH_NO_GPU`. The read-only property `gpu` gives the name of the GPU, or null when the processor filters
 the frames. Then `gpuReason` (Python: `gpu_reason`) gives the reason: no GPU, a GPU that cannot do it (for example
-too few storage buffers), or `INSTA360_STITCH_NO_GPU`. The full photo stitch also runs on the GPU when there is one;
+too few storage buffers), the GPU option `off`, or `INSTA360_STITCH_NO_GPU`. The full photo stitch also runs on the GPU when there is one;
 see [Photo stitch on the GPU](#photo-stitch-on-the-gpu).
 
 ## Node.js
@@ -320,9 +320,25 @@ Android `Bitmap` form) stitches it on the GPU when there is one. The first full 
 which can take up to half a second; the next photos use the same GPU. A band call (`stitchPhotoBand`) always uses the
 processor. After a full photo, the property `photoGpu` (Python: `photo_gpu`) of the file gives the name of the GPU, or
 null when the processor stitched the photo. Then `photoGpuReason` (Python: `photo_gpu_reason`) gives the reason. To
-use the processor, set the environment variable `INSTA360_STITCH_NO_GPU` before the first photo. In Rust,
-`Stitcher::photo_into` and `Stitcher::photo_bands` do the same, and `Stitcher::photo_gpu` tells which one stitched
-the photo.
+use the processor, open the file with the GPU option `off`, or set the environment variable `INSTA360_STITCH_NO_GPU`
+before the first photo. In Rust, `Stitcher::photo_into` and `Stitcher::photo_bands` do the same, and
+`Stitcher::photo_gpu` tells which one stitched the photo.
+
+### The GPU option
+
+The GPU option is the same as "Image Processing Acceleration" in Insta360 Studio. `auto` (the default) uses the GPU
+when there is one, and the processor when the GPU cannot do the work. `off` always uses the processor. The option is
+on the file (for the full photos) and on the `Denoiser`:
+
+| Language | File | Denoiser |
+| --- | --- | --- |
+| Rust | `Stitcher::new(trailer).with_gpu(GpuMode::Off)` | `Denoiser::with_gpu(width, height, strength, settings, GpuMode::Off)` |
+| Node.js | `Insta360File.open(path, 'off')` | `new Denoiser(width, height, strength, settings, 'off')`, `Denoiser.create(...)` |
+| Python | `Insta360File(path, gpu="off")`, `open_async(path, gpu="off")` | `Denoiser(width, height, gpu="off")` |
+| Kotlin, Java | `Insta360File.open(path, GpuMode.OFF)` (also the `ParcelFileDescriptor` and async forms) | `Denoiser(width, height, gpu = GpuMode.OFF)`, `Denoiser.create(...)` |
+
+A value other than `auto` or `off` is an invalid argument (Python: `ValueError`). On iOS, the processor always does
+the work.
 
 With the feature `gpu`, `GpuStitcher` stitches a photo on the GPU. Make it one time with `GpuStitcher::new()`: it
 can stitch many photos. For each photo, make the `PhotoSeam` on the processor, then call `upload` with the photo, the

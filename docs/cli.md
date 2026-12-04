@@ -11,7 +11,9 @@ insta360-stitch video VID_20261023_053255_00_254.insv out.mp4 --preset veryfast
 Use `insta360-stitch <command> --help` for all the options of a command. `--threads` is an option
 of all commands: it sets the threads of the stitch. The default is one thread for each CPU core.
 Use fewer threads to keep CPU time for other services on the same computer. The JPEG encode of
-a photo uses one more thread.
+a photo uses one more thread. `--gpu auto|off` is also an option of all commands, as "Image Processing Acceleration"
+in Insta360 Studio: `auto` (the default) uses the GPU for the photo stitch and the denoise when there is one, `off`
+always uses the processor.
 
 The output replaces a file that has the same name. The CLI refuses an output that is the input, or that has the
 extension of a camera file (`.insv`, `.insp`, `.lrv`): thus a mistake in the command does not replace a recording.
@@ -40,9 +42,12 @@ is the same.
 
 The command stitches the photo on the GPU when there is one (with Vulkan, DirectX 12 or Metal), and shows the name of
 the GPU. Each pixel is within 2 levels of the stitch on the processor. On a 72 MP photo, the JPEG has a PSNR of 72 dB
-against the processor. With an RTX 4070 Ti and 24 processor threads, the command takes 1.5 s in place of 2.1 s. The GPU needs
-more memory: approximately 360 MB in place of 240 MB. Without a GPU, the processor does the stitch, and the command shows the reason. To use
-the processor when there is a GPU, set the environment variable `INSTA360_STITCH_NO_GPU` (to any value).
+against the processor. With an RTX 4070 Ti and 24 processor threads, the command takes 1.5 s in place of 2.1 s. On an
+Intel N355 with its integrated GPU, it takes 2.5 s in place of 14 to 21 s (on a server with other work). The GPU needs more
+memory, because the photo is on the processor and on the GPU while it goes to the GPU: on the N355, 550 MB in place of
+240 MB (an integrated GPU uses the main memory); on the RTX 4070 Ti, 300 MB in place of 240 MB. Without a GPU, the processor does the stitch, and the command shows the reason. To use
+the processor when there is a GPU, use `--gpu off` or set the environment variable `INSTA360_STITCH_NO_GPU` (to any
+value).
 
 ### HDR bracket (external HDR)
 
@@ -286,8 +291,8 @@ the pixel of the frame itself. A block that does not match gets no weight. The r
 - The CLI does the filter on the GPU when there is one (with Vulkan, DirectX 12 or Metal), and shows the name of the
   GPU. The result is the same to the byte as on the processor. An 8K frame takes approximately 55 ms on an RTX 4070 Ti
   and 330 ms on 24 processor threads; with the GPU, 76 frames of 8K took the same time with and without the filter.
-  Without a GPU, the processor does the filter, and the CLI shows the reason. To use the processor when there is a GPU, set the environment
-  variable `INSTA360_STITCH_NO_GPU` (to any value).
+  Without a GPU, the processor does the filter, and the CLI shows the reason. To use the processor when there is a GPU, use `--gpu off`
+  or set the environment variable `INSTA360_STITCH_NO_GPU` (to any value).
 - It needs approximately 7 frames of memory, on the processor and on the GPU. On the processor it is slow at 8K: on
   12 cores, 63 frames of 8K took 13 s without the filter and 27 s with it. The CLI uses the threads of `--threads`.
 

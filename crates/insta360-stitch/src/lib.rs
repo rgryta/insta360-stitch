@@ -73,6 +73,32 @@ pub use trailer::{
 };
 pub use video::{FrameFlow, FrameFusion, FrameRotation, FrameStitcher};
 
+/// The use of the GPU, as the "Image Processing Acceleration" setting of Insta360 Studio. `Auto` (the default) uses
+/// the GPU when there is one, and the processor when there is no GPU or the GPU cannot do the work. `Off` always uses
+/// the processor. The environment variable `INSTA360_STITCH_NO_GPU` also gives the processor.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GpuMode {
+    #[default]
+    Auto,
+    Off,
+}
+
+impl std::str::FromStr for GpuMode {
+    type Err = Error;
+
+    /// `auto` or `off`.
+    fn from_str(value: &str) -> Result<Self> {
+        match value {
+            "auto" => Ok(GpuMode::Auto),
+            "off" => Ok(GpuMode::Off),
+            other => error::invalid(format!("gpu must be \"auto\" or \"off\", not {other:?}")),
+        }
+    }
+}
+
+/// The reason for the processor when the GPU is off.
+const GPU_OFF: &str = "the GPU is off (gpu option)";
+
 /// The row rotations of a frame for the rolling shutter correction: the first, the last and three rows between.
 /// The rotation changes by less than a degree in one frame, thus 5 rotations are sufficient.
 const ROLLING_SAMPLES: usize = 5;
@@ -87,6 +113,7 @@ pub struct Stitcher {
     photo: std::sync::Mutex<Option<(PhotoKey, PhotoPlan)>>,
     /// For the last full photo: the name of the GPU that stitched it, or why the processor stitched it.
     photo_gpu: std::sync::Mutex<Option<std::result::Result<String, String>>>,
+    gpu: GpuMode,
 }
 
 type PhotoPlan = std::sync::Arc<(LensModel, PhotoSeam)>;
@@ -136,9 +163,12 @@ type OnGpu = (&'static str, GpuPhoto<'static>);
 type OnGpu = std::convert::Infallible;
 
 impl FullPhoto {
-    fn new(source: &Image, model: LensModel) -> Result<Self> {
+    fn new(source: &Image, model: LensModel, mode: GpuMode) -> Result<Self> {
         let seam = PhotoSeam::new(source, &model)?;
-        let gpu = on_gpu(source, &model, &seam);
+        let gpu = match mode {
+            GpuMode::Auto => on_gpu(source, &model, &seam),
+            GpuMode::Off => Err(GPU_OFF.to_string()),
+        };
         Ok(FullPhoto { model, seam, gpu })
     }
 
@@ -234,7 +264,14 @@ impl Stitcher {
             unsupported,
             photo: std::sync::Mutex::new(None),
             photo_gpu: std::sync::Mutex::new(None),
+            gpu: GpuMode::Auto,
         }
+    }
+
+    /// Sets the use of the GPU for the full photos (see [`GpuMode`]). The default is [`GpuMode::Auto`].
+    pub fn with_gpu(mut self, gpu: GpuMode) -> Self {
+        self.gpu = gpu;
+        self
     }
 
     /// The reason why the library cannot stitch the file, or `None`.
@@ -266,7 +303,7 @@ impl Stitcher {
         // A full photo has no next band: it does not need the cache, and the fingerprint of the cache cannot then
         // give it the seam of a different photo.
         if out.len() == source.data.len() {
-            let mut photo = FullPhoto::new(source, self.model(source.height)?)?;
+            let mut photo = FullPhoto::new(source, self.model(source.height)?, self.gpu)?;
             photo.band(source, 0, out)?;
             self.set_photo_gpu(photo.device());
             return Ok(());
@@ -300,7 +337,7 @@ impl Stitcher {
         mut each: impl FnMut(usize, &[u8]) -> std::result::Result<(), E>,
     ) -> std::result::Result<(), E> {
         stitch::check_source(source)?;
-        let mut photo = FullPhoto::new(source, self.model(source.height)?)?;
+        let mut photo = FullPhoto::new(source, self.model(source.height)?, self.gpu)?;
         let (height, row_len) = (source.height, source.width * source.channels);
         let band_rows = band_rows.clamp(1, height);
         let mut buffer = vec![0; band_rows * row_len];

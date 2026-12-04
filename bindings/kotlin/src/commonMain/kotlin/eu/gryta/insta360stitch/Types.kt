@@ -2,6 +2,12 @@ package eu.gryta.insta360stitch
 
 // The value types are Java records on the JVM and Android, thus they are expect classes here.
 
+/**
+ * The use of the GPU, as "Image Processing Acceleration" in Insta360 Studio. [AUTO] uses the GPU when there is one, and
+ * the processor when the GPU cannot do the work. [OFF] always uses the processor. On iOS, the processor does the work.
+ */
+enum class GpuMode { AUTO, OFF }
+
 /** A width and a height in pixels. */
 expect class Size(width: Int, height: Int) {
     val width: Int

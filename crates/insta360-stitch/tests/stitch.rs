@@ -495,6 +495,42 @@ fn a_full_photo_tells_the_gpu_or_the_reason_and_its_bands_are_the_same() {
 }
 
 #[test]
+fn a_full_photo_with_the_gpu_off_is_on_the_processor() {
+    let bytes = trailer(&[
+        record(0x300, &imu_samples(2, 1000, [0, 0, -1024], 1_000_000)),
+        metadata(&[field_bytes(5, OFFSET.as_bytes())]),
+    ]);
+    let (width, height) = (512, 256);
+    let data: Vec<u8> = (0..width * height * 3)
+        .map(|i| ((i * 13) % 251) as u8)
+        .collect();
+    let image = Image {
+        width,
+        height,
+        channels: 3,
+        data: &data,
+    };
+    let off = Stitcher::new(parse_trailer(&bytes).unwrap()).with_gpu(GpuMode::Off);
+    let whole = off.photo(&image, None).unwrap();
+    assert_eq!(
+        off.photo_gpu(),
+        Some(Err("the GPU is off (gpu option)".to_string()))
+    );
+    // The processor gives the same bytes as two bands, which are always on the processor.
+    let mut bands = off.photo(&image, Some((0, 100))).unwrap();
+    bands.extend(off.photo(&image, Some((100, height - 100))).unwrap());
+    assert!(whole == bands);
+}
+
+#[test]
+fn the_gpu_mode_is_auto_or_off() {
+    assert_eq!("auto".parse::<GpuMode>().unwrap(), GpuMode::Auto);
+    assert_eq!("off".parse::<GpuMode>().unwrap(), GpuMode::Off);
+    assert!("on".parse::<GpuMode>().is_err());
+    assert_eq!(GpuMode::default(), GpuMode::Auto);
+}
+
+#[test]
 fn a_stitcher_can_take_the_level_from_the_trailer_of_another_photo() {
     let make = |gravity| {
         let bytes = trailer(&[

@@ -217,6 +217,9 @@ impl Gpu {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("denoise"),
             required_limits: need,
+            // As the photo stitch: the default allocator keeps large blocks, and an integrated GPU takes them from the
+            // main memory.
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..Default::default()
         }))
         .map_err(|e| Fail::Failed(e.to_string()))?;

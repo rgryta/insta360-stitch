@@ -33,6 +33,7 @@ use std::collections::VecDeque;
 use rayon::prelude::*;
 
 use crate::error::{invalid, Result};
+use crate::GpuMode;
 
 #[cfg(feature = "gpu")]
 mod gpu;
@@ -696,10 +697,26 @@ impl Denoiser {
         strength: f32,
         settings: Option<DenoiseSettings>,
     ) -> Result<Denoiser> {
+        Denoiser::with_gpu(width, height, strength, settings, GpuMode::Auto)
+    }
+
+    /// As [`Denoiser::with_strength`], with the use of the GPU (see [`GpuMode`]).
+    pub fn with_gpu(
+        width: usize,
+        height: usize,
+        strength: f32,
+        settings: Option<DenoiseSettings>,
+        gpu: GpuMode,
+    ) -> Result<Denoiser> {
         if !(strength > 0.0 && strength <= 16.0) {
             return invalid("the strength of the denoise must be more than 0 and at most 16");
         }
-        Denoiser::with_settings(width, height, settings.unwrap_or_default().scaled(strength))
+        Denoiser::build(
+            width,
+            height,
+            settings.unwrap_or_default().scaled(strength),
+            gpu,
+        )
     }
 
     /// A denoise for frames of `width` x `height` pixels with `settings`. With the feature `gpu`, it runs on the GPU
@@ -709,6 +726,15 @@ impl Denoiser {
         width: usize,
         height: usize,
         settings: DenoiseSettings,
+    ) -> Result<Denoiser> {
+        Denoiser::build(width, height, settings, GpuMode::Auto)
+    }
+
+    fn build(
+        width: usize,
+        height: usize,
+        settings: DenoiseSettings,
+        mode: GpuMode,
     ) -> Result<Denoiser> {
         if width < 4 * BLOCK
             || height < 4 * BLOCK
@@ -721,7 +747,9 @@ impl Denoiser {
             return invalid(format!("the denoise settings are not valid: {settings:?}"));
         }
         #[cfg(feature = "gpu")]
-        let (gpu, gpu_reason) = if std::env::var_os("INSTA360_STITCH_NO_GPU").is_some() {
+        let (gpu, gpu_reason) = if mode == GpuMode::Off {
+            (None, Some(crate::GPU_OFF.to_string()))
+        } else if std::env::var_os("INSTA360_STITCH_NO_GPU").is_some() {
             (None, Some("INSTA360_STITCH_NO_GPU is set".to_string()))
         } else {
             match gpu::Gpu::new(
@@ -736,7 +764,10 @@ impl Denoiser {
             }
         };
         #[cfg(not(feature = "gpu"))]
-        let gpu_reason = Some("the library is built without the feature gpu".to_string());
+        let gpu_reason = Some(match mode {
+            GpuMode::Off => crate::GPU_OFF.to_string(),
+            GpuMode::Auto => "the library is built without the feature gpu".to_string(),
+        });
         Ok(Denoiser {
             width,
             height,
@@ -1239,6 +1270,14 @@ mod tests {
             denoiser.gpu_reason()
         );
         assert_ne!(denoiser.gpu().is_some(), denoiser.gpu_reason().is_some());
+    }
+
+    #[test]
+    fn the_denoiser_with_the_gpu_off_uses_the_processor() {
+        let denoiser = Denoiser::with_gpu(64, 64, 1.0, None, GpuMode::Off).unwrap();
+        assert!(denoiser.gpu().is_none());
+        assert_eq!(denoiser.gpu_reason(), Some(crate::GPU_OFF));
+        assert!(Denoiser::with_gpu(64, 64, 0.0, None, GpuMode::Off).is_err());
     }
 
     #[test]

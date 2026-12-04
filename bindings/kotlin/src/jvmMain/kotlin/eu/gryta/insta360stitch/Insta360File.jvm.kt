@@ -10,17 +10,23 @@ actual class Insta360File private constructor(value: Long) : Insta360FileBase(va
     // The same forms are in androidMain/Insta360File.android.kt: change both. Java needs them on this class.
     actual companion object {
         @JvmSynthetic
-        actual suspend fun open(path: String): Insta360File = withContext(Dispatchers.IO) { openBlocking(path) }
+        actual suspend fun open(path: String, gpu: GpuMode): Insta360File =
+            withContext(Dispatchers.IO) { openBlocking(path, gpu) }
 
         /** See the `suspend` form. */
         @JvmStatic
         @JvmName("open")
+        @JvmOverloads
         @Throws(IOException::class)
-        fun openBlocking(path: String): Insta360File = Insta360File(Native.open(path))
+        fun openBlocking(path: String, gpu: GpuMode = GpuMode.AUTO): Insta360File =
+            Insta360File(Native.open(path, gpu == GpuMode.OFF))
 
         @JvmStatic
         @JvmOverloads
-        fun openAsync(path: String, executor: Executor = defaultExecutor): CompletableFuture<Insta360File> =
-            CompletableFuture.supplyAsync({ openBlocking(path) }, executor)
+        fun openAsync(
+            path: String,
+            executor: Executor = defaultExecutor,
+            gpu: GpuMode = GpuMode.AUTO,
+        ): CompletableFuture<Insta360File> = CompletableFuture.supplyAsync({ openBlocking(path, gpu) }, executor)
     }
 }

@@ -1,4 +1,5 @@
 from os import PathLike
+from typing import Literal
 
 from typing_extensions import Buffer
 
@@ -14,15 +15,19 @@ class UnsupportedError(ValueError):
 class Insta360File:
     """An Insta360 .insp or .insv file. The constructor reads its trailer."""
 
-    def __init__(self, path: str | PathLike[str]) -> None:
+    def __init__(self, path: str | PathLike[str], *, gpu: Literal["auto", "off"] = "auto") -> None:
         """Reads the trailer of the file at ``path``.
+
+        ``gpu`` is the use of the GPU for a full photo, as "Image Processing Acceleration" in Insta360 Studio:
+        ``"auto"`` uses the GPU when there is one and the processor when the GPU cannot do the work, ``"off"`` always
+        uses the processor. Another value raises ``ValueError``.
 
         It reads only the records that the stitcher needs, and not the image or video data.
         It raises ``UnsupportedError`` if the file has no Insta360 trailer.
         It raises ``OSError`` if the read operation fails. The constructor releases the GIL.
         """
     @staticmethod
-    async def open_async(path: str | PathLike[str]) -> Insta360File:
+    async def open_async(path: str | PathLike[str], *, gpu: Literal["auto", "off"] = "auto") -> Insta360File:
         """The async form of the constructor. The event loop does not wait while the trailer is read."""
     @property
     def stitchable(self) -> bool:
@@ -54,8 +59,8 @@ class Insta360File:
         the first full photo. A band (``stitch_photo_band``) is always stitched on the processor."""
     @property
     def photo_gpu_reason(self) -> str | None:
-        """Why the processor stitched the last full photo (no GPU, a photo that the GPU cannot stitch, or
-        ``INSTA360_STITCH_NO_GPU``), or ``None`` when a GPU stitched it or before the first full photo."""
+        """Why the processor stitched the last full photo (no GPU, a photo that the GPU cannot stitch, ``gpu="off"``
+        or ``INSTA360_STITCH_NO_GPU``), or ``None`` when a GPU stitched it or before the first full photo."""
     @property
     def preview_size(self) -> tuple[int, int] | None:
         """The width and height of the preview, or ``None`` if the trailer has no preview."""
@@ -133,13 +138,19 @@ class Denoiser:
     """
 
     def __init__(
-        self, width: int, height: int, strength: float = 1.0, settings: tuple[float, int] | None = None
+        self,
+        width: int,
+        height: int,
+        strength: float = 1.0,
+        settings: tuple[float, int] | None = None,
+        *,
+        gpu: Literal["auto", "off"] = "auto",
     ) -> None:
         """A denoise for frames of ``width`` x ``height`` pixels (even, at least 64).
 
         ``settings`` (from ``Insta360File.denoise_settings``) is the setting of Studio; without it, a fixed setting
-        near Studio for a normal 8K video. ``strength`` multiplies the knee and the limit of the filter. It raises
-        ``ValueError`` for a wrong size, strength or setting.
+        near Studio for a normal 8K video. ``strength`` multiplies the knee and the limit of the filter. ``gpu`` is as
+        in ``Insta360File``. It raises ``ValueError`` for a wrong size, strength, setting or ``gpu``.
         """
     @property
     def frame_bytes(self) -> int:
@@ -149,7 +160,8 @@ class Denoiser:
         """The name of the GPU that filters the frames, or ``None`` when the processor filters them."""
     @property
     def gpu_reason(self) -> str | None:
-        """Why the processor filters the frames (no GPU, a GPU that cannot do it, or ``INSTA360_STITCH_NO_GPU``),
+        """Why the processor filters the frames (no GPU, a GPU that cannot do it, ``gpu="off"`` or
+        ``INSTA360_STITCH_NO_GPU``),
         or ``None`` when a GPU filters them."""
     def push(self, frame: Buffer) -> bytes | None:
         """Adds the next frame. Gives the filtered frame when one is ready, else ``None``. Releases the GIL."""
