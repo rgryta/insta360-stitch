@@ -665,6 +665,294 @@ fn sample(plane: &[u8], size: usize, u: f32, v: f32) -> f32 {
         + (p(x, y1) * (1.0 - fx) + p(x1, y1) * fx) * fy
 }
 
+/// PROTOTYPE: the video stitch on the GPU (see video.wgsl).
+#[cfg(feature = "gpu")]
+pub struct GpuVideo {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    pipelines: [wgpu::ComputePipeline; 4],
+    src: wgpu::Buffer,
+    frame: wgpu::Buffer,
+    out: wgpu::Buffer,
+    read: wgpu::Buffer,
+    bind: wgpu::BindGroup,
+}
+
+/// PROTOTYPE: the most row rotations of a lens on the GPU.
+#[cfg(feature = "gpu")]
+const GPU_ROWS: usize = 64;
+#[cfg(feature = "gpu")]
+const MAP: usize = 200 * 100;
+#[cfg(feature = "gpu")]
+const F_MAPS: usize = 16;
+
+#[cfg(feature = "gpu")]
+impl FrameStitcher {
+    /// PROTOTYPE: a GPU for the frames of this stitcher.
+    pub fn gpu_video(&self) -> Result<GpuVideo> {
+        let fail = |e: &dyn std::fmt::Display| crate::Error::Unsupported(e.to_string());
+        let Some(blend) = &self.model.blend else {
+            return unsupported("the GPU needs the seam blend");
+        };
+        // The table: the head as in photo_gpu.rs, the grid angles, the alpha map and the lens masks.
+        let model = &self.model;
+        let mut t = vec![0f32; 128];
+        let mut put = |at: usize, m: &Mat3| {
+            for (r, row) in m.iter().enumerate() {
+                for (c, v) in row.iter().enumerate() {
+                    t[at + 3 * r + c] = *v as f32;
+                }
+            }
+        };
+        put(9, &model.lenses[0].rotation);
+        put(18, &model.lenses[1].rotation);
+        for (l, lens) in model.lenses.iter().enumerate() {
+            t[27 + 2 * l] = lens.cx as f32;
+            t[28 + 2 * l] = lens.cy as f32;
+            t[33 + l] = lens.radius as f32;
+        }
+        t[31] = model.half_fov as f32;
+        t[32] = blend.size as f32;
+        let c = model.coefficients;
+        for (k, v) in c.iter().enumerate() {
+            t[35 + k] = *v as f32;
+        }
+        let f = model.half_fov;
+        t[40] = (c[0] + f * (c[1] + f * (c[2] + f * (c[3] + f * c[4])))) as f32;
+        let mei = model.lenses[0].mei.zip(model.lenses[1].mei);
+        if let Some(meis) = mei {
+            for (l, m) in [meis.0, meis.1].iter().enumerate() {
+                let at = 48 + 16 * l;
+                t[at] = m.xi as f32;
+                t[at + 1] = m.fx as f32;
+                t[at + 2] = m.fy as f32;
+                for (k, d) in m.distortion.iter().enumerate() {
+                    t[at + 3 + k] = *d as f32;
+                }
+            }
+        }
+        t[80] = if mei.is_some() { 1.0 } else { 0.0 };
+        for (sn, cs) in &self.grid_cols {
+            t.extend([*sn as f32, *cs as f32]);
+        }
+        for (sn, cs) in &self.grid_rows {
+            t.extend([*sn as f32, *cs as f32]);
+        }
+        t.extend_from_slice(&blend.alpha);
+        t.extend_from_slice(&blend.mask[0]);
+        t.extend_from_slice(&blend.mask[1]);
+
+        let (adapter, _) = crate::gpu::adapter(false).map_err(|e| fail(&e))?;
+        let limits = adapter.limits();
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("video"),
+            required_limits: limits,
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            ..Default::default()
+        }))
+        .map_err(|e| fail(&e))?;
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("video"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("video.wgsl").into()),
+        });
+        let storage = |binding: u32, read_only: bool| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("video"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                storage(1, true),
+                storage(2, false),
+                storage(3, false),
+                storage(4, false),
+                storage(5, true),
+                storage(6, true),
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("video"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipelines = ["make_grid", "make_cells", "luma", "chroma"].map(|entry| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&pipeline_layout),
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        });
+        let buffer = |label: &str, size: usize, usage: wgpu::BufferUsages| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: size.next_multiple_of(4) as u64,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let input = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
+        let gw = self.grid_cols.len();
+        let gh = self.grid_rows.len();
+        let params = buffer("params", 32, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+        let values: Vec<u8> = [self.width, self.height(), self.lens_size, self.step, gw, gh, 0, 0]
+            .iter()
+            .flat_map(|&v| (v as u32).to_le_bytes())
+            .collect();
+        queue.write_buffer(&params, 0, &values);
+        let src = buffer("src", self.input_frame_bytes(), input);
+        let grid = buffer("grid", gw * gh * 13 * 4, wgpu::BufferUsages::STORAGE);
+        let cells = buffer("cells", gw * gh * 4, wgpu::BufferUsages::STORAGE);
+        let table = buffer("table", t.len() * 4, input);
+        let bytes: Vec<u8> = t.iter().flat_map(|v| v.to_le_bytes()).collect();
+        queue.write_buffer(&table, 0, &bytes);
+        let frame = buffer("frame", (F_MAPS + 10 * MAP + 18 * GPU_ROWS) * 4, input);
+        let out = buffer("out", self.output_frame_bytes(), wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+        let read = buffer("read", self.output_frame_bytes(), wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("video"),
+            layout: &layout,
+            entries: &[&params, &src, &grid, &cells, &out, &table, &frame]
+                .iter()
+                .enumerate()
+                .map(|(binding, buffer)| wgpu::BindGroupEntry {
+                    binding: binding as u32,
+                    resource: buffer.as_entire_binding(),
+                })
+                .collect::<Vec<_>>(),
+        });
+        Ok(GpuVideo { device, queue, pipelines, src, frame, out, read, bind })
+    }
+
+    /// PROTOTYPE: as `stitch_yuv420_full`, on the GPU.
+    pub fn stitch_yuv420_gpu(
+        &self,
+        gpu: &GpuVideo,
+        rotation: &FrameRotation,
+        flow: Option<&FrameFlow>,
+        fusion: Option<&FrameFusion>,
+        src: &[u8],
+        out: &mut [u8],
+    ) -> Result<()> {
+        let t0 = std::time::Instant::now();
+        if rotation.rows.iter().any(|r| r.len() == 1 || r.len() > GPU_ROWS) {
+            return invalid("PROTOTYPE: 0 or 2 to 64 row rotations");
+        }
+        let seam = flow.and_then(|flow| {
+            let strips = self
+                .strips
+                .get_or_init(|| Strips::new(&self.model, self.lens_size as f64));
+            Some(SeamFlow::from_flows(&self.model, strips.as_ref()?, &flow.0))
+        });
+        let mut f = vec![0f32; F_MAPS];
+        for (r, row) in rotation.centre.iter().enumerate() {
+            for (c, v) in row.iter().enumerate() {
+                f[3 * r + c] = *v as f32;
+            }
+        }
+        f[9] = rotation.rows[0].len() as f32;
+        f[10] = rotation.rows[1].len() as f32;
+        f[11] = if seam.is_some() { 1.0 } else { 0.0 };
+        f[12] = if fusion.is_some() { 1.0 } else { 0.0 };
+        match &seam {
+            Some(seam) => {
+                let (du, dv) = seam.planes();
+                for l in 0..2 {
+                    f.extend_from_slice(&du[l]);
+                    f.extend_from_slice(&dv[l]);
+                }
+            }
+            None => f.extend(std::iter::repeat_n(0.0, 4 * MAP)),
+        }
+        match fusion {
+            Some(fusion) => {
+                for gain in &fusion.0.gain {
+                    f.extend(gain.iter().flatten());
+                }
+            }
+            None => f.extend(std::iter::repeat_n(1.0, 6 * MAP)),
+        }
+        for m in rotation.rows.iter().flatten() {
+            f.extend(m.iter().flatten().map(|v| *v as f32));
+        }
+        let q = &gpu.queue;
+        let bytes: Vec<u8> = f.iter().flat_map(|v| v.to_le_bytes()).collect();
+        q.write_buffer(&gpu.frame, 0, &bytes);
+        let mut padded;
+        let src = if src.len().is_multiple_of(4) {
+            src
+        } else {
+            padded = src.to_vec();
+            padded.resize(src.len().next_multiple_of(4), 0);
+            &padded
+        };
+        q.write_buffer(&gpu.src, 0, src);
+        let t1 = std::time::Instant::now();
+        let (w, h) = (self.width, self.height());
+        let (gw, gh) = (self.grid_cols.len(), self.grid_rows.len());
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_bind_group(0, &gpu.bind, &[]);
+            let groups = [
+                ((gw * gh).div_ceil(64), 1),
+                (((gw - 1) * (gh - 1)).div_ceil(64), 1),
+                ((w / 4).div_ceil(64), h),
+                ((w / 8).div_ceil(64), h / 2),
+            ];
+            for (pipeline, (x, y)) in gpu.pipelines.iter().zip(groups) {
+                pass.set_pipeline(pipeline);
+                pass.dispatch_workgroups(x as u32, y as u32, 1);
+            }
+        }
+        let len = out.len() as u64;
+        encoder.copy_buffer_to_buffer(&gpu.out, 0, &gpu.read, 0, Some(len));
+        q.submit([encoder.finish()]);
+        let slice = gpu.read.slice(..len);
+        let (send, receive) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = send.send(r);
+        });
+        let lost = |e: &dyn std::fmt::Display| crate::Error::Io(crate::gpu::lost(e));
+        gpu.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| lost(&e))?;
+        receive.recv().map_err(|e| lost(&e))?.map_err(|e| lost(&e))?;
+        let t2 = std::time::Instant::now();
+        out.copy_from_slice(&slice.get_mapped_range().map_err(|e| lost(&e))?);
+        gpu.read.unmap();
+        let t3 = std::time::Instant::now();
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        static T: [AtomicU64; 4] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+        T[0].fetch_add((t1 - t0).as_micros() as u64, Relaxed);
+        T[1].fetch_add((t2 - t1).as_micros() as u64, Relaxed);
+        T[2].fetch_add((t3 - t2).as_micros() as u64, Relaxed);
+        let n = T[3].fetch_add(1, Relaxed) + 1;
+        if n % 40 == 0 {
+            eprintln!("GV n={n} cpu+upload={}ms gpu+wait={}ms copyout={}ms", T[0].load(Relaxed) / n / 1000, T[1].load(Relaxed) / n / 1000, T[2].load(Relaxed) / n / 1000);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1736,6 +1736,10 @@ fn video(
         let radius = if no_seam_flow { 0 } else { FLOW_RADIUS };
         // Studio carries the fusion solve from frame to frame. `pipeline` prepares the frames in order.
         let fusion_history = std::sync::Mutex::new(insta360_stitch::FusionHistory::default());
+        let i116_gpu = match std::env::var_os("I116_GPU") {
+            Some(_) => Some(frames.gpu_video()?),
+            None => None,
+        };
         let started = std::time::Instant::now();
         let count = pipeline(
             decoded,
@@ -1770,6 +1774,16 @@ fn video(
                 let flow = (!flows.is_empty()).then(|| FrameFlow::mean(&flows));
                 // The frame itself is in the window after the frames before it (fewer at the start).
                 let fusion = frame_itself(near, index, radius).and_then(|p| p.fusion.as_ref());
+                if let Some(gpu) = &i116_gpu {
+                    return Ok(frames.stitch_yuv420_gpu(
+                        gpu,
+                        &rotations[index],
+                        flow.as_ref(),
+                        fusion,
+                        frame,
+                        out,
+                    )?);
+                }
                 Ok(frames.stitch_yuv420_full(
                     &rotations[index],
                     flow.as_ref(),
