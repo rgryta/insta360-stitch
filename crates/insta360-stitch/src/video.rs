@@ -694,7 +694,8 @@ struct Pending {
 }
 
 #[cfg(feature = "gpu")]
-static STAMPS: std::sync::OnceLock<&'static [std::sync::atomic::AtomicU64; 4]> = std::sync::OnceLock::new();
+static STAMPS: std::sync::OnceLock<&'static [std::sync::atomic::AtomicU64; 4]> =
+    std::sync::OnceLock::new();
 
 /// PROTOTYPE: the most row rotations of a lens on the GPU.
 #[cfg(feature = "gpu")]
@@ -765,8 +766,16 @@ impl FrameStitcher {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("video"),
             required_limits: limits,
-            required_features: if std::env::var_os("I116_TS").is_some() { adapter.features() & wgpu::Features::TIMESTAMP_QUERY } else { wgpu::Features::empty() },
-            memory_hints: if std::env::var_os("I116_PERF").is_some() { wgpu::MemoryHints::Performance } else { wgpu::MemoryHints::MemoryUsage },
+            required_features: if std::env::var_os("I116_TS").is_some() {
+                adapter.features() & wgpu::Features::TIMESTAMP_QUERY
+            } else {
+                wgpu::Features::empty()
+            },
+            memory_hints: if std::env::var_os("I116_PERF").is_some() {
+                wgpu::MemoryHints::Performance
+            } else {
+                wgpu::MemoryHints::MemoryUsage
+            },
             ..Default::default()
         }))
         .map_err(|e| fail(&e))?;
@@ -848,16 +857,33 @@ impl FrameStitcher {
         let input = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
         let gw = self.grid_cols.len();
         let gh = self.grid_rows.len();
-        let params = buffer("params", 32, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
-        let values: Vec<u8> = [self.width, self.height(), self.lens_size, self.step, gw, gh, 0, 0]
-            .iter()
-            .flat_map(|&v| (v as u32).to_le_bytes())
-            .collect();
+        let params = buffer(
+            "params",
+            32,
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        );
+        let values: Vec<u8> = [
+            self.width,
+            self.height(),
+            self.lens_size,
+            self.step,
+            gw,
+            gh,
+            0,
+            0,
+        ]
+        .iter()
+        .flat_map(|&v| (v as u32).to_le_bytes())
+        .collect();
         queue.write_buffer(&params, 0, &values);
         let planes = |label: &str, size: usize, layers: u32| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
-                size: wgpu::Extent3d { width: size as u32, height: size as u32, depth_or_array_layers: layers },
+                size: wgpu::Extent3d {
+                    width: size as u32,
+                    height: size as u32,
+                    depth_or_array_layers: layers,
+                },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
@@ -887,29 +913,92 @@ impl FrameStitcher {
         let bytes: Vec<u8> = t.iter().flat_map(|v| v.to_le_bytes()).collect();
         queue.write_buffer(&table, 0, &bytes);
         let frame = buffer("frame", (F_MAPS + 10 * MAP + 18 * GPU_ROWS) * 4, input);
-        let out = buffer("out", self.output_frame_bytes(), wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
-        let read = [0, 1].map(|_| buffer("read", self.output_frame_bytes() + 64, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST));
-        let stamps = device.features().contains(wgpu::Features::TIMESTAMP_QUERY).then(|| {
-            let set = device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("stamps"), ty: wgpu::QueryType::Timestamp, count: 8 });
-            (set, buffer("resolve", 64, wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC))
+        let out = buffer(
+            "out",
+            self.output_frame_bytes(),
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        );
+        let read = [0, 1].map(|_| {
+            buffer(
+                "read",
+                self.output_frame_bytes() + 64,
+                wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            )
         });
+        let stamps = device
+            .features()
+            .contains(wgpu::Features::TIMESTAMP_QUERY)
+            .then(|| {
+                let set = device.create_query_set(&wgpu::QuerySetDescriptor {
+                    label: Some("stamps"),
+                    ty: wgpu::QueryType::Timestamp,
+                    count: 8,
+                });
+                (
+                    set,
+                    buffer(
+                        "resolve",
+                        64,
+                        wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                    ),
+                )
+            });
         eprintln!("GV timestamps={}", stamps.is_some());
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("video"),
             layout: &layout,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: params.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&luma_view) },
-                wgpu::BindGroupEntry { binding: 2, resource: grid.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 3, resource: cells.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 4, resource: out.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 5, resource: table.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 6, resource: frame.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&chroma_view) },
-                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(&edge) },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: params.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&luma_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: grid.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: cells.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: out.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: table.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: frame.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(&chroma_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: wgpu::BindingResource::Sampler(&edge),
+                },
             ],
         });
-        Ok(GpuVideo { device, queue, pipelines, luma, chroma, frame, out, read, bind, stamps, pending: Default::default() })
+        Ok(GpuVideo {
+            device,
+            queue,
+            pipelines,
+            luma,
+            chroma,
+            frame,
+            out,
+            read,
+            bind,
+            stamps,
+            pending: Default::default(),
+        })
     }
 
     /// PROTOTYPE: as `stitch_yuv420_full`, on the GPU.
@@ -925,7 +1014,11 @@ impl FrameStitcher {
         out: Vec<u8>,
     ) -> Result<Option<Vec<u8>>> {
         let t0 = std::time::Instant::now();
-        if rotation.rows.iter().any(|r| r.len() == 1 || r.len() > GPU_ROWS) {
+        if rotation
+            .rows
+            .iter()
+            .any(|r| r.len() == 1 || r.len() > GPU_ROWS)
+        {
             return invalid("PROTOTYPE: 0 or 2 to 64 row rotations");
         }
         if !self.width.is_multiple_of(8) || !self.height().is_multiple_of(2) {
@@ -977,19 +1070,45 @@ impl FrameStitcher {
         let luma = size * size;
         let put = |texture: &wgpu::Texture, data: &[u8], size: usize, layers: usize| {
             q.write_texture(
-                wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
                 data,
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size as u32), rows_per_image: Some(size as u32) },
-                wgpu::Extent3d { width: size as u32, height: size as u32, depth_or_array_layers: layers as u32 },
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(size as u32),
+                    rows_per_image: Some(size as u32),
+                },
+                wgpu::Extent3d {
+                    width: size as u32,
+                    height: size as u32,
+                    depth_or_array_layers: layers as u32,
+                },
             );
         };
         put(&gpu.luma, &src[..2 * luma], size, 2);
         put(&gpu.chroma, &src[2 * luma..3 * luma], size / 2, 4);
         let t1 = std::time::Instant::now();
-        static V: [std::sync::atomic::AtomicU64; 3] = [std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)];
-        V[0].fetch_add((ta - t0).as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
-        V[1].fetch_add((tb - ta).as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
-        V[2].fetch_add((t1 - tb).as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+        static V: [std::sync::atomic::AtomicU64; 3] = [
+            std::sync::atomic::AtomicU64::new(0),
+            std::sync::atomic::AtomicU64::new(0),
+            std::sync::atomic::AtomicU64::new(0),
+        ];
+        V[0].fetch_add(
+            (ta - t0).as_micros() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        V[1].fetch_add(
+            (tb - ta).as_micros() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        V[2].fetch_add(
+            (t1 - tb).as_micros() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let (w, h) = (self.width, self.height());
         let (gw, gh) = (self.grid_cols.len(), self.grid_rows.len());
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -999,17 +1118,26 @@ impl FrameStitcher {
             ((w / 8).div_ceil(64), h / 2),
         ];
         for (k, (pipeline, (x, y))) in gpu.pipelines.iter().zip(groups).enumerate() {
-            let timestamp_writes = gpu.stamps.as_ref().map(|(set, _)| wgpu::ComputePassTimestampWrites {
-                query_set: set,
-                beginning_of_pass_write_index: Some(2 * k as u32),
-                end_of_pass_write_index: Some(2 * k as u32 + 1),
+            let timestamp_writes =
+                gpu.stamps
+                    .as_ref()
+                    .map(|(set, _)| wgpu::ComputePassTimestampWrites {
+                        query_set: set,
+                        beginning_of_pass_write_index: Some(2 * k as u32),
+                        end_of_pass_write_index: Some(2 * k as u32 + 1),
+                    });
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: None,
+                timestamp_writes,
             });
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: None, timestamp_writes });
             pass.set_bind_group(0, &gpu.bind, &[]);
             pass.set_pipeline(pipeline);
             pass.dispatch_workgroups(x as u32, y as u32, 1);
         }
-        let mut pending = gpu.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut pending = gpu
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let slot = pending.as_ref().map_or(0, |p| 1 - p.slot);
         let read = &gpu.read[slot];
         let len = out.len() as u64;
@@ -1024,28 +1152,53 @@ impl FrameStitcher {
             let _ = send.send(r);
         });
         let t2 = std::time::Instant::now();
-        let earlier = pending.replace(Pending { slot, out, submission, mapped });
+        let earlier = pending.replace(Pending {
+            slot,
+            out,
+            submission,
+            mapped,
+        });
         let done = earlier.map(|p| self.collect_gpu(gpu, p)).transpose()?;
         use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
         static T: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
         T[0].fetch_add((t1 - t0).as_micros() as u64, Relaxed);
         T[1].fetch_add((t2 - t1).as_micros() as u64, Relaxed);
         let n = T[2].fetch_add(1, Relaxed) + 1;
-        if n % 40 == 0 {
-            eprintln!("GV seam={}ms frame={}ms src={}ms", V[0].load(Relaxed) / n / 1000, V[1].load(Relaxed) / n / 1000, V[2].load(Relaxed) / n / 1000);
+        if n.is_multiple_of(40) {
+            eprintln!(
+                "GV seam={}ms frame={}ms src={}ms",
+                V[0].load(Relaxed) / n / 1000,
+                V[1].load(Relaxed) / n / 1000,
+                V[2].load(Relaxed) / n / 1000
+            );
             if let Some(k) = STAMPS.get() {
                 let ms = |i: usize| k[i].load(Relaxed) as f64 / n as f64 / 1e6;
-                eprintln!("GV kernels grid={:.1}ms cells={:.1}ms stitch={:.1}ms", ms(0), ms(1), ms(2));
+                eprintln!(
+                    "GV kernels grid={:.1}ms cells={:.1}ms stitch={:.1}ms",
+                    ms(0),
+                    ms(1),
+                    ms(2)
+                );
             }
             let c = |i: usize| COLLECT[i].load(Relaxed) / n / 1000;
-            eprintln!("GV n={n} cpu+upload={}ms submit={}ms wait={}ms copyout={}ms", T[0].load(Relaxed) / n / 1000, T[1].load(Relaxed) / n / 1000, c(0), c(1));
+            eprintln!(
+                "GV n={n} cpu+upload={}ms submit={}ms wait={}ms copyout={}ms",
+                T[0].load(Relaxed) / n / 1000,
+                T[1].load(Relaxed) / n / 1000,
+                c(0),
+                c(1)
+            );
         }
         Ok(done)
     }
 
     /// PROTOTYPE: the output of the last frame of [`Self::stitch_yuv420_gpu`].
     pub fn finish_gpu(&self, gpu: &GpuVideo) -> Result<Option<Vec<u8>>> {
-        let pending = gpu.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        let pending = gpu
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         pending.map(|p| self.collect_gpu(gpu, p)).transpose()
     }
 
@@ -1055,9 +1208,15 @@ impl FrameStitcher {
         let t0 = std::time::Instant::now();
         let lost = |e: &dyn std::fmt::Display| crate::Error::Io(crate::gpu::lost(e));
         gpu.device
-            .poll(wgpu::PollType::Wait { submission_index: Some(p.submission), timeout: None })
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(p.submission),
+                timeout: None,
+            })
             .map_err(|e| lost(&e))?;
-        p.mapped.recv().map_err(|e| lost(&e))?.map_err(|e| lost(&e))?;
+        p.mapped
+            .recv()
+            .map_err(|e| lost(&e))?
+            .map_err(|e| lost(&e))?;
         let t1 = std::time::Instant::now();
         let mut out = p.out;
         let read = &gpu.read[p.slot];
@@ -1067,11 +1226,17 @@ impl FrameStitcher {
             out.copy_from_slice(&mapped[..len]);
             if gpu.stamps.is_some() {
                 let at = len.next_multiple_of(8);
-                let tick = |i: usize| u64::from_le_bytes(mapped[at + 8 * i..at + 8 * i + 8].try_into().unwrap());
+                let tick = |i: usize| {
+                    u64::from_le_bytes(mapped[at + 8 * i..at + 8 * i + 8].try_into().unwrap())
+                };
                 let period = gpu.queue.get_timestamp_period() as f64;
-                static K: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+                static K: [std::sync::atomic::AtomicU64; 4] =
+                    [const { std::sync::atomic::AtomicU64::new(0) }; 4];
                 for (k, total) in K.iter().enumerate().take(3) {
-                    total.fetch_add((tick(2 * k + 1).saturating_sub(tick(2 * k)) as f64 * period) as u64, Relaxed);
+                    total.fetch_add(
+                        (tick(2 * k + 1).saturating_sub(tick(2 * k)) as f64 * period) as u64,
+                        Relaxed,
+                    );
                 }
                 STAMPS.get_or_init(|| &K);
             }
@@ -1084,7 +1249,8 @@ impl FrameStitcher {
 }
 
 #[cfg(feature = "gpu")]
-static COLLECT: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+static COLLECT: [std::sync::atomic::AtomicU64; 2] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
 #[cfg(test)]
 mod tests {

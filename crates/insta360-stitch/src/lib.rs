@@ -71,9 +71,9 @@ pub use trailer::{
     Imu, Preview, Trailer, SUB_MEDIA_TYPE_BULLET_TIME, SUB_MEDIA_TYPE_PURE_VIDEO,
     SUB_MEDIA_TYPE_TIME_SHIFT, TAIL_LENGTH,
 };
-pub use video::{FrameFlow, FrameFusion, FrameRotation, FrameStitcher};
 #[cfg(feature = "gpu")]
 pub use video::GpuVideo;
+pub use video::{FrameFlow, FrameFusion, FrameRotation, FrameStitcher};
 
 /// The use of the GPU, as the "Image Processing Acceleration" setting of Insta360 Studio. `Auto` (the default) uses
 /// the GPU when there is one, and the processor when there is no GPU or the GPU cannot do the work. `Off` always uses

@@ -1165,8 +1165,14 @@ fn read_frames(
         let t = std::time::Instant::now();
         let r = source.read_exact(&mut buffer);
         wread += t.elapsed().as_micros();
-        if count > 0 && count % 119 == 0 { eprintln!("
-READER n={count} wait_free={}ms read={}ms", wfree / count as u128 / 1000, wread / count as u128 / 1000); }
+        if count > 0 && count.is_multiple_of(119) {
+            eprintln!(
+                "
+READER n={count} wait_free={}ms read={}ms",
+                wfree / count as u128 / 1000,
+                wread / count as u128 / 1000
+            );
+        }
         match r {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => break,
@@ -1345,17 +1351,29 @@ fn pipeline_lagged<P: Send>(
         }
         // PROTOTYPE: where the loop waits (micro s): output buffer, stitch, prepare after the stitch, serial prepare, frames.
         let lt: [std::sync::atomic::AtomicU64; 5] = Default::default();
-        let add = |k: usize, t: std::time::Instant| { lt[k].fetch_add(t.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed); };
+        let add = |k: usize, t: std::time::Instant| {
+            lt[k].fetch_add(
+                t.elapsed().as_micros() as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+        };
         let send = |frame: Vec<u8>, out: Option<Vec<u8>>, index: usize| -> Result<()> {
             free_in_tx.send(frame).ok();
             if let Some(out) = out {
                 done_tx.send(out)?;
             }
-            if (index + 1) % 40 == 0 {
+            if (index + 1).is_multiple_of(40) {
                 let n = (index + 1) as u64;
                 let v = |k: usize| lt[k].load(std::sync::atomic::Ordering::Relaxed) / n / 1000;
-                eprintln!("
-LOOP n={n} wait_out={}ms stitch={}ms wait_prepare={}ms prepare_serial={}ms wait_frame={}ms", v(0), v(1), v(2), v(3), v(4));
+                eprintln!(
+                    "
+LOOP n={n} wait_out={}ms stitch={}ms wait_prepare={}ms prepare_serial={}ms wait_frame={}ms",
+                    v(0),
+                    v(1),
+                    v(2),
+                    v(3),
+                    v(4)
+                );
             }
             if (index + 1).is_multiple_of(30) {
                 let fps = (index + 1) as f64 / started.elapsed().as_secs_f64();
@@ -1836,16 +1854,31 @@ fn video(
                 // The frame itself is in the window after the frames before it (fewer at the start).
                 let fusion = frame_itself(near, index, radius).and_then(|p| p.fusion.as_ref());
                 if let Some(gpu) = &i116_gpu {
-                    let done = frames.stitch_yuv420_gpu(gpu, &rotations[index], flow.as_ref(), fusion, frame, out)?;
+                    let done = frames.stitch_yuv420_gpu(
+                        gpu,
+                        &rotations[index],
+                        flow.as_ref(),
+                        fusion,
+                        frame,
+                        out,
+                    )?;
                     return Ok(if lag { done } else { frames.finish_gpu(gpu)? });
                 }
-                frames.stitch_yuv420_full(&rotations[index], flow.as_ref(), fusion, frame, &mut out)?;
+                frames.stitch_yuv420_full(
+                    &rotations[index],
+                    flow.as_ref(),
+                    fusion,
+                    frame,
+                    &mut out,
+                )?;
                 Ok(Some(out))
             },
-            || Ok(match &i116_gpu {
-                Some(gpu) => frames.finish_gpu(gpu)?,
-                None => None,
-            }),
+            || {
+                Ok(match &i116_gpu {
+                    Some(gpu) => frames.finish_gpu(gpu)?,
+                    None => None,
+                })
+            },
         );
         // Stop the decoder if the stitch stopped early. Its exit status is then not an error.
         let count = match count {
