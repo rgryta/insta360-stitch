@@ -33,7 +33,7 @@ struct Cli {
     /// these threads (with 1 thread, the video uses 2). The JPEG encode of a photo uses one more thread
     #[arg(long, global = true, value_parser = clap::value_parser!(u16).range(1..))]
     threads: Option<u16>,
-    /// The use of the GPU for the photo stitch and the denoise of a video, as "Image Processing Acceleration" in
+    /// The use of the GPU for the photo stitch, the video stitch and the denoise, as "Image Processing Acceleration" in
     /// Insta360 Studio. `auto` uses the GPU when there is one, and the processor when the GPU cannot do the work. `off`
     /// always uses the processor
     #[arg(long, global = true, value_enum, default_value_t = GpuArg::Auto)]
@@ -1257,25 +1257,29 @@ impl<W: Write> Write for DenoiseWriter<W> {
 /// `prepare(frame)` makes the data of each frame (the seam flow). `window` has the data of the frames
 /// n - `radius` to n + `radius` (fewer at the start and the end). With a radius, the data of frame n + radius + 1
 /// is made on a second thread while frame n is stitched; thus, the pipeline keeps radius + 4 input frames, not 2.
+/// `stitch` gets the output buffer of its frame and gives the output of the oldest frame that is done, if any: at most
+/// `lag` calls later (the GPU stitch is one call late). After the last frame, `finish` gives the rest.
+#[allow(clippy::too_many_arguments)]
 fn pipeline<P: Send>(
     decoded: impl Read + Send,
     mut encoded: impl Write + Send,
     (in_bytes, out_bytes): (usize, usize),
     limit: usize,
-    radius: usize,
+    (radius, lag): (usize, usize),
     prepare: impl Fn(&[u8]) -> insta360_stitch::Result<P> + Sync,
-    stitch: impl Fn(usize, &[u8], &[&P], &mut [u8]) -> Result<()>,
+    stitch: impl Fn(usize, &[u8], &[&P], Vec<u8>) -> Result<Option<Vec<u8>>>,
+    finish: impl FnOnce() -> Result<Option<Vec<u8>>>,
 ) -> Result<usize> {
     // The frames after the frame that the pipeline stitches, and one buffer for each side in transfer.
     let lookahead = if radius == 0 { 0 } else { radius + 1 };
     let (free_in_tx, free_in) = sync_channel(2 + lookahead);
     let (full_tx, full) = sync_channel(2);
-    let (free_out_tx, free_out) = sync_channel(2);
-    let (done_tx, done) = sync_channel::<Vec<u8>>(2);
+    let (free_out_tx, free_out) = sync_channel(2 + lag);
+    let (done_tx, done) = sync_channel::<Vec<u8>>(2 + lag);
     for _ in 0..2 + lookahead {
         free_in_tx.send(Vec::new())?;
     }
-    for _ in 0..2 {
+    for _ in 0..2 + lag {
         free_out_tx.send(vec![0u8; out_bytes])?;
     }
     let started = std::time::Instant::now();
@@ -1306,9 +1310,11 @@ fn pipeline<P: Send>(
                 .filter_map(|i| i.checked_sub(first).and_then(|i| data.get(i)))
                 .collect()
         }
-        let send = |frame: Vec<u8>, out: Vec<u8>, index: usize| -> Result<()> {
+        let send = |frame: Vec<u8>, out: Option<Vec<u8>>, index: usize| -> Result<()> {
             free_in_tx.send(frame).ok();
-            done_tx.send(out)?;
+            if let Some(out) = out {
+                done_tx.send(out)?;
+            }
             if (index + 1).is_multiple_of(30) {
                 let fps = (index + 1) as f64 / started.elapsed().as_secs_f64();
                 eprint!("\rframe {}/{limit} ({fps:.1} fps)", index + 1);
@@ -1319,14 +1325,14 @@ fn pipeline<P: Send>(
             held.push_back(frame);
             let newest = held.back().ok_or("no frame")?;
             let next = if lookahead > 0 && held.len() > lookahead {
-                let mut out = free_out.recv()?;
+                let out = free_out.recv()?;
                 let near = window(&data, first, index, radius);
                 let (next, stitched) = std::thread::scope(|threads| {
                     let next = threads.spawn(|| prepare(newest));
-                    let stitched = stitch(index, &held[0], &near, &mut out);
+                    let stitched = stitch(index, &held[0], &near, out);
                     (next.join(), stitched)
                 });
-                stitched?;
+                let out = stitched?;
                 send(held.pop_front().ok_or("no frame")?, out, index)?;
                 index += 1;
                 next.map_err(|_| "the seam flow thread panicked")??
@@ -1335,13 +1341,8 @@ fn pipeline<P: Send>(
             };
             data.push_back(next);
             if lookahead == 0 {
-                let mut out = free_out.recv()?;
-                stitch(
-                    index,
-                    &held[0],
-                    &window(&data, first, index, radius),
-                    &mut out,
-                )?;
+                let out = free_out.recv()?;
+                let out = stitch(index, &held[0], &window(&data, first, index, radius), out)?;
                 send(held.pop_front().ok_or("no frame")?, out, index)?;
                 index += 1;
             }
@@ -1352,15 +1353,13 @@ fn pipeline<P: Send>(
         }
         // The end of the stream: the last frames have the data of all frames that exist.
         while let Some(frame) = held.pop_front() {
-            let mut out = free_out.recv()?;
-            stitch(
-                index,
-                &frame,
-                &window(&data, first, index, radius),
-                &mut out,
-            )?;
+            let out = free_out.recv()?;
+            let out = stitch(index, &frame, &window(&data, first, index, radius), out)?;
             send(frame, out, index)?;
             index += 1;
+        }
+        if let Some(out) = finish()? {
+            done_tx.send(out)?;
         }
         drop(done_tx);
         let read = reader.join().map_err(|_| "the decoder thread panicked")??;
@@ -1697,6 +1696,30 @@ fn video(
                 ),
             }
         }
+        #[cfg(feature = "gpu")]
+        let on_gpu = match gpu {
+            GpuMode::Auto => frames.gpu_video().map_err(|e| reason(&e)),
+            GpuMode::Off => Err("--gpu off".to_string()),
+        };
+        #[cfg(feature = "gpu")]
+        let on_gpu = match on_gpu {
+            Ok(on_gpu) => {
+                eprintln!(
+                    "insta360-stitch: video stitch on the GPU ({})",
+                    on_gpu.name()
+                );
+                Some(on_gpu)
+            }
+            Err(reason) => {
+                eprintln!("insta360-stitch: video stitch on the processor ({reason})");
+                None
+            }
+        };
+        // The GPU gives the output of each frame one call later (see `pipeline`).
+        #[cfg(feature = "gpu")]
+        let lag = usize::from(on_gpu.is_some());
+        #[cfg(not(feature = "gpu"))]
+        let lag = 0;
         // The seam flow of the next frame runs on its own threads while the stitch uses the global pool. In one
         // pool, its work waits for the stitch, and the two steps do not overlap.
         let flow_pool = rayon::ThreadPoolBuilder::new()
@@ -1742,7 +1765,7 @@ fn video(
             encoded,
             (frames.input_frame_bytes(), frames.output_frame_bytes()),
             range.count,
-            radius,
+            (radius, lag),
             // Both run for the next frame beside the stitch of an earlier frame.
             |frame| {
                 flow_pool.install(|| {
@@ -1765,18 +1788,37 @@ fn video(
                     })
                 })
             },
-            |index, frame, near, out| {
+            |index, frame, near, mut out| {
                 let flows: Vec<&FrameFlow> = near.iter().filter_map(|p| p.flow.as_ref()).collect();
                 let flow = (!flows.is_empty()).then(|| FrameFlow::mean(&flows));
                 // The frame itself is in the window after the frames before it (fewer at the start).
                 let fusion = frame_itself(near, index, radius).and_then(|p| p.fusion.as_ref());
-                Ok(frames.stitch_yuv420_full(
+                #[cfg(feature = "gpu")]
+                if let Some(gpu) = &on_gpu {
+                    return Ok(frames.stitch_yuv420_gpu(
+                        gpu,
+                        &rotations[index],
+                        flow.as_ref(),
+                        fusion,
+                        frame,
+                        out,
+                    )?);
+                }
+                frames.stitch_yuv420_full(
                     &rotations[index],
                     flow.as_ref(),
                     fusion,
                     frame,
-                    out,
-                )?)
+                    &mut out,
+                )?;
+                Ok(Some(out))
+            },
+            || {
+                #[cfg(feature = "gpu")]
+                if let Some(gpu) = &on_gpu {
+                    return Ok(frames.finish_gpu(gpu)?);
+                }
+                Ok(None)
             },
         );
         // Stop the decoder if the stitch stopped early. Its exit status is then not an error.
@@ -1939,6 +1981,31 @@ mod tests {
     use super::*;
     use insta360_stitch::math::IDENTITY;
     use insta360_stitch::{stitch_photo, Lens};
+
+    /// [`pipeline`] with a stitch that gives each output at once.
+    fn pipeline_at_once<P: Send>(
+        decoded: impl Read + Send,
+        encoded: impl Write + Send,
+        bytes: (usize, usize),
+        limit: usize,
+        radius: usize,
+        prepare: impl Fn(&[u8]) -> insta360_stitch::Result<P> + Sync,
+        stitch: impl Fn(usize, &[u8], &[&P], &mut [u8]) -> Result<()>,
+    ) -> Result<usize> {
+        pipeline(
+            decoded,
+            encoded,
+            bytes,
+            limit,
+            (radius, 0),
+            prepare,
+            |index, frame, near, mut out| {
+                stitch(index, frame, near, &mut out)?;
+                Ok(Some(out))
+            },
+            || Ok(None),
+        )
+    }
 
     /// A small test model with two identical lenses, and a photo of `width` x `height` pixels for it.
     fn test_photo(width: usize, height: usize) -> (LensModel, Vec<u8>) {
@@ -2953,7 +3020,7 @@ mod tests {
             let seen = in_time(move || {
                 let input: Vec<u8> = (0..7u8).collect();
                 let mut output = Vec::new();
-                pipeline(
+                pipeline_at_once(
                     &input[..],
                     &mut output,
                     (1, 1),
@@ -3035,7 +3102,7 @@ mod tests {
         let (count, output) = in_time(|| {
             let input: Vec<u8> = (0..5u8).flat_map(|i| [i; 4]).collect();
             let mut output = Vec::new();
-            let count = pipeline(
+            let count = pipeline_at_once(
                 &input[..],
                 &mut output,
                 (4, 2),
@@ -3057,7 +3124,7 @@ mod tests {
         // not wait. The writer is slower than the stitch, thus the stitch waits for an output buffer.
         let stops = |writes: usize, stitch_error_at: usize| {
             in_time(move || {
-                pipeline(
+                pipeline_at_once(
                     std::io::repeat(1),
                     StoppingWriter(writes),
                     (16, 16),
@@ -3078,7 +3145,7 @@ mod tests {
         // The encoder stops at the last frame, after the stitch of all frames: the writer gives the error.
         let at_end = in_time(|| {
             let input = [7u8; 5 * 16];
-            pipeline(
+            pipeline_at_once(
                 &input[..],
                 StoppingWriter(4),
                 (16, 16),
@@ -3093,12 +3160,39 @@ mod tests {
     }
 
     #[test]
+    fn lagged_pipeline_writes_the_late_outputs_in_order() {
+        // The stitch gives the output of the frame before; `finish` gives the last. Radius 0 and 2.
+        for radius in [0, 2] {
+            let output = in_time(move || {
+                let input: Vec<u8> = (0..6u8).collect();
+                let mut output = Vec::new();
+                let late = std::sync::Mutex::new(None::<Vec<u8>>);
+                let count = pipeline(
+                    &input[..],
+                    &mut output,
+                    (1, 1),
+                    10,
+                    (radius, 1),
+                    |_| Ok(()),
+                    |_, frame, _, mut out| {
+                        out[0] = frame[0];
+                        Ok(late.lock().unwrap().replace(out))
+                    },
+                    || Ok(late.lock().unwrap().take()),
+                );
+                (count.map_err(|e| e.to_string()), output)
+            });
+            assert_eq!(output, (Ok(6), vec![0, 1, 2, 3, 4, 5]), "radius {radius}");
+        }
+    }
+
+    #[test]
     fn pipeline_gives_each_frame_the_data_of_its_neighbours() {
         // 7 frames, radius 2: frame n gets the data of frames n - 2 to n + 2 that exist, in order.
         let output = in_time(|| {
             let input: Vec<u8> = (0..7u8).collect();
             let mut output = Vec::new();
-            let count = pipeline(
+            let count = pipeline_at_once(
                 &input[..],
                 &mut output,
                 (1, 6),

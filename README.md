@@ -157,7 +157,8 @@ For a video without stabilization, the library can also make remap planes for an
 pipeline (`video_maps`). They take less than one second for a 7680x3840 video, and they use
 approximately 265 MB at this width.
 
-The library does not have a GPU path yet. The same grid can be used on a GPU.
+With the feature `gpu`, `FrameStitcher::gpu_video` does the same steps on the GPU: the grid, the colour gains of the
+grid points, the seam blend and the colour fusion. The CLI uses it when there is a GPU.
 
 ## Performance
 
@@ -202,7 +203,9 @@ of each frame (approximately 0.1 s) runs on two threads at the same time as the 
 frame. On the desktop with NVENC, an 8K video took 30% more time with the seam flow than with
 `--no-seam-flow` (measured one after the other), and the CLI keeps 3 more decoded frames (130 MB at 8K). The `--width 1920`
 row and the peak memory of the N355 were measured with the lens table of version 0.0.1; the grid
-stitch is faster.
+stitch is faster. The rows above are for the stitch on the processor. With the stitch on the GPU (the default when
+there is one), 120 frames of 8K take 12.3 s in place of 17.7 s on the desktop (NVENC), and approximately 29 s in place
+of 81 to 111 s on the N355 (VAAPI, other services running). See [the CLI documentation](https://github.com/rgryta/insta360-stitch/blob/main/docs/cli.md#video).
 
 ## Documentation
 

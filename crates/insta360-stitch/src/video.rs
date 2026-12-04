@@ -26,6 +26,11 @@ use std::sync::OnceLock;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
+#[cfg(feature = "gpu")]
+mod gpu;
+#[cfg(feature = "gpu")]
+pub use gpu::GpuVideo;
+
 /// The output pixels between two grid points (one direction) for an output of `width`: 8 at 7680, 1 (exact) below
 /// 1920. At 7680, 8 gives a position error of less than 0.02 pixel and needs 1/64 of the rays of an exact stitch.
 fn grid_step(width: usize) -> usize {
@@ -296,17 +301,8 @@ impl FrameStitcher {
         self.stitch_yuv420_full(rotation, flow, None, src, out)
     }
 
-    /// As [`FrameStitcher::stitch_yuv420_flow`], with the colour `fusion` of the frame (from
-    /// [`FrameStitcher::frame_fusion`]). `None`: no colour fusion. Near the seam, the stitch changes the colour of
-    /// each lens before the blend, as the Studio shader does.
-    pub fn stitch_yuv420_full(
-        &self,
-        rotation: &FrameRotation,
-        flow: Option<&FrameFlow>,
-        fusion: Option<&FrameFusion>,
-        src: &[u8],
-        out: &mut [u8],
-    ) -> Result<()> {
+    /// Checks the sizes of a frame and of its output, and the rotation.
+    fn check_frame(&self, rotation: &FrameRotation, src: &[u8], out: &[u8]) -> Result<()> {
         if src.len() != self.input_frame_bytes() || out.len() != self.output_frame_bytes() {
             return invalid(format!(
                 "a frame must have {} input bytes and {} output bytes, not {} and {}",
@@ -323,6 +319,21 @@ impl FrameStitcher {
         if rotation.rows.iter().any(|rows| rows.len() == 1) {
             return invalid("the row rotations of a lens need at least two times");
         }
+        Ok(())
+    }
+
+    /// As [`FrameStitcher::stitch_yuv420_flow`], with the colour `fusion` of the frame (from
+    /// [`FrameStitcher::frame_fusion`]). `None`: no colour fusion. Near the seam, the stitch changes the colour of
+    /// each lens before the blend, as the Studio shader does.
+    pub fn stitch_yuv420_full(
+        &self,
+        rotation: &FrameRotation,
+        flow: Option<&FrameFlow>,
+        fusion: Option<&FrameFusion>,
+        src: &[u8],
+        out: &mut [u8],
+    ) -> Result<()> {
+        self.check_frame(rotation, src, out)?;
         let seam = flow.and_then(|flow| {
             let strips = self
                 .strips

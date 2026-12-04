@@ -318,9 +318,9 @@ impl GpuPhoto<'_> {
     }
 }
 
-/// The table of the shader: the head (the lens model and the flags), then the angles of the columns and of the rows,
-/// the seam blend (alpha map and lens masks), the seam flow and the colour gains. `None` without the seam blend.
-fn table(source: &Image, model: &LensModel, seam: &PhotoSeam) -> Option<Vec<f32>> {
+/// The head of the table of photo.wgsl and video.wgsl: the lens model, and flag 0 (the v6 projection). `None` without
+/// the seam blend.
+pub(crate) fn head(model: &LensModel) -> Option<Vec<f32>> {
     let blend = model.blend.as_ref()?;
     let mut t = vec![0f32; HEAD];
     let mut put = |at: usize, m: &Mat3| {
@@ -359,8 +359,16 @@ fn table(source: &Image, model: &LensModel, seam: &PhotoSeam) -> Option<Vec<f32>
             }
         }
     }
+    t[FLAGS] = if mei.is_some() { 1.0 } else { 0.0 };
+    Some(t)
+}
+
+/// The table of the shader: the head (the lens model and the flags), then the angles of the columns and of the rows,
+/// the seam blend (alpha map and lens masks), the seam flow and the colour gains. `None` without the seam blend.
+fn table(source: &Image, model: &LensModel, seam: &PhotoSeam) -> Option<Vec<f32>> {
+    let blend = model.blend.as_ref()?;
+    let mut t = head(model)?;
     let flag = |on: bool| if on { 1.0 } else { 0.0 };
-    t[FLAGS] = flag(mei.is_some());
     t[FLAGS + 1] = flag(seam.flow.is_some());
     t[FLAGS + 2] = flag(seam.fusion.is_some());
     // The shader gets the sine and the cosine from the processor: the functions of a GPU are less accurate.
@@ -399,7 +407,7 @@ fn table(source: &Image, model: &LensModel, seam: &PhotoSeam) -> Option<Vec<f32>
 /// The trailers of the tests (tests/common), for the tests of this module.
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]
-mod common;
+pub(crate) mod common;
 
 #[cfg(test)]
 mod tests {
