@@ -1156,10 +1156,18 @@ fn read_frames(
     full: SyncSender<Vec<u8>>,
 ) -> std::io::Result<usize> {
     let mut count = 0;
+    let (mut wfree, mut wread) = (0u128, 0u128);
     while count < limit {
+        let t = std::time::Instant::now();
         let Ok(mut buffer) = free.recv() else { break };
+        wfree += t.elapsed().as_micros();
         buffer.resize(bytes, 0);
-        match source.read_exact(&mut buffer) {
+        let t = std::time::Instant::now();
+        let r = source.read_exact(&mut buffer);
+        wread += t.elapsed().as_micros();
+        if count > 0 && count % 119 == 0 { eprintln!("
+READER n={count} wait_free={}ms read={}ms", wfree / count as u128 / 1000, wread / count as u128 / 1000); }
+        match r {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => break,
             Err(error) => return Err(error),

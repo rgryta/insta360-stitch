@@ -747,7 +747,7 @@ impl FrameStitcher {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("video"),
             required_limits: limits,
-            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            memory_hints: if std::env::var_os("I116_PERF").is_some() { wgpu::MemoryHints::Performance } else { wgpu::MemoryHints::MemoryUsage },
             ..Default::default()
         }))
         .map_err(|e| fail(&e))?;
@@ -862,6 +862,7 @@ impl FrameStitcher {
                 .get_or_init(|| Strips::new(&self.model, self.lens_size as f64));
             Some(SeamFlow::from_flows(&self.model, strips.as_ref()?, &flow.0))
         });
+        let ta = std::time::Instant::now();
         let mut f = vec![0f32; F_MAPS];
         for (r, row) in rotation.centre.iter().enumerate() {
             for (c, v) in row.iter().enumerate() {
@@ -896,6 +897,7 @@ impl FrameStitcher {
         let q = &gpu.queue;
         let bytes: Vec<u8> = f.iter().flat_map(|v| v.to_le_bytes()).collect();
         q.write_buffer(&gpu.frame, 0, &bytes);
+        let tb = std::time::Instant::now();
         let mut padded;
         let src = if src.len().is_multiple_of(4) {
             src
@@ -906,6 +908,10 @@ impl FrameStitcher {
         };
         q.write_buffer(&gpu.src, 0, src);
         let t1 = std::time::Instant::now();
+        static V: [std::sync::atomic::AtomicU64; 3] = [std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)];
+        V[0].fetch_add((ta - t0).as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+        V[1].fetch_add((tb - ta).as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+        V[2].fetch_add((t1 - tb).as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
         let (w, h) = (self.width, self.height());
         let (gw, gh) = (self.grid_cols.len(), self.grid_rows.len());
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -947,6 +953,7 @@ impl FrameStitcher {
         T[2].fetch_add((t3 - t2).as_micros() as u64, Relaxed);
         let n = T[3].fetch_add(1, Relaxed) + 1;
         if n % 40 == 0 {
+            eprintln!("GV seam={}ms frame={}ms src={}ms", V[0].load(Relaxed) / n / 1000, V[1].load(Relaxed) / n / 1000, V[2].load(Relaxed) / n / 1000);
             eprintln!("GV n={n} cpu+upload={}ms gpu+wait={}ms copyout={}ms", T[0].load(Relaxed) / n / 1000, T[1].load(Relaxed) / n / 1000, T[2].load(Relaxed) / n / 1000);
         }
         Ok(())
