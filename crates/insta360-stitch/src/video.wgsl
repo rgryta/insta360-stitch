@@ -13,7 +13,10 @@ struct Params {
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
-@group(0) @binding(1) var<storage, read> src: array<u32>;
+// The lens planes of the frame: luma (layers lens 0, lens 1) and chroma (Cb 0, Cb 1, Cr 0, Cr 1), R8.
+@group(0) @binding(1) var luma_tex: texture_2d_array<f32>;
+@group(0) @binding(7) var chroma_tex: texture_2d_array<f32>;
+@group(0) @binding(8) var edge: sampler;
 // 13 floats for each grid point: u0, v0, u1, v1, alpha, in0, in1, gains lens 0 (rgb), gains lens 1 (rgb).
 @group(0) @binding(2) var<storage, read_write> grid: array<f32>;
 @group(0) @binding(3) var<storage, read_write> cells_on: array<u32>;
@@ -258,26 +261,27 @@ fn make_cells(@builtin(global_invocation_id) id: vec3<u32>) {
     cells_on[c] = select(0u, 1u, on);
 }
 
-fn byte_at(b: u32) -> f32 {
-    return f32((src[b >> 2u] >> ((b & 3u) * 8u)) & 255u);
-}
-
-// Bilinear sample of the plane at byte `base`, `size` x `size`, at (u, v). Edges repeat.
-fn sample(base: u32, size: u32, u_in: f32, v_in: f32) -> f32 {
+// Bilinear sample of a lens plane (layer of the luma or chroma texture) at (u, v). Edges repeat.
+// textureGather at the corner of texels (x, y) and (x + 1, y + 1) gives the 4 bytes, as the processor reads them.
+fn sample(chroma: bool, layer: u32, u_in: f32, v_in: f32) -> f32 {
+    let size = select(params.size, params.size / 2u, chroma);
     let m = f32(size - 1u);
     let u = clamp(u_in, 0.0, m);
     let v = clamp(v_in, 0.0, m);
     let x = u32(u);
     let y = u32(v);
-    let x1 = min(x + 1u, size - 1u);
-    let y1 = min(y + 1u, size - 1u);
     let fx = u - f32(x);
     let fy = v - f32(y);
-    let p00 = byte_at(base + y * size + x);
-    let p10 = byte_at(base + y * size + x1);
-    let p01 = byte_at(base + y1 * size + x);
-    let p11 = byte_at(base + y1 * size + x1);
-    return (p00 * (1.0 - fx) + p10 * fx) * (1.0 - fy) + (p01 * (1.0 - fx) + p11 * fx) * fy;
+    let c = vec2f(f32(x) + 1.0, f32(y) + 1.0) / f32(size);
+    var g: vec4f;
+    if chroma {
+        g = textureGather(0, chroma_tex, edge, c, layer);
+    } else {
+        g = textureGather(0, luma_tex, edge, c, layer);
+    }
+    // x: (x, y + 1), y: (x + 1, y + 1), z: (x + 1, y), w: (x, y).
+    let q = round(g * 255.0);
+    return (q.w * (1.0 - fx) + q.z * fx) * (1.0 - fy) + (q.x * (1.0 - fx) + q.y * fx) * fy;
 }
 
 fn blend_weight(valid0: bool, valid1: bool, alpha: f32) -> f32 {
@@ -290,65 +294,61 @@ fn blend_weight(valid0: bool, valid1: bool, alpha: f32) -> f32 {
     return 0.0;
 }
 
-fn g(k: u32, i: u32) -> f32 {
-    return grid[k * WIDE + i];
-}
+// The 13 values of a grid point: a = (u0, v0, u1, v1), b = (alpha, in0, in1, gain 0 r),
+// c = (gain 0 g, gain 0 b, gain 1 r, gain 1 g), d = gain 1 b.
+struct W { a: vec4f, b: vec4f, c: vec4f, d: f32 }
 
-struct Wide { p: array<f32, 13> }
-
-// The interpolated grid at luma position (x, y), as grid_line, then along the row.
-fn point(x: f32, y: f32) -> Wide {
-    let s = f32(params.step);
-    let j = min(u32(y / s), params.gh - 2u);
-    let fy = y / s - f32(j);
-    let i = min(u32(x / s), params.gw - 2u);
-    let fx = (x - f32(i) * s) / s;
-    var w: Wide;
-    for (var k = 0u; k < WIDE; k++) {
-        let a = g(j * params.gw + i, k) + (g((j + 1u) * params.gw + i, k) - g(j * params.gw + i, k)) * fy;
-        let b = g(j * params.gw + i + 1u, k) + (g((j + 1u) * params.gw + i + 1u, k) - g(j * params.gw + i + 1u, k)) * fy;
-        w.p[k] = a + (b - a) * fx;
+// Grid point k: the blend values, and the gains if `gains`.
+fn load(k: u32, gains: bool) -> W {
+    let o = k * WIDE;
+    var w: W;
+    w.a = vec4f(grid[o], grid[o + 1u], grid[o + 2u], grid[o + 3u]);
+    w.b = vec4f(grid[o + 4u], grid[o + 5u], grid[o + 6u], grid[o + 7u]);
+    if gains {
+        w.c = vec4f(grid[o + 8u], grid[o + 9u], grid[o + 10u], grid[o + 11u]);
+        w.d = grid[o + 12u];
     }
     return w;
 }
 
-fn blend(w: Wide, plane0: u32, plane1: u32, size: u32, chroma: bool) -> f32 {
-    var u0 = w.p[0]; var v0 = w.p[1]; var u1 = w.p[2]; var v1 = w.p[3];
+fn mix_w(p: W, q: W, f: f32) -> W {
+    return W(p.a + (q.a - p.a) * f, p.b + (q.b - p.b) * f, p.c + (q.c - p.c) * f, p.d + (q.d - p.d) * f);
+}
+
+fn blend(w: W, layer0: u32, layer1: u32, chroma: bool) -> f32 {
+    var u0 = w.a.x; var v0 = w.a.y; var u1 = w.a.z; var v1 = w.a.w;
     if chroma {
         u0 = u0 * 0.5; v0 = (v0 - 0.5) * 0.5; u1 = u1 * 0.5; v1 = (v1 - 0.5) * 0.5;
     }
-    let weight = blend_weight(w.p[5] > 0.0, w.p[6] > 0.0, w.p[4]);
-    if weight >= 1.0 { return sample(plane0, size, u0, v0); }
-    if weight <= 0.0 { return sample(plane1, size, u1, v1); }
-    return sample(plane0, size, u0, v0) * weight + sample(plane1, size, u1, v1) * (1.0 - weight);
+    let weight = blend_weight(w.b.y > 0.0, w.b.z > 0.0, w.b.x);
+    if weight >= 1.0 { return sample(chroma, layer0, u0, v0); }
+    if weight <= 0.0 { return sample(chroma, layer1, u1, v1); }
+    return sample(chroma, layer0, u0, v0) * weight + sample(chroma, layer1, u1, v1) * (1.0 - weight);
 }
 
 fn rgb(l: u32, u: f32, v: f32) -> vec3<f32> {
-    let size = params.size;
-    let half = size / 2u;
-    let luma = size * size;
-    let chroma = half * half;
-    let y = sample(l * luma, size, u, v);
-    let cb = sample(2u * luma + l * chroma, half, u * 0.5, (v - 0.5) * 0.5) - 128.0;
-    let cr = sample(2u * luma + 2u * chroma + l * chroma, half, u * 0.5, (v - 0.5) * 0.5) - 128.0;
+    let y = sample(false, l, u, v);
+    let cb = sample(true, l, u * 0.5, (v - 0.5) * 0.5) - 128.0;
+    let cr = sample(true, 2u + l, u * 0.5, (v - 0.5) * 0.5) - 128.0;
     return vec3<f32>(y + 1.5748 * cr, y - 0.18732 * cb - 0.46812 * cr, y + 1.8556 * cb);
 }
 
-fn colour(w: Wide, l: u32) -> vec3<f32> {
-    let c = clamp(rgb(l, w.p[2u * l], w.p[2u * l + 1u]), vec3<f32>(0.0), vec3<f32>(255.0));
-    let gain = vec3<f32>(w.p[7u + 3u * l], w.p[8u + 3u * l], w.p[9u + 3u * l]);
+fn colour(c_in: vec3<f32>, gain: vec3<f32>) -> vec3<f32> {
+    let c = clamp(c_in, vec3<f32>(0.0), vec3<f32>(255.0));
     return clamp((c + 255.0) * gain - 255.0, vec3<f32>(0.0), vec3<f32>(255.0));
 }
 
-fn fused(w: Wide) -> vec3<f32> {
-    let weight = blend_weight(w.p[5] > 0.0, w.p[6] > 0.0, w.p[4]);
+fn fused(w: W) -> vec3<f32> {
+    let weight = blend_weight(w.b.y > 0.0, w.b.z > 0.0, w.b.x);
+    let g0 = vec3<f32>(w.b.w, w.c.x, w.c.y);
+    let g1 = vec3<f32>(w.c.z, w.c.w, w.d);
     var c: vec3<f32>;
     if weight >= 1.0 {
-        c = colour(w, 0u);
+        c = colour(rgb(0u, w.a.x, w.a.y), g0);
     } else if weight <= 0.0 {
-        c = colour(w, 1u);
+        c = colour(rgb(1u, w.a.z, w.a.w), g1);
     } else {
-        c = colour(w, 0u) * weight + colour(w, 1u) * (1.0 - weight);
+        c = colour(rgb(0u, w.a.x, w.a.y), g0) * weight + colour(rgb(1u, w.a.z, w.a.w), g1) * (1.0 - weight);
     }
     let y = 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z;
     return vec3<f32>(y, (c.z - y) / 1.8556 + 128.0, (c.x - y) / 1.5748 + 128.0);
@@ -368,58 +368,82 @@ fn to_byte(v: f32) -> u32 {
     return u32(clamp(v + 0.5, 0.0, 255.0));
 }
 
-@compute @workgroup_size(64)
-fn luma(@builtin(global_invocation_id) id: vec3<u32>) {
-    let x0 = id.x * 4u;
-    let y = id.y;
-    if x0 >= params.width || y >= params.height { return; }
-    let size = params.size;
-    var word = 0u;
-    for (var k = 0u; k < 4u; k++) {
-        let x = x0 + k;
-        let w = point(f32(x), f32(y));
-        var v: u32;
-        if is_active(x, y / 2u) {
-            v = to_byte(fused(w).x);
-        } else {
-            v = u32(blend(w, 0u, size * size, size, false) + 0.5);
-        }
-        word |= v << (8u * k);
-    }
-    out[(y * params.width + x0) / 4u] = word;
+// The grid row of luma row y: the index j and the fraction, as grid_line.
+fn grid_row(y: f32) -> vec2f {
+    let s = f32(params.step);
+    let j = min(u32(y / s), params.gh - 2u);
+    return vec2f(f32(j), y / s - f32(j));
+}
+
+// Grid column i, interpolated along the rows at r = (j, fy).
+fn column(r: vec2f, i: u32, gains: bool) -> W {
+    let j = u32(r.x);
+    return mix_w(load(j * params.gw + i, gains), load((j + 1u) * params.gw + i, gains), r.y);
 }
 
 @compute @workgroup_size(64)
-fn chroma(@builtin(global_invocation_id) id: vec3<u32>) {
-    let cw = params.width / 2u;
-    let x0 = id.x * 4u;
-    let cy = id.y;
-    if x0 >= cw || cy >= params.height / 2u { return; }
-    let size = params.size;
-    let half = size / 2u;
-    let luma = size * size;
-    let chroma = half * half;
+fn stitch(@builtin(global_invocation_id) id: vec3<u32>) { block(id.x, id.y); }
+
+// 8 x 2 luma pixels and their 4 chroma pixels (Cb and Cr).
+fn block(bx: u32, cy: u32) {
+    let x0 = bx * 8u;
+    if x0 >= params.width || cy >= params.height / 2u { return; }
+    let s = f32(params.step);
+    // The rows: luma 2 cy, luma 2 cy + 1, and the chroma row (between them).
+    let rows = array<vec2f, 3>(grid_row(f32(2u * cy)), grid_row(f32(2u * cy + 1u)), grid_row(2.0 * f32(cy) + 0.5));
+    var left: array<W, 3>;
+    var right: array<W, 3>;
+    var cell = 0xffffffffu;
+    var gains = false;
+    var lw = array<u32, 4>(0u, 0u, 0u, 0u);
     var wb = 0u;
     var wr = 0u;
-    for (var k = 0u; k < 4u; k++) {
+    for (var k = 0u; k < 8u; k++) {
         let x = x0 + k;
-        let lx = 2u * x;
-        var b: u32;
-        var r: u32;
-        if is_active(lx, cy) {
-            let c0 = fused(point(f32(lx), f32(2u * cy)));
-            let c1 = fused(point(f32(lx), f32(2u * cy + 1u)));
-            b = to_byte((c0.y + c1.y) / 2.0);
-            r = to_byte((c0.z + c1.z) / 2.0);
-        } else {
-            let w = point(f32(lx), 2.0 * f32(cy) + 0.5);
-            b = u32(blend(w, 2u * luma, 2u * luma + chroma, half, true) + 0.5);
-            r = u32(blend(w, 2u * luma + 2u * chroma, 2u * luma + 3u * chroma, half, true) + 0.5);
+        let xf = f32(x);
+        let i = min(u32(xf / s), params.gw - 2u);
+        let on = is_active(x, cy);
+        if i != cell || (on && !gains) {
+            cell = i;
+            gains = on;
+            for (var r = 0u; r < 3u; r++) {
+                left[r] = column(rows[r], i, on);
+                right[r] = column(rows[r], i + 1u, on);
+            }
         }
-        wb |= b << (8u * k);
-        wr |= r << (8u * k);
+        let fx = (xf - f32(i) * s) / s;
+        let w0 = mix_w(left[0], right[0], fx);
+        let w1 = mix_w(left[1], right[1], fx);
+        var v0: u32;
+        var v1: u32;
+        if on {
+            let c0 = fused(w0);
+            let c1 = fused(w1);
+            v0 = to_byte(c0.x);
+            v1 = to_byte(c1.x);
+            if (k & 1u) == 0u {
+                wb |= to_byte((c0.y + c1.y) / 2.0) << (4u * k);
+                wr |= to_byte((c0.z + c1.z) / 2.0) << (4u * k);
+            }
+        } else {
+            v0 = u32(blend(w0, 0u, 1u, false) + 0.5);
+            v1 = u32(blend(w1, 0u, 1u, false) + 0.5);
+            if (k & 1u) == 0u {
+                let wc = mix_w(left[2], right[2], fx);
+                wb |= u32(blend(wc, 0u, 1u, true) + 0.5) << (4u * k);
+                wr |= u32(blend(wc, 2u, 3u, true) + 0.5) << (4u * k);
+            }
+        }
+        lw[k / 4u] |= v0 << (8u * (k % 4u));
+        lw[2u + k / 4u] |= v1 << (8u * (k % 4u));
     }
-    let plane = params.width * params.height;
-    out[(plane + cy * cw + x0) / 4u] = wb;
-    out[(plane + plane / 4u + cy * cw + x0) / 4u] = wr;
+    let w = params.width;
+    let at0 = (2u * cy * w + x0) / 4u;
+    let at1 = ((2u * cy + 1u) * w + x0) / 4u;
+    out[at0] = lw[0]; out[at0 + 1u] = lw[1];
+    out[at1] = lw[2]; out[at1 + 1u] = lw[3];
+    let plane = w * params.height;
+    let cw = w / 2u;
+    out[(plane + cy * cw + x0 / 2u) / 4u] = wb;
+    out[(plane + plane / 4u + cy * cw + x0 / 2u) / 4u] = wr;
 }

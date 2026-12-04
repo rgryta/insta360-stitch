@@ -670,13 +670,19 @@ fn sample(plane: &[u8], size: usize, u: f32, v: f32) -> f32 {
 pub struct GpuVideo {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    pipelines: [wgpu::ComputePipeline; 4],
-    src: wgpu::Buffer,
+    pipelines: [wgpu::ComputePipeline; 3],
+    luma: wgpu::Texture,
+    chroma: wgpu::Texture,
     frame: wgpu::Buffer,
     out: wgpu::Buffer,
     read: wgpu::Buffer,
     bind: wgpu::BindGroup,
+    // PROTOTYPE: timestamps of the 4 kernels (I116_TS), and the resolve buffer.
+    stamps: Option<(wgpu::QuerySet, wgpu::Buffer)>,
 }
+
+#[cfg(feature = "gpu")]
+static STAMPS: std::sync::OnceLock<&'static [std::sync::atomic::AtomicU64; 4]> = std::sync::OnceLock::new();
 
 /// PROTOTYPE: the most row rotations of a lens on the GPU.
 #[cfg(feature = "gpu")]
@@ -747,6 +753,7 @@ impl FrameStitcher {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("video"),
             required_limits: limits,
+            required_features: if std::env::var_os("I116_TS").is_some() { adapter.features() & wgpu::Features::TIMESTAMP_QUERY } else { wgpu::Features::empty() },
             memory_hints: if std::env::var_os("I116_PERF").is_some() { wgpu::MemoryHints::Performance } else { wgpu::MemoryHints::MemoryUsage },
             ..Default::default()
         }))
@@ -765,6 +772,16 @@ impl FrameStitcher {
             },
             count: None,
         };
+        let texture = |binding: u32| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("video"),
             entries: &[
@@ -778,12 +795,19 @@ impl FrameStitcher {
                     },
                     count: None,
                 },
-                storage(1, true),
+                texture(1),
                 storage(2, false),
                 storage(3, false),
                 storage(4, false),
                 storage(5, true),
                 storage(6, true),
+                texture(7),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+                    count: None,
+                },
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -791,7 +815,7 @@ impl FrameStitcher {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipelines = ["make_grid", "make_cells", "luma", "chroma"].map(|entry| {
+        let pipelines = ["make_grid", "make_cells", "stitch"].map(|entry| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&pipeline_layout),
@@ -818,7 +842,33 @@ impl FrameStitcher {
             .flat_map(|&v| (v as u32).to_le_bytes())
             .collect();
         queue.write_buffer(&params, 0, &values);
-        let src = buffer("src", self.input_frame_bytes(), input);
+        let planes = |label: &str, size: usize, layers: u32| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width: size as u32, height: size as u32, depth_or_array_layers: layers },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            })
+        };
+        let luma = planes("luma", self.lens_size, 2);
+        let chroma = planes("chroma", self.lens_size / 2, 4);
+        let view = |t: &wgpu::Texture| {
+            t.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2Array),
+                ..Default::default()
+            })
+        };
+        let (luma_view, chroma_view) = (view(&luma), view(&chroma));
+        let edge = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("edge"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            ..Default::default()
+        });
         let grid = buffer("grid", gw * gh * 13 * 4, wgpu::BufferUsages::STORAGE);
         let cells = buffer("cells", gw * gh * 4, wgpu::BufferUsages::STORAGE);
         let table = buffer("table", t.len() * 4, input);
@@ -826,20 +876,28 @@ impl FrameStitcher {
         queue.write_buffer(&table, 0, &bytes);
         let frame = buffer("frame", (F_MAPS + 10 * MAP + 18 * GPU_ROWS) * 4, input);
         let out = buffer("out", self.output_frame_bytes(), wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
-        let read = buffer("read", self.output_frame_bytes(), wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+        let read = buffer("read", self.output_frame_bytes() + 64, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+        let stamps = device.features().contains(wgpu::Features::TIMESTAMP_QUERY).then(|| {
+            let set = device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("stamps"), ty: wgpu::QueryType::Timestamp, count: 8 });
+            (set, buffer("resolve", 64, wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC))
+        });
+        eprintln!("GV timestamps={}", stamps.is_some());
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("video"),
             layout: &layout,
-            entries: &[&params, &src, &grid, &cells, &out, &table, &frame]
-                .iter()
-                .enumerate()
-                .map(|(binding, buffer)| wgpu::BindGroupEntry {
-                    binding: binding as u32,
-                    resource: buffer.as_entire_binding(),
-                })
-                .collect::<Vec<_>>(),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: params.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&luma_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: grid.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: cells.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: out.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 5, resource: table.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 6, resource: frame.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&chroma_view) },
+                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(&edge) },
+            ],
         });
-        Ok(GpuVideo { device, queue, pipelines, src, frame, out, read, bind })
+        Ok(GpuVideo { device, queue, pipelines, luma, chroma, frame, out, read, bind, stamps })
     }
 
     /// PROTOTYPE: as `stitch_yuv420_full`, on the GPU.
@@ -855,6 +913,9 @@ impl FrameStitcher {
         let t0 = std::time::Instant::now();
         if rotation.rows.iter().any(|r| r.len() == 1 || r.len() > GPU_ROWS) {
             return invalid("PROTOTYPE: 0 or 2 to 64 row rotations");
+        }
+        if !self.width.is_multiple_of(8) || !self.height().is_multiple_of(2) {
+            return invalid("PROTOTYPE: the GPU needs a width of 8 n and an even height");
         }
         let seam = flow.and_then(|flow| {
             let strips = self
@@ -898,15 +959,18 @@ impl FrameStitcher {
         let bytes: Vec<u8> = f.iter().flat_map(|v| v.to_le_bytes()).collect();
         q.write_buffer(&gpu.frame, 0, &bytes);
         let tb = std::time::Instant::now();
-        let mut padded;
-        let src = if src.len().is_multiple_of(4) {
-            src
-        } else {
-            padded = src.to_vec();
-            padded.resize(src.len().next_multiple_of(4), 0);
-            &padded
+        let size = self.lens_size;
+        let luma = size * size;
+        let put = |texture: &wgpu::Texture, data: &[u8], size: usize, layers: usize| {
+            q.write_texture(
+                wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                data,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size as u32), rows_per_image: Some(size as u32) },
+                wgpu::Extent3d { width: size as u32, height: size as u32, depth_or_array_layers: layers as u32 },
+            );
         };
-        q.write_buffer(&gpu.src, 0, src);
+        put(&gpu.luma, &src[..2 * luma], size, 2);
+        put(&gpu.chroma, &src[2 * luma..3 * luma], size / 2, 4);
         let t1 = std::time::Instant::now();
         static V: [std::sync::atomic::AtomicU64; 3] = [std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)];
         V[0].fetch_add((ta - t0).as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
@@ -915,24 +979,30 @@ impl FrameStitcher {
         let (w, h) = (self.width, self.height());
         let (gw, gh) = (self.grid_cols.len(), self.grid_rows.len());
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
+        let groups = [
+            ((gw * gh).div_ceil(64), 1),
+            (((gw - 1) * (gh - 1)).div_ceil(64), 1),
+            ((w / 8).div_ceil(64), h / 2),
+        ];
+        for (k, (pipeline, (x, y))) in gpu.pipelines.iter().zip(groups).enumerate() {
+            let timestamp_writes = gpu.stamps.as_ref().map(|(set, _)| wgpu::ComputePassTimestampWrites {
+                query_set: set,
+                beginning_of_pass_write_index: Some(2 * k as u32),
+                end_of_pass_write_index: Some(2 * k as u32 + 1),
+            });
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: None, timestamp_writes });
             pass.set_bind_group(0, &gpu.bind, &[]);
-            let groups = [
-                ((gw * gh).div_ceil(64), 1),
-                (((gw - 1) * (gh - 1)).div_ceil(64), 1),
-                ((w / 4).div_ceil(64), h),
-                ((w / 8).div_ceil(64), h / 2),
-            ];
-            for (pipeline, (x, y)) in gpu.pipelines.iter().zip(groups) {
-                pass.set_pipeline(pipeline);
-                pass.dispatch_workgroups(x as u32, y as u32, 1);
-            }
+            pass.set_pipeline(pipeline);
+            pass.dispatch_workgroups(x as u32, y as u32, 1);
         }
         let len = out.len() as u64;
         encoder.copy_buffer_to_buffer(&gpu.out, 0, &gpu.read, 0, Some(len));
+        if let Some((set, resolve)) = &gpu.stamps {
+            encoder.resolve_query_set(set, 0..8, resolve, 0);
+            encoder.copy_buffer_to_buffer(resolve, 0, &gpu.read, len.next_multiple_of(8), Some(64));
+        }
         q.submit([encoder.finish()]);
-        let slice = gpu.read.slice(..len);
+        let slice = gpu.read.slice(..);
         let (send, receive) = std::sync::mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |r| {
             let _ = send.send(r);
@@ -943,7 +1013,21 @@ impl FrameStitcher {
             .map_err(|e| lost(&e))?;
         receive.recv().map_err(|e| lost(&e))?.map_err(|e| lost(&e))?;
         let t2 = std::time::Instant::now();
-        out.copy_from_slice(&slice.get_mapped_range().map_err(|e| lost(&e))?);
+        {
+            let mapped = slice.get_mapped_range().map_err(|e| lost(&e))?;
+            out.copy_from_slice(&mapped[..len as usize]);
+            if gpu.stamps.is_some() {
+                let at = len.next_multiple_of(8) as usize;
+                let tick = |i: usize| u64::from_le_bytes(mapped[at + 8 * i..at + 8 * i + 8].try_into().unwrap());
+                let period = q.get_timestamp_period() as f64;
+                static K: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+                for k in 0..3 {
+                    let ns = (tick(2 * k + 1).saturating_sub(tick(2 * k)) as f64 * period) as u64;
+                    K[k].fetch_add(ns, std::sync::atomic::Ordering::Relaxed);
+                }
+                STAMPS.get_or_init(|| &K);
+            }
+        }
         gpu.read.unmap();
         let t3 = std::time::Instant::now();
         use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -954,6 +1038,10 @@ impl FrameStitcher {
         let n = T[3].fetch_add(1, Relaxed) + 1;
         if n % 40 == 0 {
             eprintln!("GV seam={}ms frame={}ms src={}ms", V[0].load(Relaxed) / n / 1000, V[1].load(Relaxed) / n / 1000, V[2].load(Relaxed) / n / 1000);
+            if let Some(k) = STAMPS.get() {
+                let ms = |i: usize| k[i].load(Relaxed) as f64 / n as f64 / 1e6;
+                eprintln!("GV kernels grid={:.1}ms cells={:.1}ms stitch={:.1}ms", ms(0), ms(1), ms(2));
+            }
             eprintln!("GV n={n} cpu+upload={}ms gpu+wait={}ms copyout={}ms", T[0].load(Relaxed) / n / 1000, T[1].load(Relaxed) / n / 1000, T[2].load(Relaxed) / n / 1000);
         }
         Ok(())
