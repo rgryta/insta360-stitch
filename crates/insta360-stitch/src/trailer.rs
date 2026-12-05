@@ -172,6 +172,9 @@ pub struct Trailer {
     pub attitude: Option<Vec<Attitude>>,
     /// The valid GPS fixes of the camera (record 0x700), in the order of the file. See [`crate::gps_track`].
     pub gps: Option<Vec<GpsFix>>,
+    /// A UTC time (ms) at the start of a video (ExtraMetadata field 36). Insta360 Studio does not put a GPS fix before
+    /// this time in the GPX file. A photo does not have it.
+    pub gps_start_ms: Option<u64>,
     /// The flicker flags of the camera (record 0x1d00): the time (µs, IMU clock) and the flag of each entry. See
     /// [`Trailer::flicker_spans_ms`].
     pub flicker: Option<Vec<(f64, bool)>>,
@@ -919,6 +922,7 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
         attitude: None,
         flicker: None,
         gps: None,
+        gps_start_ms: None,
         rolling_shutter_ms: 0.0,
         gyro_delay_ms: 0.0,
         trim_ms: [0, 0],
@@ -938,6 +942,7 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
             }
             (7, Value::Varint(value)) => trailer.local_time = Some(value.to_string()),
             (24, Value::Varint(value)) => trailer.first_frame_us = Some(value as f64),
+            (36, Value::Varint(value)) => trailer.gps_start_ms = Some(value),
             (25, Value::Fixed64(value)) if value.is_finite() && value >= 0.0 => {
                 trailer.rolling_shutter_ms = value
             }

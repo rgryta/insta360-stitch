@@ -290,8 +290,14 @@ fn trailer_of(path: &Path) -> Result<Trailer> {
 
 fn gpx(input: &Path, output: &Path, smooth: bool) -> Result<()> {
     check_output(input, output)?;
-    let fixes = trailer_of(input)?.gps.ok_or("the file has no GPS data")?;
-    let gpx = insta360_stitch::gpx(&gps_track(&fixes, smooth));
+    let trailer = trailer_of(input)?;
+    let fixes = trailer.gps.ok_or("the file has no GPS data")?;
+    let track = gps_track(&fixes, trailer.gps_start_ms, smooth);
+    // As Studio, which writes no GPX file then.
+    if track.is_empty() {
+        return Err("the file has no GPS position after the start of the recording".into());
+    }
+    let gpx = insta360_stitch::gpx(&track);
     write_atomically(output, |out| Ok(out.write_all(gpx.as_bytes())?))
 }
 

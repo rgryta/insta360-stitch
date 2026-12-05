@@ -27,9 +27,11 @@ UTC time. A second without a position has no point. Thus, the points and the tim
 Studio file.
 
 By default, the command smooths the positions as Studio does: a constant-velocity Kalman filter for the
-latitude, the longitude and the altitude, with a time step of 0.1 s. In our tests, the file is the same as the
-Studio file, except for the creation time that Studio adds. A video whose first position is in the first second can
-be different: on one clip, Studio did not use that position. We do not know the rule of Studio yet. With `--raw`, the command writes the positions of the
+latitude, the longitude and the altitude, with a time step of 0.1 s. At the start of a video, the camera repeats an old
+position. As Studio, the command does not use a position before the start time of the video (a time in the
+trailer). If the video has no later position, the command writes no file and gives an error, as Studio writes no
+GPX file. In our tests (13 videos), the file is the same as the Studio file, except for the creation time that
+Studio adds. With `--raw`, the command writes the positions of the
 camera. These are approximately 6 m (median) from the smoothed positions in our test.
 
 A file without GPS data (the GPS of the camera was off) gives an error.

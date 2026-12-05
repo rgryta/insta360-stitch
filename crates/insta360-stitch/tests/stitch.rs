@@ -91,12 +91,14 @@ fn parses_calibration_ranges_clock_and_imu() {
             field_bytes(5, OFFSET.as_bytes()),
             field_varint(7, 20_260_821_105_307),
             field_varint(24, 1_000_000),
+            field_varint(36, 1_794_523_050_060),
             field_bytes(65, &ranges),
         ]),
     ]);
     let t = parse_trailer(&bytes).unwrap();
     assert_eq!(t.offset[15], 1137.0);
     assert_eq!(t.local_time.as_deref(), Some("20260821105307"));
+    assert_eq!(t.gps_start_ms, Some(1_794_523_050_060));
     assert_eq!(
         (t.first_frame_us, t.acc_range, t.gyro_range),
         (Some(1_000_000.0), 32.0, 2000.0)
