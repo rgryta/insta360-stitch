@@ -1,7 +1,7 @@
 # insta360-stitch
 
 This library stitches Insta360 dual-fisheye photos (`.insp`) and videos (`.insv`) into
-equirectangular panoramas. The result is the same as the result from Insta360 Studio, but you do
+equirectangular panoramas. The result is very near to the result from Insta360 Studio, but you do
 not need Insta360 Studio. All the necessary data comes from the file: the factory lens
 calibration of each camera, the state of the lens guard, and the motion sensor data. The library
 uses the motion sensor data to make the horizon level and, for videos, to stabilize each frame.
@@ -15,6 +15,13 @@ There is one Rust core. You can use it in these ways:
 | Python | `pip install insta360-stitch` or `uv add insta360-stitch` | Scripts and photo tools |
 | Kotlin / Java | Gradle: `eu.gryta:insta360-stitch`, Maven: `eu.gryta:insta360-stitch-jvm` | Android, JVM and iOS (Kotlin) applications |
 | Rust | `cargo add insta360-stitch` | All other applications |
+
+Requirements: Rust 1.88 or later (to build the core or the CLI), Node.js 18 or later, Python 3.11 or later, Java 21 or
+later, Android 16 (API level 36) or later.
+
+The CLI and the packages for Node.js, Python, Kotlin and Java stitch on the GPU when there is one (Vulkan, DirectX 12
+or Metal). The Rust library does this only with the feature `gpu`: `cargo add insta360-stitch --features gpu`. The
+iOS library has no GPU path.
 
 ## Supported cameras
 
@@ -33,8 +40,16 @@ insta360-stitch preview VID_20261023_053255_00_254.insv poster.jpg   # Writes th
 insta360-stitch video VID_20261023_053255_00_254.insv out.mp4 --preset veryfast
 ```
 
-The `video` command needs `ffmpeg` and `ffprobe` on the `PATH`. By default, it stabilizes the video
-as Insta360 Studio does: the horizon is level and the view direction does not change.
+The `video` command needs `ffmpeg` and `ffprobe`. Put them on the `PATH`, or give their paths with `--ffmpeg` and
+`--ffprobe`. By default, the command does these steps as Insta360 Studio does:
+
+- It stabilizes the video: the horizon is level and the view direction does not change. For a TimeShift recording,
+  the view turns with the camera (`follow`).
+- It removes the start and the end that the camera marks for a cut (the camera trim). Use `--no-camera-trim` to keep
+  all frames.
+
+The CLI also merges HDR brackets, writes the flat view of a Bullet Time clip, filters the noise (`--denoise`) and
+stitches a part of a video (`--start`, `--end`). See [CLI](https://github.com/rgryta/insta360-stitch/blob/main/docs/cli.md).
 
 ```js
 import { Insta360File } from '@cradgear/insta360-stitch';
@@ -84,7 +99,7 @@ stitched = file.stitch_photo(rgb, width, height)  # decoded pixels in, stitched 
    lens image removes the parts that show the camera body (from 90.5 degrees straight down). If
    the ramp meets a masked part, the image uses a ramp of 50 degrees.
 6. **Colour fusion.** As Studio ("Chromatic Calibration"), the library compares the two
-   lenses in a band of 4 degrees at the seam and corrects the colour of each lens near the seam,
+   lenses in a band of 4 rows (approximately 7 degrees) at the seam and corrects the colour of each lens near the seam,
    so that they agree. For a photo, the band samples go through the seam flow (step 7), as in
    Studio. A video gets its own correction for each frame, as in Studio. Use
    `--no-color-fusion` to stitch a video without this step.
@@ -158,20 +173,22 @@ pipeline (`video_maps`). They take less than one second for a 7680x3840 video, a
 approximately 265 MB at this width.
 
 With the feature `gpu`, `FrameStitcher::gpu_video` does the same steps on the GPU: the grid, the colour gains of the
-grid points, the seam blend and the colour fusion. The CLI uses it when there is a GPU.
+grid points, the seam blend and the colour fusion. The CLI uses it when there is a GPU. The photo stitch also runs on
+the GPU (`Stitcher::photo_gpu`, `GpuStitcher`). To use the processor, give `--gpu off` or set the environment variable
+`INSTA360_STITCH_NO_GPU`. If the GPU gives an error, try `--gpu off`.
 
 ## Performance
 
 ### Photos
 
-The CLI stitches a photo of 11904x5952 pixels in approximately 2.3 s. This time includes the JPEG
+The CLI stitches a photo of 11904x5952 pixels on the processor in approximately 2.1 s (1.5 s on the GPU). This time includes the JPEG
 decode and encode, on a desktop computer with 24 threads. The rows are independent, thus the
 library uses all processor cores. The JPEG encode runs on one more thread at the same time as the
-stitch. With one stitch thread (`--threads 1`), the CLI takes 20 s. The seam flow and the colour
+stitch. With one stitch thread (`--threads 1`), the CLI takes 21 s. The seam flow and the colour
 fusion are calculated one time for each photo (0.4 s for the seam flow, on one thread).
 
-The CLI needs approximately 230 MB of memory for this photo. The decoded source uses 212 MB. The
-CLI stitches 64 rows at a time and gives them directly to the JPEG encoder. Thus, it does not keep
+The CLI needs approximately 240 MB of memory for this photo (310 MB with the GPU). The decoded source uses 212 MB.
+On the processor, the CLI stitches 64 rows at a time (256 rows on the GPU) and gives them directly to the JPEG encoder. Thus, it does not keep
 the full output in memory.
 
 ### Videos
@@ -189,32 +206,33 @@ The stitch needs approximately 200 MB of memory at 8K. ffmpeg needs more (see
 The full `video` command, with the commands of
 [Hardware encoding](https://github.com/rgryta/insta360-stitch/blob/main/docs/hardware-encoding.md):
 
-| Computer | Video | Speed | Peak memory |
-|---|---|---|---|
-| Desktop, 24 threads, RTX 4070 Ti, NVENC | 8K, 24 fps | 10 frames/s | 4.2 GB |
-| Desktop, NVENC | 5.7K, 60 fps | 21 frames/s | 2.4 GB |
-| Desktop, NVENC | 4K, 120 fps | 35 frames/s | 1.4 GB |
-| Desktop, libx264 (the default) | 8K, 24 fps | 2.7 frames/s | 11.6 GB |
-| Intel Core 3 N355, VAAPI, `--threads 6`, other services running | 8K, 24 fps | 2.2 frames/s | 2.6 GB |
-| Intel Core 3 N355, VAAPI, `--width 1920` | 5.7K, 60 fps | 15 frames/s | 0.7 GB |
+| Computer | Video | Speed, stitch on the processor | Speed, stitch on the GPU | Peak memory |
+|---|---|---|---|---|
+| Desktop, 24 threads, RTX 4070 Ti, NVENC | 8K, 24 fps | 6.5 frames/s | 9.6 frames/s | 4.3 GB |
+| Desktop, NVENC | 5.7K, 60 fps | 8.4 frames/s | 11.6 frames/s | 2.6 GB |
+| Desktop, NVENC | 4K, 120 fps | 9.9 frames/s | 12.8 frames/s | 1.4 GB |
+| Desktop, libx264 (the default) | 8K, 24 fps | 2.5 frames/s | 2.8 frames/s | 11.7 GB |
+| Intel Core 3 N355, VAAPI, `--threads 6`, other services running | 8K, 24 fps | 2.2 frames/s | - | 2.6 GB |
+| Intel Core 3 N355, VAAPI, `--width 1920` | 5.7K, 60 fps | 15 frames/s | - | 0.7 GB |
 
 At 8K, the stitch is the slowest step. With libx264, the encoder is the slowest step. The seam flow
 of each frame (approximately 0.1 s) runs on two threads at the same time as the stitch of an earlier
 frame. On the desktop with NVENC, an 8K video took 30% more time with the seam flow than with
 `--no-seam-flow` (measured one after the other), and the CLI keeps 3 more decoded frames (130 MB at 8K). The `--width 1920`
 row and the peak memory of the N355 were measured with the lens table of version 0.0.1; the grid
-stitch is faster. The rows above are for the stitch on the processor. With the stitch on the GPU (the default when
-there is one), 120 frames of 8K take 12.3 s in place of 17.7 s on the desktop (NVENC), and approximately 29 s in place
+stitch is faster. The desktop rows were measured on 2026-12-06 (peak memory of the CLI and ffmpeg together, with the
+stitch on the processor). The N355 rows are older. With the stitch on the GPU (the default when
+there is one), 120 frames of 8K take 13 s in place of 18 s on the desktop (NVENC), and approximately 29 s in place
 of 81 to 111 s on the N355 (VAAPI, other services running). See [the CLI documentation](https://github.com/rgryta/insta360-stitch/blob/main/docs/cli.md#video).
 
 ## Documentation
 
-- [CLI](https://github.com/rgryta/insta360-stitch/blob/main/docs/cli.md): the commands, the video
-  options, the output width and the 360 metadata.
+- [CLI](https://github.com/rgryta/insta360-stitch/blob/main/docs/cli.md): the commands, the GPX track, the HDR
+  bracket, the video options, the denoise and the output.
 - [Hardware encoding](https://github.com/rgryta/insta360-stitch/blob/main/docs/hardware-encoding.md):
   commands for Intel VAAPI and NVIDIA NVENC, memory and threads.
-- [Library](https://github.com/rgryta/insta360-stitch/blob/main/docs/library.md): the Node.js and
-  Python APIs, the errors and the platforms.
+- [Library](https://github.com/rgryta/insta360-stitch/blob/main/docs/library.md): the Rust, Node.js,
+  Python, Kotlin and Java APIs, the GPU, the errors and the platforms.
 - [Validated camera matrix](https://github.com/rgryta/insta360-stitch/blob/main/docs/cameras.md):
   the cameras, accessories and modes, and the measured difference to Insta360 Studio.
 - [Development](https://github.com/rgryta/insta360-stitch/blob/main/docs/development.md): build,
@@ -222,8 +240,8 @@ of 81 to 111 s on the N355 (VAAPI, other services running). See [the CLI documen
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
-[MIT license](LICENSE-MIT) at your option.
+Licensed under either of [Apache License, Version 2.0](https://github.com/rgryta/insta360-stitch/blob/main/LICENSE-APACHE) or
+[MIT license](https://github.com/rgryta/insta360-stitch/blob/main/LICENSE-MIT) at your option.
 
 Insta360 is a trademark of Arashi Vision Inc. This project has no relation to Insta360, and
 Insta360 does not endorse it.

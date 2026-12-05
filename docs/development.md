@@ -1,14 +1,21 @@
 # Development
 
+The core and the CLI need Rust 1.88 or later. Run these commands from the root of the repository:
+
 ```sh
-cargo test -p insta360-stitch -p insta360-stitch-cli
-cd bindings/node && npm ci && npm run build && npm test
-cd bindings/python && uv run pytest
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test -p insta360-stitch -p insta360-stitch-cli -p insta360-stitch-jni --locked
+(cd bindings/node && npm ci && npm run build && npm test)
+(cd bindings/python && uv run pytest)
 ```
+
+CI runs the same commands. It runs the Python tests on Python 3.12 and on the free-threaded Python 3.14t
+(`uv run --python 3.14t pytest`). The video test of the CLI needs `ffmpeg`. Without it, the test does nothing.
 
 For the Kotlin and Java library (`bindings/kotlin`), install JDK 25: the Gradle daemon must run on Java 25
 (`gradle/gradle-daemon-jvm.properties`). `./gradlew jvmTest` builds the bridge crate with cargo, then runs the JVM
-tests:
+tests. Gradle does not download Java 25 for you. The JVM tests do not need the Android SDK:
 
 ```sh
 cd bindings/kotlin && ./gradlew jvmTest
@@ -24,8 +31,27 @@ Android 16 emulator or on a phone:
 cd bindings/kotlin && ./gradlew connectedAndroidDeviceTest
 ```
 
-Some tests need real camera files. These tests read the files from the folder in
-`INSTA360_FIXTURES`. If you do not set `INSTA360_FIXTURES`, the tests do not run.
+The iOS tests run only on macOS: `./gradlew iosSimulatorArm64Test`. To use iOS libraries that you built before, give
+`-Pinsta360.iosNativeDir=<folder>` (it holds `<rust target>/libinsta360_stitch_jni.a`).
+
+Some tests of the Node.js, Python and Kotlin packages need real camera files. These tests read the files from the
+folder in `INSTA360_FIXTURES`. If you do not set `INSTA360_FIXTURES`, the tests do not run. The Rust tests use only
+the small files in the repository.
+
+## CI
+
+- A pull request to `main` runs CI. A pull request that changes only Markdown files or `docs/` does not run CI.
+- A pull request from a fork runs CI only after the maintainer approves the run.
+- The Android and iOS tests run only when you start the Kotlin workflow manually.
+
+## Release
+
+1. Change the version in the root `Cargo.toml` (`version`, and the version of the `insta360-stitch` dependency),
+   in `bindings/python/pyproject.toml`, in `bindings/node/package.json` and in `bindings/node/npm/*/package.json`.
+   All must be the same.
+2. Merge the change to `main`. The `Tag` workflow then makes the tag `v<version>` and starts the `Release` workflow.
+3. The `Release` workflow stops if a version is different from the tag. Otherwise it publishes to PyPI, npm,
+   crates.io and Maven Central, and makes a GitHub release.
 
 The documentation and the code comments use Simplified Technical English (ASD-STE100).
 

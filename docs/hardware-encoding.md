@@ -21,7 +21,8 @@ insta360-stitch video VID.insv out.mp4 --threads 6 --hwaccel vaapi --encoder hev
 - `scale_vaapi=format=nv12` changes the format on the GPU, not on the CPU.
 - `-async_depth 1` keeps fewer frames in the encoder: less memory at the same speed.
 - On a computer that has other services, `--threads 6` keeps 2 of 8 cores free. On an Intel Core 3
-  N355, 6 threads stitch as fast as 8.
+  N355, 6 threads stitch as fast as 8 (stitch on the processor). With the stitch on the GPU (the default when there
+  is one), the processor does only the seam flow and the colour fusion, thus `--threads` is less important.
 
 ## NVIDIA NVENC
 
@@ -33,6 +34,8 @@ insta360-stitch video VID.insv out.mp4 --hwaccel cuda --encoder hevc_nvenc \
   --encoder-arg=-spatial-aq --encoder-arg=1 --encoder-arg=-temporal-aq --encoder-arg=1
 ```
 
+- `-cq 24` is between the measured rows `-cq 22` and `-cq 26` of the table below. `--hwaccel auto` also works:
+  ffmpeg then finds the CUDA decoder.
 - The constant quality mode (`-rc vbr -cq`) needs `-maxrate`. Without it, the bit rate of an 8K
   video stops at approximately 58 Mbit/s, and all `-cq` values give the same file.
 - `h264_nvenc` encodes at most 4096 pixels wide. For 8K, use `hevc_nvenc` or `av1_nvenc`.

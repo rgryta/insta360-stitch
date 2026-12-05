@@ -17,6 +17,37 @@ always uses the processor.
 
 The output replaces a file that has the same name. The CLI refuses an output that is the input, or that has the
 extension of a camera file (`.insv`, `.insp`, `.lrv`): thus a mistake in the command does not replace a recording.
+The extension of the output does not set the format: `photo` and `preview` always write a JPEG, and `video` always
+writes an MP4. `gpx`, `photo` and `preview` write to `<output>.<process>-<n>.part` and then rename it. If you stop the
+process (kill), this file stays: delete it.
+
+The CLI refuses a file of a camera or an accessory that it does not support, and gives the reason. `info` shows the
+reason too. See the [validated camera matrix](cameras.md).
+
+The exit code is 0 when the command succeeds. On an error, the CLI writes `insta360-stitch: <error>` on the error
+output, and the exit code is 1. A wrong option gives the exit code 2.
+
+## Info
+
+The `info` command writes the data of the trailer as JSON:
+
+| Key | Value |
+|---|---|
+| `stitchable`, `reason` | If the library can stitch the file. If not, the reason. |
+| `lensType`, `offsetState` | The lens type of the camera (113 for the X5) and the accessory state. |
+| `subMediaType` | The recording mode of the camera, or `null`. |
+| `iso` | The ISO of the recording, or `null` with automatic exposure. |
+| `calibration` | The size of the calibration frame (`width`, `height`). |
+| `localTime` | The local time of the camera at the recording. |
+| `firstFrameUs` | The time of the first frame on the clock of the motion sensor (µs). |
+| `imuSamples` | The number of motion sensor samples. |
+| `flickerSpansMs` | The spans with flicker (see [Anti-flicker](#anti-flicker)). |
+| `preview` | The size of the small preview of the camera (`width`, `height`), or `null`. |
+
+## Preview
+
+The `preview` command writes the small panorama that the camera stores in the file, as a JPEG (quality 92) with an
+XMP GPano packet. The command does not stitch. A file without a preview gives an error.
 
 ## GPX
 
@@ -30,8 +61,9 @@ By default, the command smooths the positions as Studio does: a constant-velocit
 latitude, the longitude and the altitude, with a time step of 0.1 s. At the start of a video, the camera repeats an old
 position. As Studio, the command does not use a position before the start time of the video (a time in the
 trailer). If the video has no later position, the command writes no file and gives an error, as Studio writes no
-GPX file. In our tests (13 videos), the file is the same as the Studio file, except for the creation time that
-Studio adds. With `--raw`, the command writes the positions of the
+GPX file. A photo has no start time, thus the command uses all its positions. In our tests (13 videos), the track
+points are the same as in the Studio file. The header is different: Studio writes `creator="Insta360 Studio"`, a
+link, a creation time and the track name `Insta360 GPS Data`. With `--raw`, the command writes the positions of the
 camera. These are approximately 6 m (median) from the smoothed positions in our test.
 
 A file without GPS data (the GPS of the camera was off) gives an error.
@@ -48,7 +80,7 @@ the GPU. Each pixel is within 2 levels of the stitch on the processor. On a 72 M
 against the processor. With an RTX 4070 Ti and 24 processor threads, the command takes 1.5 s in place of 2.1 s. On an
 Intel N355 with its integrated GPU, it takes 2.5 s in place of 14 to 21 s (on a server with other work). The GPU needs more
 memory, because the photo is on the processor and on the GPU while it goes to the GPU: on the N355, 550 MB in place of
-240 MB (an integrated GPU uses the main memory); on the RTX 4070 Ti, 300 MB in place of 240 MB. Without a GPU, the processor does the stitch, and the command shows the reason. To use
+240 MB (an integrated GPU uses the main memory); on the RTX 4070 Ti, 310 MB in place of 240 MB. Without a GPU, the processor does the stitch, and the command shows the reason. To use
 the processor when there is a GPU, use `--gpu off` or set the environment variable `INSTA360_STITCH_NO_GPU` (to any
 value). The command releases the decoded photo when the GPU has it: if the GPU then fails, the command stops with
 the error and does not go back to the processor. Then use `--gpu off`.
@@ -96,7 +128,8 @@ The merge works on the two fisheye images of each photo:
 6. The full-size photos are mixed with the weights, scaled to the brightness of the blend.
 
 The merged photo is stitched with the calibration of the reference photo and with the level of the input (or of
-`--level-from`). Brackets of 3, 5 and 7 photos are supported. A bracket of 2 photos is not supported.
+`--level-from`). A bracket of 3 or more photos is supported. We checked brackets of 3, 5 and 7 photos. A bracket of
+2 photos is not supported.
 
 We checked the merge with five brackets (3, 5 and 7 photos) against the merged exports of Studio: 28 to 35 dB Y
 PSNR (the best single photo of each bracket: 19 to 28 dB), and a mean difference of less than 1 level.
@@ -120,9 +153,9 @@ The command stitches the frames on the GPU when there is one (with Vulkan, Direc
 the GPU. The seam flow and the colour fusion solve stay on the processor. On two test clips, 99.96 % of the output
 bytes were the same as the stitch on the processor, and almost all other bytes were different by 1 (3 bytes of 265
 million were different by 3 to 10). On the same GPU, each run gives the same bytes. 120 frames of 8K
-(`--hwaccel auto --encoder hevc_nvenc`) take 12.3 s in place of 17.7 s on a desktop with an RTX 4070 Ti, and approximately
+(`--hwaccel auto --encoder hevc_nvenc`) take 13 s in place of 18 s on a desktop with an RTX 4070 Ti, and approximately
 29 s in place of 81 to 111 s on an Intel N355 with its integrated GPU (`--hwaccel vaapi --encoder hevc_qsv`, on a
-server with other work). The process uses more memory: 420 MB in place of 372 MB on the N355, 566 MB in place of 389 MB
+server with other work). The process uses more memory: 420 MB in place of 372 MB on the N355, 575 MB in place of 390 MB
 on the desktop. The GPU needs an output
 width that is a multiple of 8. Without a GPU, the processor does the stitch, and the command shows the reason. To use
 the processor when there is a GPU, use `--gpu off` or set the environment variable `INSTA360_STITCH_NO_GPU` (to any
@@ -146,7 +179,7 @@ Studio export: the rotation of the frames that we sampled is within 0.5 degrees,
 1920 x 960, 8 frames of each clip).
 
 A timelapse has no IMU stream. The camera stores the attitude that it calculated for each frame, and the video uses it
-with `lock`, as Insta360 Studio. We checked one X5 timelapse (5.7K lens streams, 68 frames, a still camera that was
+with `lock`, as Insta360 Studio. We checked one X5 timelapse (lens streams of 5632 x 5632 pixels, 68 frames, a still camera that was
 turned by 50 degrees at the end) against the Studio export: the rotation of the 14 frames that we sampled is within
 0.06 degrees, and the Y PSNR is 34 to 37 dB (at 1920 x 960, three groups of 8 frames, with `--width 8000` as the
 Studio export). By default, the output keeps the resolution of the lenses (11264 x 5632).
@@ -176,11 +209,14 @@ and the frame times come from the frame rate. See
 
 ### Encoder and decoder
 
-The encoder is libx264 by default (`--crf`, `--preset`). Use `--encoder` and `--encoder-arg` for a
+The encoder is libx264 by default. `--crf` (0 to 51, default 20) and `--preset` (default `medium`) set its quality
+and speed. They have an effect only with libx264 and libx265. Use `--encoder` and `--encoder-arg` for a
 different encoder, for example a hardware encoder. `--hwaccel` sets the hardware decoder of
 ffmpeg, for example `auto`, `vaapi`, `qsv`, `cuda` or `d3d11va`. `--decoder-threads` sets the threads of
 the decoder for each lens stream (default 2). Use `--decoder-arg` for more ffmpeg options of the
-decoder, for example `-hwaccel_device`. An option of the user replaces a default of the tool.
+decoder, for example `-hwaccel_device`. Give one word with each `--encoder-arg` or `--decoder-arg`, and repeat the
+option. An option of the user replaces a default of the tool. A `-vf` option does not remove the filters of the
+tool: the tool puts its filters before the filters of the user.
 
 For a faster video, use `--hwaccel auto` and a hardware encoder. With `auto`, ffmpeg uses the CPU
 decoder when it finds no hardware decoder. On a computer without an NVIDIA GPU, `auto` can show
@@ -280,19 +316,20 @@ the pixel of the frame itself. A block that does not match gets no weight. The r
 (see below) of the original pixel.
 
 Studio does not denoise a video that the camera chip already filtered in time (ExtraMetadata field 149
-`mctf_process_type` = 2, for example some normal and night videos). For these videos, `--denoise` does not filter,
+`mctf_process_type` = 2, for example some normal videos and some night videos that are not `PUREVIDEO`). For these videos, `--denoise` does not filter,
 and the CLI shows a message. The export logs of Studio 6.0.8 for 46 clips show this rule: Studio filtered all clips
 with the types 1 (off) and 4 (`PUREVIDEO`), and no clip with type 2.
 
 - The CLI uses the setting of Studio for the recording. The knee (the difference below which a pixel of
   another frame has the full weight) and the limit come from the ISO and from a group of the recording: the
-  recording mode, the size of the frame and the HDR field. A normal 8K video at ISO 100 has a knee of 9.4 levels
+  recording mode, the size of the frame, the HDR field and, for some modes, the frame rate. A normal 8K video at ISO 100 has a knee of 9.4 levels
   and a limit of 4 levels; both increase with the ISO (at ISO 5000 and more: 28 and 20 levels). 4K, 5.7K HDR and
   some other modes have a lower knee, and `PUREVIDEO` (the night mode, which the camera filters in time) has the
   lowest knee. With automatic exposure the camera does not give the ISO (`info` shows `iso` as `null`), and the
   CLI uses the values of the lowest ISO, as Studio does for an ISO of 0. The CLI shows the knee and the limit.
 - `--denoise-strength` multiplies the knee and the limit: more than 0 and at most 16, 1 by default. A larger
-  factor filters more noise, and it changes the pixels more.
+  factor filters more noise, and it changes the pixels more. The limit is rounded to a whole level, and it is at
+  least 1 level. `--denoise-strength` needs `--denoise`.
 - We checked the filter with Studio exports of 15 clips: one still scene at automatic exposure (two clips) and at ISO
   100, 400, 1600 and 6400, four older clips at automatic exposure (8K at 24 fps, 5.7K at 24 and 60 fps, and 4K at 120
   fps), one more still scene at ISO 1600 (at 25 and at 29.97 fps), and three clips with fast camera motion (ISO 1600
@@ -338,8 +375,9 @@ streams, ffmpeg scales the lenses down before the stitch.
 
 The MP4 file has 360 video metadata (Google Spherical Video V1 and V2). Thus, players that read
 this metadata show the video as a sphere. The `moov` box is at the start of the file, thus a player
-can start before the full download. If the tool cannot add the metadata, it keeps the video
-without the metadata and shows a warning.
+can start before the full download. If the tool cannot add the metadata, it keeps the video as ffmpeg wrote it
+and shows a warning: then the `moov` box is at the end of the file. A `--bullet-time-view` video is flat: it has
+no 360 video metadata, and its `moov` box is at the end of the file.
 
 The output keeps the global metadata of the `.insv` file, for example `creation_time`, the audio
 and the colour tags (the X5 records full range, BT.709).
