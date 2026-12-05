@@ -16,7 +16,7 @@ use std::io::{Read, Seek, SeekFrom};
 
 use crate::error::{unsupported, Error, Result};
 use crate::math::Vec3;
-use crate::metadata::{HdrMode, MctfProcessType, OffsetState, SubMediaType};
+use crate::metadata::{HdrMode, HdrProcessType, MctfProcessType, OffsetState, SubMediaType};
 use crate::orientation::StillBias;
 
 /// The number of bytes at the end of each Insta360 file that give the position of the trailer.
@@ -142,6 +142,8 @@ pub struct Trailer {
     pub iso: Option<u32>,
     /// The HDR mode of the recording (ExtraMetadata field 97).
     pub hdr_mode: Option<HdrMode>,
+    /// Where the HDR merge of the recording is made (ExtraMetadata field 74).
+    pub hdr_process_type: Option<HdrProcessType>,
     /// The temporal filter of the camera (ExtraMetadata field 149). See [`Trailer::studio_denoises`].
     pub mctf_process_type: Option<MctfProcessType>,
     /// The time on the camera clock when the camera made the file, as `YYYYMMDDhhmmss` digits.
@@ -895,6 +897,7 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
         sub_media_type: None,
         iso: None,
         hdr_mode: None,
+        hdr_process_type: None,
         mctf_process_type: None,
         local_time: None,
         first_frame_us: None,
@@ -931,6 +934,7 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
             }
             (28, Value::Fixed64(value)) if value.is_finite() => trailer.gyro_delay_ms = value,
             (68, Value::Varint(value)) => trailer.offset_state = value.into(),
+            (74, Value::Varint(value)) => trailer.hdr_process_type = Some(value.into()),
             (97, Value::Varint(value)) => trailer.hdr_mode = Some(value.into()),
             (149, Value::Varint(value)) => trailer.mctf_process_type = Some(value.into()),
             (154, Value::Varint(value)) => trailer.trim_ms[0] = value,
@@ -1301,6 +1305,21 @@ mod tests {
         assert!(with(1).studio_denoises());
         assert!(with(4).studio_denoises());
         assert!(parse_metadata(&metadata(&[])).unwrap().studio_denoises());
+    }
+
+    #[test]
+    fn the_hdr_process_type_comes_from_field_74() {
+        // field 74 (key d0 04) = 2
+        let mut bytes = metadata(&[]);
+        bytes.extend([0xd0, 0x04, 2]);
+        assert_eq!(
+            parse_metadata(&bytes).unwrap().hdr_process_type,
+            Some(HdrProcessType::NoHdr)
+        );
+        assert_eq!(
+            parse_metadata(&metadata(&[])).unwrap().hdr_process_type,
+            None
+        );
     }
 
     #[test]
