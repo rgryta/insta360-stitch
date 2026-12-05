@@ -16,6 +16,7 @@ use std::io::{Read, Seek, SeekFrom};
 
 use crate::error::{unsupported, Error, Result};
 use crate::math::Vec3;
+use crate::metadata::{HdrMode, MctfProcessType, OffsetState, SubMediaType};
 use crate::orientation::StillBias;
 
 /// The number of bytes at the end of each Insta360 file that give the position of the trailer.
@@ -132,19 +133,17 @@ pub struct Trailer {
     /// The part of the calibration frame that the image shows (ExtraMetadata field 27 `window_crop_info`):
     /// source width and height, image width and height, x and y offset. A video shows 5312 of 5376 pixels.
     pub window_crop: Option<[f64; 6]>,
-    /// The state of the lens guard or accessory: 0 = none, 4 = standard guard, 5 = premium guard.
-    pub offset_state: u64,
-    /// The sub media type of the recording mode (ExtraMetadata field 26 `media_type`, first value), if the file
-    /// has one. See [`SUB_MEDIA_TYPE_PURE_VIDEO`].
-    pub sub_media_type: Option<u64>,
+    /// The lens guard or accessory (ExtraMetadata field 68).
+    pub offset_state: OffsetState,
+    /// The recording mode (ExtraMetadata field 26, first value), if the file has one.
+    pub sub_media_type: Option<SubMediaType>,
     /// The ISO that the user set by hand (ExtraMetadata field 109, value 3). `None` if the exposure was automatic: the
     /// camera then writes 0 and does not give the ISO of the frames.
     pub iso: Option<u32>,
-    /// The HDR field of the recording (ExtraMetadata field 97): 1 when the HDR is off.
-    pub hdr_mode: Option<u64>,
-    /// The temporal filter of the camera (ExtraMetadata field 149 `mctf_process_type`): 1 = off, 2 = the filter of the
-    /// camera chip (`AMBA`), 4 = `PUREVIDEO`. See [`Trailer::studio_denoises`].
-    pub mctf_process_type: Option<u64>,
+    /// The HDR mode of the recording (ExtraMetadata field 97).
+    pub hdr_mode: Option<HdrMode>,
+    /// The temporal filter of the camera (ExtraMetadata field 149). See [`Trailer::studio_denoises`].
+    pub mctf_process_type: Option<MctfProcessType>,
     /// The time on the camera clock when the camera made the file, as `YYYYMMDDhhmmss` digits.
     pub local_time: Option<String>,
     /// The time when the camera exposed the first frame, on the IMU clock (µs).
@@ -193,20 +192,6 @@ pub struct Attitude {
     pub quat: [f64; 4],
 }
 
-/// The `mctf_process_type` of a video that the camera chip filtered in time. Insta360 Studio does not denoise these
-/// videos.
-pub const MCTF_PROCESS_TYPE_AMBA: u64 = 2;
-
-/// The sub media type of `PUREVIDEO`, the night video mode: the camera filters this video in time. Insta360 Studio
-/// filters it with a smaller knee (see [`crate::DenoiseSettings::studio`]).
-pub const SUB_MEDIA_TYPE_PURE_VIDEO: u64 = 20;
-
-/// The sub media type of Bullet Time: the camera turns around the user on a stick, at 120 or 240 fps.
-pub const SUB_MEDIA_TYPE_BULLET_TIME: u64 = 1;
-
-/// The sub media type of TimeShift, the hyperlapse mode: the camera keeps only some of the captured frames.
-pub const SUB_MEDIA_TYPE_TIME_SHIFT: u64 = 9;
-
 /// The number of values for one lens in the v6 calibration.
 pub const V6_LENS_VALUES: usize = 27;
 
@@ -243,7 +228,7 @@ impl Trailer {
 
     /// Whether the file is a `PUREVIDEO` (night video) recording.
     pub fn is_pure_video(&self) -> bool {
-        self.sub_media_type == Some(SUB_MEDIA_TYPE_PURE_VIDEO)
+        self.sub_media_type == Some(SubMediaType::VideoPure)
     }
 
     /// The denoise setting of Insta360 Studio for this video: `lens_size` is the size of a lens stream (the video
@@ -252,28 +237,28 @@ impl Trailer {
         crate::DenoiseSettings::studio(
             self.sub_media_type,
             2 * lens_size,
-            self.hdr_mode == Some(1),
+            self.hdr_mode == Some(HdrMode::Off),
             fps,
             self.iso,
         )
     }
 
     /// Whether Insta360 Studio denoises this video when its denoise is on. Studio 6.0.8 does not run its block denoise
-    /// when the camera chip filtered the video in time ([`MCTF_PROCESS_TYPE_AMBA`]). Its export logs of 46 clips show
+    /// when the camera chip filtered the video in time ([`MctfProcessType::Amba`]). Its export logs of 46 clips show
     /// this: it filtered all clips with the types 1 (off) and 4 (`PUREVIDEO`), and no clip with type 2. We have no
     /// clips with the other types.
     pub fn studio_denoises(&self) -> bool {
-        self.mctf_process_type != Some(MCTF_PROCESS_TYPE_AMBA)
+        self.mctf_process_type != Some(MctfProcessType::Amba)
     }
 
     /// Whether the file is a Bullet Time recording.
     pub fn is_bullet_time(&self) -> bool {
-        self.sub_media_type == Some(SUB_MEDIA_TYPE_BULLET_TIME)
+        self.sub_media_type == Some(SubMediaType::VideoBulletTime)
     }
 
     /// Whether the file is a TimeShift (hyperlapse) recording.
     pub fn is_time_shift(&self) -> bool {
-        self.sub_media_type == Some(SUB_MEDIA_TYPE_TIME_SHIFT)
+        self.sub_media_type == Some(SubMediaType::VideoTimeShift)
     }
 
     /// Gives the rotation angles (rx, ry, rz, degrees) of lens `lens` (0 or 1) in the calibration that Insta360
@@ -906,7 +891,7 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
         offset: [0.0; 16],
         offset_v6: None,
         window_crop: None,
-        offset_state: 0,
+        offset_state: OffsetState::Common,
         sub_media_type: None,
         iso: None,
         hdr_mode: None,
@@ -945,15 +930,15 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
                 trailer.rolling_shutter_ms = value
             }
             (28, Value::Fixed64(value)) if value.is_finite() => trailer.gyro_delay_ms = value,
-            (68, Value::Varint(value)) => trailer.offset_state = value,
-            (97, Value::Varint(value)) => trailer.hdr_mode = Some(value),
-            (149, Value::Varint(value)) => trailer.mctf_process_type = Some(value),
+            (68, Value::Varint(value)) => trailer.offset_state = value.into(),
+            (97, Value::Varint(value)) => trailer.hdr_mode = Some(value.into()),
+            (149, Value::Varint(value)) => trailer.mctf_process_type = Some(value.into()),
             (154, Value::Varint(value)) => trailer.trim_ms[0] = value,
             (155, Value::Varint(value)) => trailer.trim_ms[1] = value,
             (26, Value::Bytes(bytes)) => {
                 for field in ProtobufFields::new(bytes) {
                     if let (1, Value::Varint(value)) = field? {
-                        trailer.sub_media_type = Some(value);
+                        trailer.sub_media_type = Some(value.into());
                     }
                 }
             }
@@ -1268,10 +1253,10 @@ mod tests {
     #[test]
     fn the_sub_media_type_comes_from_field_26() {
         let trailer = parse_metadata(&metadata(&[0x08, 20, 0x10, 0])).unwrap();
-        assert_eq!(trailer.sub_media_type, Some(20));
+        assert_eq!(trailer.sub_media_type, Some(SubMediaType::VideoPure));
         assert!(trailer.is_pure_video());
         let trailer = parse_metadata(&metadata(&[0x08, 6])).unwrap();
-        assert_eq!(trailer.sub_media_type, Some(6));
+        assert_eq!(trailer.sub_media_type, Some(SubMediaType::VideoHdr));
         assert!(!trailer.is_pure_video());
     }
 
@@ -1311,7 +1296,7 @@ mod tests {
             bytes.extend([0xa8, 0x09, value]);
             parse_metadata(&bytes).unwrap()
         };
-        assert_eq!(with(2).mctf_process_type, Some(2));
+        assert_eq!(with(2).mctf_process_type, Some(MctfProcessType::Amba));
         assert!(!with(2).studio_denoises());
         assert!(with(1).studio_denoises());
         assert!(with(4).studio_denoises());

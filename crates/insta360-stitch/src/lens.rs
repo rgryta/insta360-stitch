@@ -10,6 +10,7 @@
 use crate::blend::{template_weight_camera, Blend};
 use crate::error::{unsupported, Result};
 use crate::math::*;
+use crate::metadata::OffsetState;
 use crate::trailer::Trailer;
 
 /// Gives the angle (degrees) -> radius polynomial for the lens type of the calibration.
@@ -24,18 +25,16 @@ fn lens_coefficients(lens_type: u32) -> Option<[f64; 5]> {
 /// Without a guard, the value agrees with the 200 degree field of view of the lens type.
 /// For the premium guard, we measured the value from Studio exports (97.43, 97.56, 97.45).
 /// We did not measure the standard guard, diving housings or ND filters. Thus, the library refuses them.
-fn half_fov(offset_state: u64) -> Option<f64> {
+fn half_fov(offset_state: OffsetState) -> Option<f64> {
     match offset_state {
-        0 => Some(100.0), // No guard
-        5 => Some(97.5),  // Premium guard
+        OffsetState::Common => Some(100.0),
+        OffsetState::ProtectS => Some(97.5),
         _ => None,
     }
 }
 
 /// Insta360 (`FlowstateRender2`) samples a lens up to this angle from its axis with the v6 calibration.
 const MEI_MAX_ANGLE_DEG: f64 = 120.0;
-/// The offset state of the premium lens guard.
-const PREMIUM_GUARD: u64 = 5;
 /// Lens type 115, the design that Insta360 uses for an X5 with the premium lens guard (`Lens::getV6distort`):
 /// xi, the radial terms d0..d4 and the focal length (mm).
 const GUARD_XI: f64 = 2.0;
@@ -154,7 +153,8 @@ impl LensModel {
         };
         let Some(half_fov) = half_fov(trailer.offset_state) else {
             return unsupported(format!(
-                "unsupported lens guard or accessory (offset state {})",
+                "unsupported lens guard or accessory (offset state {}, {:?})",
+                u64::from(trailer.offset_state),
                 trailer.offset_state
             ));
         };
@@ -169,7 +169,7 @@ impl LensModel {
     /// It refuses cameras, lens guards and calibrations that it cannot stitch.
     pub fn new(trailer: &Trailer, lens_size: usize, level: Mat3) -> Result<Self> {
         // Studio converts only the v6 calibration to the lens-guard design (lens type 115).
-        let guard = trailer.offset_v6.is_some() && trailer.offset_state == PREMIUM_GUARD;
+        let guard = trailer.offset_v6.is_some() && trailer.offset_state == OffsetState::ProtectS;
         Ok(Self::without_blend(trailer, lens_size, level)?.with_blend(lens_size as f64, guard))
     }
 
@@ -203,7 +203,7 @@ impl LensModel {
                     distortion: std::array::from_fn(|k| c[11 + k]),
                     calibration_size: width,
                 };
-                if trailer.offset_state == PREMIUM_GUARD {
+                if trailer.offset_state == OffsetState::ProtectS {
                     let poly = |t: f64| {
                         coefficients[0]
                             + t * (coefficients[1]

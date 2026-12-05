@@ -30,6 +30,7 @@ mod gpu;
 mod hdr;
 mod lens;
 pub mod math;
+mod metadata;
 mod mp4;
 mod orientation;
 #[cfg(feature = "gpu")]
@@ -51,6 +52,7 @@ pub use fusion::FusionHistory;
 pub use gps::{gps_track, gpx};
 pub use hdr::{merge_bracket, Merged};
 pub use lens::{band_offset, blend_weight, Lens, LensModel, Mei, RaySample, RowMaps};
+pub use metadata::{HdrMode, MctfProcessType, OffsetState, SubMediaType};
 pub use mp4::{
     check_different_files, video_sample_times, write_spherical_mp4, write_spherical_mp4_file,
 };
@@ -68,8 +70,7 @@ pub use stitch::{
 pub use trailer::{
     frame_times_us, lens_frame_times_us, parse_trailer, read_imu, read_preview, read_trailer,
     trailer_length, uses_exposure_table, uses_recorded_frame_times, Attitude, Exposure, GpsFix,
-    Imu, Preview, Trailer, MCTF_PROCESS_TYPE_AMBA, SUB_MEDIA_TYPE_BULLET_TIME,
-    SUB_MEDIA_TYPE_PURE_VIDEO, SUB_MEDIA_TYPE_TIME_SHIFT, TAIL_LENGTH,
+    Imu, Preview, Trailer, TAIL_LENGTH,
 };
 #[cfg(feature = "gpu")]
 pub use video::GpuVideo;

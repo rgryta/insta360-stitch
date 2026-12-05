@@ -33,6 +33,7 @@ use std::collections::VecDeque;
 use rayon::prelude::*;
 
 use crate::error::{invalid, Result};
+use crate::metadata::SubMediaType;
 use crate::GpuMode;
 
 #[cfg(feature = "gpu")]
@@ -76,7 +77,7 @@ impl DenoiseSettings {
     ///
     /// - `sub_media_type`: the recording mode (ExtraMetadata field 26); `None` is a normal video.
     /// - `long_side`: the long side of the stitched frame of the recording (two times the lens size).
-    /// - `hdr_off`: the HDR field (97) is 1.
+    /// - `hdr_off`: the HDR mode (field 97) is [`crate::HdrMode::Off`].
     /// - `fps`: the frame rate of the recording.
     /// - `iso`: the ISO of the clip; `None` (automatic exposure) gives the values of the lowest ISO.
     ///
@@ -84,7 +85,7 @@ impl DenoiseSettings {
     /// `PUREVIDEO` recording (the camera already filters it in time) uses the smallest knee. Studio averages
     /// [`RADIUS`] frames on each side for all recordings (its export log shows this also for `PUREVIDEO`).
     pub fn studio(
-        sub_media_type: Option<u64>,
+        sub_media_type: Option<SubMediaType>,
         long_side: usize,
         hdr_off: bool,
         fps: f64,
@@ -93,16 +94,22 @@ impl DenoiseSettings {
         let m = long_side;
         let full = m == 7680 || (m == 5760 && hdr_off);
         let mid = matches!(m, 5760 | 4000 | 3840);
-        let less = match sub_media_type.unwrap_or(0) {
-            20 => 200,
-            0 | 6 if full => 0,
-            0 | 6 if mid => 100,
-            12 | 23 if full => 0,
-            12 | 23 if mid && fps > 30.0 => 100,
-            24 if full => 0,
-            2 | 8 if m == 7680 || m == 11264 => 0,
-            11 | 1003 if matches!(m, 4000 | 3840) || (m == 2720 && fps <= 30.0) => 0,
-            18 | 1006 if matches!(m, 4000 | 3840) => 0,
+        use SubMediaType::*;
+        let less = match sub_media_type.unwrap_or(VideoNormal) {
+            VideoPure => 200,
+            VideoNormal | VideoHdr if full => 0,
+            VideoNormal | VideoHdr if mid => 100,
+            VideoLoopRecording | VideoDashCam if full => 0,
+            VideoLoopRecording | VideoDashCam if mid && fps > 30.0 => 100,
+            VideoVirPtz if full => 0,
+            VideoTimelapse | VideoStaticTimelapse if m == 7680 || m == 11264 => 0,
+            // Studio also tests the numbers 1003 and 1006, which its descriptor does not name.
+            VideoSuperNormal | Unknown(1003)
+                if matches!(m, 4000 | 3840) || (m == 2720 && fps <= 30.0) =>
+            {
+                0
+            }
+            VideoSelfie | Unknown(1006) if matches!(m, 4000 | 3840) => 0,
             _ => 200,
         };
         let iso = iso.unwrap_or(0);
@@ -1348,7 +1355,9 @@ mod tests {
 
     #[test]
     fn the_studio_setting_follows_the_mode_the_size_and_the_iso() {
-        let s = DenoiseSettings::studio;
+        let s = |mode: Option<u64>, long_side: usize, hdr_off: bool, fps: f64, iso: Option<u32>| {
+            DenoiseSettings::studio(mode.map(SubMediaType::from), long_side, hdr_off, fps, iso)
+        };
         let knee = |v: i32| v as f32 / 64.0;
         // A normal 8K video with automatic exposure: the values of the lowest ISO.
         assert_eq!(

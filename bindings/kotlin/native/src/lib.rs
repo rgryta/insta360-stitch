@@ -176,7 +176,7 @@ impl Handle {
     }
 
     fn offset_state(&self) -> i32 {
-        self.stitcher.trailer.offset_state as i32
+        u64::from(self.stitcher.trailer.offset_state) as i32
     }
 
     fn is_pure_video(&self) -> bool {
