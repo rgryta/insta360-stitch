@@ -46,7 +46,8 @@ Studio export on all measured frames (level within 0.01 degree).
 On the 70 s clip, the rotation is less than 0.03 degree, except 0.12 degree at the first measured
 frame. On a 15 s clip with fast turns, single frames during the turns are up to 0.5 degree from
 Studio. Studio removes the first and the last 89 frames of the clips of 15 s and more; the library
-keeps all frames.
+keeps all frames. The CLI removes them too by default (the camera trim, see [CLI](cli.md)); `--no-camera-trim` keeps
+all frames.
 
 The library does not read the RAW photos (`.dng`). It does not use the low-resolution video copies
 (`.lrv`).
