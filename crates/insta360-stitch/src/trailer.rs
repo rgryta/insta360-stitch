@@ -142,6 +142,9 @@ pub struct Trailer {
     pub iso: Option<u32>,
     /// The HDR field of the recording (ExtraMetadata field 97): 1 when the HDR is off.
     pub hdr_mode: Option<u64>,
+    /// The temporal filter of the camera (ExtraMetadata field 149 `mctf_process_type`): 1 = off, 2 = the filter of the
+    /// camera chip (`AMBA`), 4 = `PUREVIDEO`. See [`Trailer::studio_denoises`].
+    pub mctf_process_type: Option<u64>,
     /// The time on the camera clock when the camera made the file, as `YYYYMMDDhhmmss` digits.
     pub local_time: Option<String>,
     /// The time when the camera exposed the first frame, on the IMU clock (µs).
@@ -189,6 +192,10 @@ pub struct Attitude {
     /// The unit quaternion `w x y z` from the world (z is up) to the camera.
     pub quat: [f64; 4],
 }
+
+/// The `mctf_process_type` of a video that the camera chip filtered in time. Insta360 Studio does not denoise these
+/// videos.
+pub const MCTF_PROCESS_TYPE_AMBA: u64 = 2;
 
 /// The sub media type of `PUREVIDEO`, the night video mode: the camera filters this video in time. Insta360 Studio
 /// filters it with a smaller knee (see [`crate::DenoiseSettings::studio`]).
@@ -249,6 +256,14 @@ impl Trailer {
             fps,
             self.iso,
         )
+    }
+
+    /// Whether Insta360 Studio denoises this video when its denoise is on. Studio 6.0.8 does not run its block denoise
+    /// when the camera chip filtered the video in time ([`MCTF_PROCESS_TYPE_AMBA`]). Its export logs of 46 clips show
+    /// this: it filtered all clips with the types 1 (off) and 4 (`PUREVIDEO`), and no clip with type 2. We have no
+    /// clips with the other types.
+    pub fn studio_denoises(&self) -> bool {
+        self.mctf_process_type != Some(MCTF_PROCESS_TYPE_AMBA)
     }
 
     /// Whether the file is a Bullet Time recording.
@@ -895,6 +910,7 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
         sub_media_type: None,
         iso: None,
         hdr_mode: None,
+        mctf_process_type: None,
         local_time: None,
         first_frame_us: None,
         acc_range: 8.0,
@@ -931,6 +947,7 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
             (28, Value::Fixed64(value)) if value.is_finite() => trailer.gyro_delay_ms = value,
             (68, Value::Varint(value)) => trailer.offset_state = value,
             (97, Value::Varint(value)) => trailer.hdr_mode = Some(value),
+            (149, Value::Varint(value)) => trailer.mctf_process_type = Some(value),
             (154, Value::Varint(value)) => trailer.trim_ms[0] = value,
             (155, Value::Varint(value)) => trailer.trim_ms[1] = value,
             (26, Value::Bytes(bytes)) => {
@@ -1284,6 +1301,21 @@ mod tests {
         );
         // no field 109 at all
         assert_eq!(parse_metadata(&metadata(&[])).unwrap().iso, None);
+    }
+
+    #[test]
+    fn studio_does_not_denoise_a_video_that_the_camera_chip_filtered() {
+        // field 149 (key a8 09) = mctf_process_type
+        let with = |value: u8| {
+            let mut bytes = metadata(&[]);
+            bytes.extend([0xa8, 0x09, value]);
+            parse_metadata(&bytes).unwrap()
+        };
+        assert_eq!(with(2).mctf_process_type, Some(2));
+        assert!(!with(2).studio_denoises());
+        assert!(with(1).studio_denoises());
+        assert!(with(4).studio_denoises());
+        assert!(parse_metadata(&metadata(&[])).unwrap().studio_denoises());
     }
 
     #[test]

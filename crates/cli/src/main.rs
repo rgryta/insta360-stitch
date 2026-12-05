@@ -166,7 +166,8 @@ struct VideoOptions {
     /// Filter the noise of the stitched video with the block denoise (the temporal filter of Insta360 Studio for
     /// videos of the cameras that do not filter in time). Each frame is averaged with the 3 frames before and after
     /// it, along the motion. It runs on the GPU when there is one, else on the processor, where it is slow at 8K. It
-    /// needs approximately 7 frames of memory
+    /// needs approximately 7 frames of memory. As Studio, it does not filter a video that the camera chip already filtered
+    /// in time (`mctf_process_type` 2)
     #[arg(long)]
     denoise: bool,
     /// The strength of `--denoise`, as a factor of the default (1.0). A larger factor filters more noise and changes
@@ -1659,7 +1660,12 @@ fn video(
         probe.lens_size,
         probe.fps,
     );
-    if options.denoise {
+    // As Studio: no block denoise when the camera chip filtered the video in time.
+    let denoise_on = options.denoise && stitcher.trailer.studio_denoises();
+    if options.denoise && !denoise_on {
+        eprintln!("insta360-stitch: no denoise: the camera already filtered this video in time (mctf_process_type 2), and Studio does not denoise it");
+    }
+    if denoise_on {
         eprintln!(
             "insta360-stitch: denoise as Studio: knee {:.1} levels, limit {} levels",
             denoise.knee, denoise.limit
@@ -1678,8 +1684,7 @@ fn video(
     let result = (|| -> Result<()> {
         // All the steps that can fail on the arguments run before ffmpeg starts: an error after the start leaves
         // the two processes running.
-        let denoiser = options
-            .denoise
+        let denoiser = denoise_on
             // The settings have the strength already: 1 keeps them.
             .then(|| Denoiser::with_gpu(frames.width(), frames.height(), 1.0, Some(denoise), gpu))
             .transpose()?;

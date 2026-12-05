@@ -74,7 +74,8 @@ GPU is ready. `denoiser.gpu` and `denoiser.gpuReason` tell which one filters the
 
 Insta360 Studio sets the filter from the recording mode, the frame size and the ISO. `file.denoiseSettings(lensSize,
 fps)` gives the same setting (`lensSize` is the width of a lens stream of the file), as the CLI uses it. Give it as
-the fourth argument; the third argument (the strength) then multiplies it.
+the fourth argument; the third argument (the strength) then multiplies it. When `file.studioDenoises` is `false`, the
+camera chip already filtered the video in time, and Studio does not denoise it (the CLI then does not filter).
 
 ```js
 const settings = file.denoiseSettings(3840, 29.97); // file is an Insta360File
@@ -141,7 +142,9 @@ argument is the strength (1 by default). The constructor releases the GIL while 
 
 Insta360 Studio sets the filter from the recording mode, the frame size and the ISO.
 `file.denoise_settings(lens_size, fps)` gives the same setting as `(knee, limit)` (`lens_size` is the width of a lens
-stream of the file), as the CLI uses it. Give it as `settings`; `strength` then multiplies it.
+stream of the file), as the CLI uses it. Give it as `settings`; `strength` then multiplies it. When
+`file.studio_denoises` is `False`, the camera chip already filtered the video in time, and Studio does not denoise it
+(the CLI then does not filter).
 
 ```python
 settings = file.denoise_settings(3840, 29.97)  # file is an Insta360File
@@ -245,6 +248,8 @@ many frames on the Java heap can be stopped by the low-memory killer.
 Insta360 Studio sets the filter from the recording mode, the frame size and the ISO. `file.denoiseSettings(lensSize,
 fps)` gives the same setting (`lensSize` is the width of a lens stream of the file), as the CLI uses it. Give it as
 the fourth argument; the third argument (the strength) then multiplies it. The denoiser is on the JVM and Android.
+When `file.studioDenoises` is `false`, the camera chip already filtered the video in time, and Studio does not denoise
+it (the CLI then does not filter).
 
 ```kotlin
 val settings = file.denoiseSettings(3840, 29.97) // file is an Insta360File

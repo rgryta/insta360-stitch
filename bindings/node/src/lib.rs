@@ -112,6 +112,12 @@ impl Insta360File {
         self.stitcher.trailer.is_pure_video()
     }
 
+    /// Is `true` when Insta360 Studio denoises this video. Studio does not denoise a video that the camera chip already filtered in time (`mctf_process_type` 2).
+    #[napi(getter)]
+    pub fn studio_denoises(&self) -> bool {
+        self.stitcher.trailer.studio_denoises()
+    }
+
     /// The ISO that was set by hand on the camera, or null for auto exposure (the camera does not write the ISO then).
     #[napi(getter)]
     pub fn iso(&self) -> Option<u32> {

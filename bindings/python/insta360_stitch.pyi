@@ -45,6 +45,10 @@ class Insta360File:
     def is_pure_video(self) -> bool:
         """Is ``True`` for a ``PUREVIDEO`` (night) recording: the camera already filters its noise in time."""
     @property
+    def studio_denoises(self) -> bool:
+        """Is ``True`` when Insta360 Studio denoises this video. Studio does not denoise a video that the camera chip
+        already filtered in time (``mctf_process_type`` 2)."""
+    @property
     def iso(self) -> int | None:
         """The ISO that was set by hand on the camera, or ``None`` for auto exposure (the camera does not write the ISO then)."""
     def denoise_settings(self, lens_size: int, fps: float) -> tuple[float, int]:

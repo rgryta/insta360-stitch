@@ -73,6 +73,8 @@ export declare class Insta360File {
   get offsetState(): number
   /** Is `true` for a `PUREVIDEO` (night) recording: the camera already filters its noise in time. */
   get isPureVideo(): boolean
+  /** Is `true` when Insta360 Studio denoises this video. Studio does not denoise a video that the camera chip already filtered in time (`mctf_process_type` 2). */
+  get studioDenoises(): boolean
   /** The ISO that was set by hand on the camera, or null for auto exposure (the camera does not write the ISO then). */
   get iso(): number | null
   /**

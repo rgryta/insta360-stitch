@@ -183,6 +183,10 @@ impl Handle {
         self.stitcher.trailer.is_pure_video()
     }
 
+    fn studio_denoises(&self) -> bool {
+        self.stitcher.trailer.studio_denoises()
+    }
+
     /// The ISO that was set by hand, or 0 for auto exposure.
     fn iso(&self) -> i32 {
         self.stitcher

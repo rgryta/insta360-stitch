@@ -198,6 +198,17 @@ pub unsafe extern "C" fn i360_is_pure_video(file: *const Handle) -> bool {
     unsafe { file_arg(file) }.is_ok_and(|file| file.is_pure_video())
 }
 
+/// Gives true when Insta360 Studio denoises this video, else false (also for a bad pointer). Studio does not denoise
+/// a video that the camera chip already filtered in time (`mctf_process_type` 2).
+///
+/// # Safety
+/// `file` is a pointer from `i360_open` that is not freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_studio_denoises(file: *const Handle) -> bool {
+    // SAFETY: as the function contract says.
+    unsafe { file_arg(file) }.is_ok_and(|file| file.studio_denoises())
+}
+
 /// Gives the ISO that was set by hand, or 0 for auto exposure (or an invalid `file`).
 ///
 /// # Safety

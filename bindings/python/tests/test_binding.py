@@ -94,6 +94,15 @@ def test_tells_a_pure_video_from_the_sub_media_type(tmp_path, synthetic_x5):
     assert not Insta360File(synthetic_x5).is_pure_video
 
 
+def test_studio_does_not_denoise_a_video_that_the_camera_chip_filtered(tmp_path, synthetic_x5):
+    # ExtraMetadata field 149 is mctf_process_type: 1 = off, 2 = the filter of the camera chip, 4 = PUREVIDEO.
+    chip = write_synthetic_x5(tmp_path / "VID_1.insv", field(149, 2))
+    off = write_synthetic_x5(tmp_path / "VID_2.insv", field(149, 1))
+    assert not Insta360File(chip).studio_denoises
+    assert Insta360File(off).studio_denoises
+    assert Insta360File(synthetic_x5).studio_denoises
+
+
 def test_gives_the_iso_that_was_set_by_hand_else_none(tmp_path, synthetic_x5):
     # ExtraMetadata field 109: its field 3 is the manual ISO. The camera writes 0 for auto exposure.
     manual = write_synthetic_x5(tmp_path / "VID_1.insv", field(109, field(3, 400)))

@@ -22,6 +22,11 @@ expect class Insta360File : AutoCloseable {
      */
     val isPureVideo: Boolean
 
+    /**
+     * Is `true` when Insta360 Studio denoises this video. Studio does not denoise a video that the camera chip already filtered in time (`mctf_process_type` 2).
+     */
+    val studioDenoises: Boolean
+
     /** The ISO that was set by hand on the camera, or null for auto exposure (the camera does not write the ISO then). */
     val iso: Int?
 
