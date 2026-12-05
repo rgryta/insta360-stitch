@@ -139,7 +139,7 @@ impl Insta360File {
     }
 
     /// The name of the GPU that stitched the last full photo, or null when the processor stitched it or before the
-    /// first full photo. A band (`stitchPhotoBand`) is always stitched on the processor.
+    /// first full photo. A band (`stitchPhotoBand`) is stitched on the processor, except a band of all rows (a full photo).
     #[napi(getter)]
     pub fn photo_gpu(&self) -> Option<String> {
         self.stitcher.photo_gpu()?.ok()

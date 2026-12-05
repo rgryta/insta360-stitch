@@ -305,7 +305,7 @@ start Java with `--enable-native-access=ALL-UNNAMED`. If the temporary folder is
 ## Bands and memory
 
 To keep less of the output in memory, stitch a photo in bands of rows: `stitch_photo_band` or
-`stitch_photo_rows` in Rust, `stitchPhotoBand` in Node.js, Kotlin and Java, or `stitch_photo_band` in Python. Each
+`Stitcher::photo_bands` in Rust, `stitchPhotoBand` in Node.js, Kotlin and Java, or `stitch_photo_band` in Python. Each
 band call also lets you show progress. The CLI stitches 64 rows at a time and gives them directly
 to the JPEG encoder.
 
@@ -322,8 +322,8 @@ variable before the process starts (the CLI has `--threads`).
 
 In Node.js, Python, Kotlin and Java (not iOS), a call for the full photo (`stitchPhoto`, Python `stitch_photo`, the
 Android `Bitmap` form) stitches it on the GPU when there is one. The first full photo of the process starts the GPU,
-which can take up to half a second; the next photos use the same GPU. A band call (`stitchPhotoBand`) always uses the
-processor. After a full photo, the property `photoGpu` (Python: `photo_gpu`) of the file gives the name of the GPU, or
+which can take up to half a second; the next photos use the same GPU. A band call (`stitchPhotoBand`) uses the
+processor, except a band of all rows, which is a full photo. After a full photo, the property `photoGpu` (Python: `photo_gpu`) of the file gives the name of the GPU, or
 null when the processor stitched the photo. Then `photoGpuReason` (Python: `photo_gpu_reason`) gives the reason. To
 use the processor, open the file with the GPU option `off`, or set the environment variable `INSTA360_STITCH_NO_GPU`
 before the first photo. In Rust, `Stitcher::photo_into` and `Stitcher::photo_bands` do the same, and

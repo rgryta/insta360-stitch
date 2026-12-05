@@ -982,14 +982,21 @@ impl FrameRange {
 
 /// Reads the size, the frame rate, the frame count and the colour tags of the lens streams.
 /// A .insv file that the library can stitch has two square video streams, one for each lens.
+/// A path for ffmpeg: "file:" makes a path that starts with "-" a file and not an option, and a path with a colon
+/// (`clip:1.insv`, `cache:x.mp4`) a file and not a protocol.
+fn ffmpeg_file(path: &Path) -> std::ffi::OsString {
+    let mut file = std::ffi::OsString::from("file:");
+    file.push(path);
+    file
+}
+
 fn probe(ffprobe: &str, input: &Path) -> Result<Probe> {
     let out = Command::new(ffprobe)
         .args(["-v", "error", "-select_streams", "v", "-show_entries"])
         .arg("stream=width,height,r_frame_rate,nb_frames,color_space,color_primaries,color_transfer,color_range:format=duration")
         .args(["-of", "compact=p=0"])
-        // With -i, a path that starts with "-" is a file, not an option.
         .arg("-i")
-        .arg(input)
+        .arg(ffmpeg_file(input))
         .output()?;
     if !out.status.success() {
         return Err(format!(
@@ -1462,7 +1469,7 @@ fn decoder_command(
         // After the defaults: thus an option of the user replaces a default.
         .args(&options.decoder_args)
         .arg("-i")
-        .arg(input)
+        .arg(ffmpeg_file(input))
         .arg("-filter_complex")
         .arg(format!("{lenses}vstack=inputs=2,{scale}format={format}[v]"))
         // passthrough: no frame is dropped or repeated, thus frame n keeps the rotation of frame n.
@@ -1509,7 +1516,10 @@ fn encoder_command(
             &format!("{:.6}", range.count as f64 / probe.fps),
         ]);
     }
-    command.arg("-i").arg(input).args(["-map", "0:v:0"]);
+    command
+        .arg("-i")
+        .arg(ffmpeg_file(input))
+        .args(["-map", "0:v:0"]);
     let mut filters = Vec::new();
     // The view of the stitched frame, which looks along the stick (see `BULLET_TIME_VIEW`).
     if let Some((w, h)) = flat {
@@ -1544,12 +1554,7 @@ fn encoder_command(
         .args(["-map_metadata", "1"])
         .args(args)
         // ffmpeg writes moov at the end. finish_video moves it to the start and adds the 360 video metadata.
-        // "file:" makes a path that starts with "-" a file, not an option.
-        .arg({
-            let mut path = std::ffi::OsString::from("file:");
-            path.push(stitched);
-            path
-        });
+        .arg(ffmpeg_file(stitched));
     command
 }
 
@@ -2743,9 +2748,9 @@ mod tests {
         let at = |value: &str| args.iter().position(|a| a == value).unwrap();
         assert!(!args.iter().any(|a| a == "-ss" || a == "-t"), "{args:?}");
         // The metadata comes from the .insv, the second input. It is an output option: after the inputs.
-        assert_eq!(args[at("in.insv") - 1], "-i");
+        assert_eq!(args[at("file:in.insv") - 1], "-i");
         assert_eq!(args[at("-map_metadata") + 1], "1");
-        assert!(at("-map_metadata") > at("in.insv"), "{args:?}");
+        assert!(at("-map_metadata") > at("file:in.insv"), "{args:?}");
         // The colour tags are input options of the pipe: ffmpeg then does not convert the frames.
         assert!(at("-color_range") < at("pipe:0"), "{args:?}");
         assert_eq!(args.iter().filter(|a| *a == "-color_range").count(), 1);
@@ -2852,7 +2857,7 @@ mod tests {
         // Half a frame before frame 48, and as an input option of the decoder.
         assert_eq!(decoder[seek + 1], "1.979167");
         assert!(
-            seek < decoder.iter().position(|a| a == "in.insv").unwrap(),
+            seek < decoder.iter().position(|a| a == "file:in.insv").unwrap(),
             "{decoder:?}"
         );
         let encoder = strings(encoder_command(
@@ -2869,7 +2874,7 @@ mod tests {
         assert_eq!(encoder[at("-t") + 1], "1.000000");
         // The range options belong to the second input (the audio), not to the pipe.
         assert!(
-            at("pipe:0") < at("-ss") && at("-ss") < at("in.insv"),
+            at("pipe:0") < at("-ss") && at("-ss") < at("file:in.insv"),
             "{encoder:?}"
         );
         assert!(!encoder.iter().any(|a| a == "-vf"), "{encoder:?}");
@@ -3427,7 +3432,7 @@ mod tests {
         .get_args()
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
-        let input = tuned.iter().position(|a| a == "in.insv").unwrap();
+        let input = tuned.iter().position(|a| a == "file:in.insv").unwrap();
         let threads: Vec<_> = (0..input)
             .filter(|&i| tuned[i] == "-threads")
             .map(|i| &tuned[i + 1])

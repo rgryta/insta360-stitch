@@ -60,7 +60,7 @@ class Insta360File:
     @property
     def photo_gpu(self) -> str | None:
         """The name of the GPU that stitched the last full photo, or ``None`` when the processor stitched it or before
-        the first full photo. A band (``stitch_photo_band``) is always stitched on the processor."""
+        the first full photo. A band (``stitch_photo_band``) is stitched on the processor, except a band of all rows (a full photo)."""
     @property
     def photo_gpu_reason(self) -> str | None:
         """Why the processor stitched the last full photo (no GPU, a photo that the GPU cannot stitch, ``gpu="off"``

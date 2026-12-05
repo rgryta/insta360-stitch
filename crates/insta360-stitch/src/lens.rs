@@ -447,10 +447,12 @@ pub(crate) fn output_direction(x: usize, y: usize, width: usize, height: usize) 
 /// The (sin, cos) of the longitude of each column of an output `width` pixels wide. All rows use the same values.
 /// Thus, calculate them one time and not for each pixel.
 pub(crate) fn column_angles(width: usize) -> Vec<(f64, f64)> {
-    use std::f64::consts::PI;
-    (0..width)
-        .map(|x| (2.0 * PI * (x as f64 + 0.5) / width as f64).sin_cos())
-        .collect()
+    (0..width).map(|x| column_angle(x, width)).collect()
+}
+
+/// The (sin, cos) of the azimuth of column `x` of an output `width` pixels wide.
+pub(crate) fn column_angle(x: usize, width: usize) -> (f64, f64) {
+    (2.0 * std::f64::consts::PI * (x as f64 + 0.5) / width as f64).sin_cos()
 }
 
 /// The (sin, cos) of the polar angle of row `y` of an output `height` pixels high.

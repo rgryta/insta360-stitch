@@ -13,6 +13,7 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class AndroidTest {
@@ -28,6 +29,8 @@ class AndroidTest {
         Insta360File.open(tempFile("IMG_1.insp", SYNTHETIC_X5)).use { file ->
             val out = file.stitchPhoto(bitmap())
             assertEquals(listOf(64, 32, Bitmap.Config.ARGB_8888), listOf(out.width, out.height, out.config))
+            // The output is opaque: a PNG of it has no alpha channel.
+            assertFalse(out.hasAlpha())
             // The log shows whether the GPU stitches photos on this device.
             Log.i("insta360-stitch", "photo GPU: ${file.photoGpu}, reason for the processor: ${file.photoGpuReason}")
             assertTrue((file.photoGpu == null) != (file.photoGpuReason == null))

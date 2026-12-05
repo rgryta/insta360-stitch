@@ -585,6 +585,9 @@ fn first_exposure(
                     .abs()
                     .total_cmp(&(b.1.timestamp_us - first).abs())
             })
+            // The entry is at the first-frame time (0 µs in all sample files, about 11 µs for the second lens). A
+            // table that does not have that time is not used: the frame rate then gives the times.
+            .filter(|(_, e)| (e.timestamp_us - first).abs() <= 1000.0)
             .map(|(i, _)| i)?,
         None => table.len().checked_sub(frame_count)?,
     };
@@ -1346,6 +1349,20 @@ mod tests {
         assert_eq!(with(&[0x08, 0, 0x10, 0, 0x18, 0, 0x20, 0]), None);
         // no image size: Insta360 uses 1
         assert_eq!(with(&video[..6]), None);
+    }
+
+    #[test]
+    fn the_first_exposure_is_at_the_first_frame_time() {
+        let table: Vec<Exposure> = (0..10)
+            .map(|i| Exposure {
+                timestamp_us: 1e6 + f64::from(i) * 33_333.0,
+                duration_s: 0.01,
+            })
+            .collect();
+        assert_eq!(first_exposure(&table, Some(1e6 + 66_666.0), 5), Some(2));
+        // A table that starts 1 s after the first frame does not have its time.
+        assert_eq!(first_exposure(&table, Some(0.0), 5), None);
+        assert_eq!(first_exposure(&table, None, 5), Some(5));
     }
 
     #[test]

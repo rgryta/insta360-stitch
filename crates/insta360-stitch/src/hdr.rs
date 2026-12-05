@@ -66,6 +66,10 @@ pub fn merge_bracket(exposures: &[Image], lens: Option<&LensModel>) -> Result<Me
     if w < 8 || h < 8 {
         return invalid("the exposures are too small");
     }
+    // The alignment turns lens crops of h x h: the columns after 2h would be black.
+    if lens.is_some() {
+        crate::stitch::check_photo_layout(w, h)?;
+    }
     let keys: Vec<f32> = exposures.iter().map(|e| key(e.data, w, h)).collect();
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|&a, &b| keys[a].total_cmp(&keys[b]));
@@ -129,7 +133,11 @@ pub(crate) fn gray(data: &[u8]) -> Vec<u8> {
 
 /// Calls `f(y, row)` for each row of `row_len` values of `out`. The rows are independent: with the feature
 /// `parallel`, they use all processor cores.
-fn for_each_row<T: Send>(out: &mut [T], row_len: usize, f: impl Fn(usize, &mut [T]) + Sync + Send) {
+pub(crate) fn for_each_row<T: Send>(
+    out: &mut [T],
+    row_len: usize,
+    f: impl Fn(usize, &mut [T]) + Sync + Send,
+) {
     #[cfg(feature = "parallel")]
     out.par_chunks_mut(row_len)
         .enumerate()

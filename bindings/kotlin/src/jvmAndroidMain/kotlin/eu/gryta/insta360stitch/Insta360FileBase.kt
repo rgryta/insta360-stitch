@@ -35,7 +35,7 @@ abstract class Insta360FileBase internal constructor(value: Long) : AutoCloseabl
 
     /**
      * The name of the GPU that stitched the last full photo, or null when the processor stitched it or before the
-     * first full photo. A band (`stitchPhotoBand`) is always stitched on the processor.
+     * first full photo. A band (`stitchPhotoBand`) is stitched on the processor, except a band of all rows (a full photo).
      */
     val photoGpu: String? get() = handle.use { Native.photoGpu(it) }
 

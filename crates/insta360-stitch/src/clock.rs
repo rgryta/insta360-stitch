@@ -34,7 +34,7 @@ pub fn wall_clock_seconds(digits: &str) -> Option<i64> {
 /// It gives `None` if the difference is more than 2 minutes from a real quarter-hour offset (-12:00 to +14:00).
 /// In that condition, the camera clock is wrong, and the difference is not a time zone.
 pub fn camera_utc_offset_minutes(local_time: &str, utc_unix_seconds: i64) -> Option<i32> {
-    let exact = (wall_clock_seconds(local_time)? - utc_unix_seconds) as f64 / 60.0;
+    let exact = wall_clock_seconds(local_time)?.checked_sub(utc_unix_seconds)? as f64 / 60.0;
     let minutes = (exact / 15.0).round() * 15.0;
     if (exact - minutes).abs() > 2.0 || !(-12.0 * 60.0..=14.0 * 60.0).contains(&minutes) {
         return None;

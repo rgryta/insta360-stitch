@@ -309,7 +309,7 @@ fn gives_each_pixel_to_the_lens_that_can_see_it() {
 }
 
 #[test]
-fn streamed_rows_match_the_whole_image_stitch() {
+fn a_band_matches_the_whole_image_stitch() {
     let bytes = trailer(&[
         record(0x300, &imu_samples(2, 1000, [0, 0, -1024], 1_000_000)),
         metadata(&[field_bytes(5, OFFSET.as_bytes())]),
@@ -327,14 +327,6 @@ fn streamed_rows_match_the_whole_image_stitch() {
     };
     let model = LensModel::new(&t, height, orientation(&t).unwrap()).unwrap();
     let whole = stitch_photo(&source, &model).unwrap();
-    let mut streamed = Vec::new();
-    stitch_photo_rows(&source, &model, 5, |y, row| {
-        assert_eq!(streamed.len(), y * row.len());
-        streamed.extend_from_slice(row);
-        Ok(())
-    })
-    .unwrap();
-    assert_eq!(whole, streamed);
     // A band in the middle gives the same rows as the full stitch.
     let row_len = width * 3;
     let mut band = vec![0u8; 7 * row_len];
@@ -571,6 +563,7 @@ fn camera_clock_gives_a_zone_only_when_it_lands_on_one() {
     assert_eq!(camera_utc_offset_minutes("20260821082307", utc), Some(330)); // UTC+5:30
     assert_eq!(camera_utc_offset_minutes("20260821050207", utc), None); // 9 minutes after UTC+2
     assert_eq!(camera_utc_offset_minutes("20260820125307", utc), None); // -14:00 is not a time zone
+    assert_eq!(camera_utc_offset_minutes("20260821105307", i64::MIN), None); // no overflow
     assert_eq!(wall_clock_seconds("19700101000000"), Some(0));
     assert_eq!(wall_clock_seconds("2026082"), None);
 }
@@ -1156,5 +1149,38 @@ fn gives_the_unsupported_reasons_in_order_level_lens_type_lens_guard_calibration
         let lent = Stitcher::new(good.clone()).with_level_of(&t);
         let lent_reason = (own == level).then_some(level);
         assert_eq!(lent.unsupported_reason(), lent_reason);
+    }
+}
+
+#[test]
+fn a_damaged_trailer_gives_an_error_and_not_a_panic() {
+    let crop: Vec<u8> = (1..=6)
+        .zip([5376, 5376, 5312, 5312, 0, 0])
+        .flat_map(|(k, v)| field_varint(k, v))
+        .collect();
+    let meta = metadata(&[
+        field_bytes(5, OFFSET.as_bytes()),
+        field_bytes(111, OFFSET_V6.as_bytes()),
+        field_bytes(27, &crop),
+        field_bytes(26, &[0x08, 20]),
+        field_bytes(109, &[0x18, 0xc0, 0x0c]),
+        field_varint(24, 1_000_000),
+        field_varint(68, 5),
+    ]);
+    let imu = record(0x300, &imu_samples(8, 1000, [0, 0, -1024], 1_000_000));
+    let good = trailer(&[meta, imu]);
+    assert!(parse_trailer(&good).is_ok());
+    let check = |bytes: &[u8]| {
+        if let Ok(t) = parse_trailer(bytes) {
+            let _ = Stitcher::new(t).unsupported_reason();
+        }
+    };
+    for at in 0..good.len() {
+        for value in [0x00, 0x80, 0xff] {
+            let mut bytes = good.clone();
+            bytes[at] = value;
+            check(&bytes);
+        }
+        check(&good[at..]);
     }
 }
