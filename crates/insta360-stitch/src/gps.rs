@@ -5,13 +5,18 @@ use std::fmt::Write;
 
 use crate::trailer::GpsFix;
 
-/// The track points of a GPX file, as Insta360 Studio. An entry that is not later than the entry before it (time
-/// and ms) is not used. With `smooth`, a Kalman filter smooths the positions as Studio. The GPX file has the first
-/// point of each second: the camera writes approximately 10 entries each second.
-pub fn gps_track(fixes: &[GpsFix], smooth: bool) -> Vec<GpsFix> {
+/// The track points of a GPX file, as Insta360 Studio. An entry before `start_ms` (UTC, ms; see
+/// [`crate::Trailer::gps_start_ms`]) or not later than the entry before it (time and ms) is not used. With `smooth`, a
+/// Kalman filter smooths the positions as Studio. The GPX file has the first point of each second: the camera writes
+/// approximately 10 entries each second.
+pub fn gps_track(fixes: &[GpsFix], start_ms: Option<u64>, smooth: bool) -> Vec<GpsFix> {
     let key = |f: &GpsFix| f.time_s * 1000 + u64::from(f.ms);
     let mut track: Vec<GpsFix> = Vec::new();
-    for f in fixes {
+    // The camera repeats an old fix at the start of a recording. Studio does not use a fix before the start time.
+    for f in fixes
+        .iter()
+        .filter(|f| start_ms.is_none_or(|start| key(f) >= start))
+    {
         if track.last().is_none_or(|t| key(f) > key(t)) {
             track.push(*f);
         }
@@ -198,8 +203,26 @@ mod tests {
             fix(101, 999, 4.0, 5.0, 6.0),
             fix(103, 0, 7.0, 8.0, 9.0),
         ];
-        let track = gps_track(&fixes, false);
+        let track = gps_track(&fixes, None, false);
         assert_eq!(track, vec![fixes[0], fixes[4], fixes[5]]);
+    }
+
+    #[test]
+    fn a_fix_before_the_start_of_the_recording_is_not_used() {
+        // As Studio: the old fix at 100.500 s is before the start (100.600 s), thus the track starts at 101.
+        let fixes = [
+            fix(100, 500, 1.0, 2.0, 3.0),
+            fix(100, 500, 1.0, 2.0, 3.0),
+            fix(101, 0, 4.0, 5.0, 6.0),
+        ];
+        assert_eq!(gps_track(&fixes, Some(100_600), false), vec![fixes[2]]);
+        // A recording without a later fix has no track point.
+        assert!(gps_track(&fixes[..2], Some(100_600), true).is_empty());
+        // A fix at or after the start is used.
+        assert_eq!(
+            gps_track(&fixes, Some(100_500), false),
+            vec![fixes[0], fixes[2]]
+        );
     }
 
     #[test]
@@ -235,7 +258,7 @@ mod tests {
                 100.0250292128708,
             ),
         ];
-        assert_eq!(gps_track(&fixes, true), want);
+        assert_eq!(gps_track(&fixes, None, true), want);
     }
 
     #[test]
