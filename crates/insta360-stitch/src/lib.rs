@@ -206,13 +206,23 @@ fn on_gpu(
     model: &LensModel,
     seam: &PhotoSeam,
 ) -> std::result::Result<OnGpu, String> {
-    // The setup of the GPU takes up to half a second: the process does it one time, at the first photo.
-    static GPU: std::sync::OnceLock<std::result::Result<GpuStitcher, String>> =
-        std::sync::OnceLock::new();
-    let gpu = GPU
-        .get_or_init(|| GpuStitcher::new().map_err(reason))
-        .as_ref()
-        .map_err(Clone::clone)?;
+    // The setup of the GPU takes up to half a second: the process does it at the first photo, and again only after
+    // the device is lost (a lost device stays lost, thus a long-running server would else stay on the processor).
+    // shortcut: each lost device stays in memory (leaked for the 'static photos), one per GPU reset.
+    static GPU: std::sync::Mutex<Option<std::result::Result<&'static GpuStitcher, String>>> =
+        std::sync::Mutex::new(None);
+    let gpu = {
+        let mut slot = GPU.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(*slot, Some(Ok(gpu)) if gpu.is_lost()) {
+            *slot = None;
+        }
+        slot.get_or_insert_with(|| {
+            GpuStitcher::new()
+                .map(|gpu| &*Box::leak(Box::new(gpu)))
+                .map_err(reason)
+        })
+        .clone()?
+    };
     let photo = gpu.upload(source, model, seam).map_err(reason)?;
     Ok((gpu.name(), photo))
 }

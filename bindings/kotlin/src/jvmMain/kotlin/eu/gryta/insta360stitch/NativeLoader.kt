@@ -3,6 +3,7 @@ package eu.gryta.insta360stitch
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 
@@ -35,7 +36,10 @@ internal object NativeLoader {
         // A new private file (createTempFile gives mode 0600 on POSIX). Its owner is the user of this process.
         val fresh = Files.createTempFile(folder.toPath(), "insta360_stitch_jni-", "-$name")
         val owner = Files.getOwner(fresh)
-        fun usable() = target.isFile && Files.getOwner(target.toPath()) == owner && sha256(target.readBytes()) == hash
+        // NOFOLLOW_LINKS: another user can point a link at a good file and change it after the check.
+        fun usable() = Files.isRegularFile(target.toPath(), LinkOption.NOFOLLOW_LINKS) &&
+            Files.getOwner(target.toPath(), LinkOption.NOFOLLOW_LINKS) == owner &&
+            sha256(target.readBytes()) == hash
         if (usable()) {
             Files.delete(fresh)
             return target

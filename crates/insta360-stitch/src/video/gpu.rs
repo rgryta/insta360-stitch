@@ -102,7 +102,7 @@ impl FrameStitcher {
             ..Default::default()
         }))
         .map_err(|e| Fail::Failed(e.to_string()))?;
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let scope = crate::gpu::Scopes::push(&device);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("video"),
             source: wgpu::ShaderSource::Wgsl(include_str!("../video.wgsl").into()),
@@ -265,7 +265,7 @@ impl FrameStitcher {
             layout: &layout,
             entries: &entries,
         });
-        if let Some(e) = pollster::block_on(scope.pop()) {
+        if let Some(e) = scope.pop() {
             return Err(Fail::Failed(e.to_string()));
         }
         Ok(GpuVideo {

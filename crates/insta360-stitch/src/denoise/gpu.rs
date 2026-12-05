@@ -224,7 +224,7 @@ impl Gpu {
         }))
         .map_err(|e| Fail::Failed(e.to_string()))?;
 
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let scope = crate::gpu::Scopes::push(&device);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("denoise"),
             source: wgpu::ShaderSource::Wgsl(include_str!("denoise.wgsl").into()),
@@ -317,7 +317,7 @@ impl Gpu {
             layout: &layout,
             entries: &bindings,
         });
-        if let Some(e) = pollster::block_on(scope.pop()) {
+        if let Some(e) = scope.pop() {
             return Err(Fail::Failed(e.to_string()));
         }
         let table: Vec<u8> = table.iter().flat_map(|v| v.to_le_bytes()).collect();
