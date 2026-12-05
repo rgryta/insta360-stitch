@@ -261,7 +261,8 @@ impl Stitcher {
     pub fn with_level_of(self, reference: &Trailer) -> Self {
         let level = orientation(reference).map_err(reason);
         let lens = LensModel::check(&self.trailer).err().map(reason);
-        Self::with_level(self.trailer, level, lens)
+        let gpu = self.gpu;
+        Self::with_level(self.trailer, level, lens).with_gpu(gpu)
     }
 
     /// The level reason comes before the lens reason `lens`.

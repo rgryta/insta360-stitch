@@ -47,6 +47,10 @@ fn sample(source: &Image, lens: usize, u: f32, v: f32, into: &mut [f32; 4]) -> b
     if u.is_nan() {
         return false;
     }
+    // Far outside the crop (a crafted calibration): all neighbours are black. The integer sums below would overflow.
+    if !(u > -1.0 && v > -1.0 && u < height as f32 && v < height as f32) {
+        return true;
+    }
     let (x0, y0) = (u.floor(), v.floor());
     let (fx, fy) = (u - x0, v - y0);
     let (x0, y0) = (x0 as isize, y0 as isize);

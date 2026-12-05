@@ -637,6 +637,7 @@ fn frame_times_are_the_middle_of_each_exposure_plus_the_gyro_delay() {
     for bad in [
         exposure_table(10, 0, |i| if i == 4 { f64::NAN } else { 0.01 }),
         exposure_table(10, 0, |i| if i == 4 { -0.01 } else { 0.01 }),
+        exposure_table(10, 0, |i| if i == 4 { 1e303 } else { 0.01 }),
         repeated,
     ] {
         let t = parse_trailer(&trailer(&[record(0x400, &bad), fields()])).unwrap();

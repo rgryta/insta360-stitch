@@ -309,6 +309,27 @@ fn gives_each_pixel_to_the_lens_that_can_see_it() {
 }
 
 #[test]
+fn a_lens_centre_far_outside_the_crop_gives_black_and_not_an_overflow() {
+    let bytes = trailer(&[
+        record(0x300, &imu_samples(2, 1000, [0, 0, -1024], 1_000_000)),
+        metadata(&[field_bytes(5, OFFSET.as_bytes())]),
+    ]);
+    let t = parse_trailer(&bytes).unwrap();
+    let (width, height) = (64, 32);
+    let pixels = vec![200u8; width * height * 3];
+    let source = Image {
+        width,
+        height,
+        channels: 3,
+        data: &pixels,
+    };
+    let mut model = LensModel::new(&t, height, orientation(&t).unwrap()).unwrap();
+    // A crafted calibration can hold any finite value.
+    model.lenses[0].cx = 1e25;
+    stitch_photo(&source, &model).unwrap();
+}
+
+#[test]
 fn a_band_matches_the_whole_image_stitch() {
     let bytes = trailer(&[
         record(0x300, &imu_samples(2, 1000, [0, 0, -1024], 1_000_000)),
@@ -467,7 +488,7 @@ fn a_full_photo_tells_the_gpu_or_the_reason_and_its_bands_are_the_same() {
         data: &data,
     };
     let stitcher = Stitcher::new(parse_trailer(&bytes).unwrap());
-    // A band is always stitched on the processor: it does not tell.
+    // A band that is not all rows is stitched on the processor: it does not tell.
     stitcher.photo(&image, Some((10, 7))).unwrap();
     assert!(stitcher.photo_gpu().is_none());
     let whole = stitcher.photo(&image, None).unwrap();
@@ -508,7 +529,17 @@ fn a_full_photo_with_the_gpu_off_is_on_the_processor() {
         off.photo_gpu(),
         Some(Err("the GPU is off (gpu option)".to_string()))
     );
-    // The processor gives the same bytes as two bands, which are always on the processor.
+    // The level of another photo keeps the mode.
+    let reference = parse_trailer(&bytes).unwrap();
+    let levelled = Stitcher::new(parse_trailer(&bytes).unwrap())
+        .with_gpu(GpuMode::Off)
+        .with_level_of(&reference);
+    levelled.photo(&image, None).unwrap();
+    assert_eq!(
+        levelled.photo_gpu(),
+        Some(Err("the GPU is off (gpu option)".to_string()))
+    );
+    // The processor gives the same bytes as two bands, which are not all rows: thus on the processor.
     let mut bands = off.photo(&image, Some((0, 100))).unwrap();
     bands.extend(off.photo(&image, Some((100, height - 100))).unwrap());
     assert!(whole == bands);
@@ -639,14 +670,14 @@ fn refuses_a_trailer_with_too_many_records() {
 
 #[test]
 fn a_first_frame_far_after_the_imu_start_does_not_decode_the_full_stream() {
-    // The first frame says 1 hour, but the IMU starts at 1 s. The reader limits the delay to 10 minutes.
+    // The first frame says 1 hour, but the IMU starts at 1 s. The reader limits the delay to 1 minute.
     let meta = metadata(&[
         field_bytes(5, OFFSET.as_bytes()),
         field_varint(24, 3_600_000_000),
     ]);
     let imu = imu_samples(80_000, 10_000, [0, 0, -1024], 1_000_000); // 800 s at 100 Hz
     let t = parse_trailer(&trailer(&[record(0x300, &imu), meta])).unwrap();
-    assert!(*t.imu.unwrap().ts.last().unwrap() <= 1_000_000.0 + 600e6 + 120e6);
+    assert!(*t.imu.unwrap().ts.last().unwrap() <= 1_000_000.0 + 60e6 + 120e6);
 }
 
 #[test]

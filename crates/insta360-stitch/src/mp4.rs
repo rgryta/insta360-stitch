@@ -471,8 +471,13 @@ pub fn write_spherical_mp4_file(input: &Path, output: &Path) -> Result<()> {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
+    // `create_new`: a file or a link that is already at the temporary name is not written over or followed.
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&part)?;
     let result = (|| {
-        let mut target = BufWriter::new(File::create(&part)?);
+        let mut target = BufWriter::new(file);
         write_spherical_mp4(&mut source, &mut target)?;
         target
             .into_inner()
