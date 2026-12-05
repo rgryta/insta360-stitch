@@ -127,6 +127,16 @@ metadata_enum! {
 }
 
 metadata_enum! {
+    /// Where the HDR merge of the recording is made (ExtraMetadata field 74 `hdr_process_type`, `HdrProcessType`).
+    HdrProcessType {
+        External = 0 "HDR_PROCESS_EXTERNAL",
+        Inner = 1 "HDR_PROCESS_INNER",
+        NoHdr = 2 "NO_HDR",
+        ExternalVersion2 = 3 "HDR_PROCESS_EXTERNAL_VERSION2",
+    }
+}
+
+metadata_enum! {
     /// The temporal filter of the camera (ExtraMetadata field 149 `mctf_process_type`, `MCTFProcessType`). See
     /// [`crate::Trailer::studio_denoises`].
     MctfProcessType {
@@ -151,6 +161,7 @@ mod tests {
         assert_eq!(SubMediaType::from(36), SubMediaType::VideoPortrait);
         assert_eq!(OffsetState::from(5), OffsetState::ProtectS);
         assert_eq!(HdrMode::from(1), HdrMode::Off);
+        assert_eq!(HdrProcessType::from(2), HdrProcessType::NoHdr);
         assert_eq!(MctfProcessType::from(2), MctfProcessType::Amba);
         for n in 0..40 {
             assert_eq!(u64::from(SubMediaType::from(n)), n);
