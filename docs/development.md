@@ -17,7 +17,7 @@ cd bindings/kotlin && ./gradlew jvmTest
 For the Android part, Gradle needs the Android SDK (`sdk.dir` in `bindings/kotlin/local.properties`, or
 `ANDROID_HOME`) with the platform `android-37.0`, the NDK 30.0.16248370 (`ANDROID_NDK_HOME`) and
 `cargo install --locked cargo-ndk@4.1.2`. Gradle then builds the JNI libraries with cargo-ndk. To use libraries that you
-built before, give `-Pinsta360.androidJniDir=<folder>/<abi>/libinsta360_stitch_jni.so`. The common tests run in an
+built before, give `-Pinsta360.androidJniDir=<folder>` (it holds `<abi>/libinsta360_stitch_jni.so`). The common tests run in an
 Android 16 emulator or on a phone:
 
 ```sh

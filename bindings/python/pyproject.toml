@@ -26,10 +26,13 @@ module-name = "insta360_stitch"
 features = ["pyo3/extension-module"]
 
 [tool.uv]
-# Build the extension again when the Rust source files change.
+# Build the extension again when the Rust source files, the shaders or the versions of the dependencies change.
 cache-keys = [
   { file = "pyproject.toml" },
   { file = "Cargo.toml" },
   { file = "src/**/*.rs" },
-  { file = "../../crates/insta360-stitch/src/**/*.rs" },
+  { file = "../../crates/insta360-stitch/src/**/*" },
+  { file = "../../crates/insta360-stitch/Cargo.toml" },
+  { file = "../../Cargo.toml" },
+  { file = "../../Cargo.lock" },
 ]

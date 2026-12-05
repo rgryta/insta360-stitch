@@ -368,8 +368,8 @@ impl Stitcher {
     }
 
     /// For the last full photo of [`Stitcher::photo_into`] or [`Stitcher::photo_bands`]: `Ok` with the name of the GPU that stitched it, or `Err`
-    /// with the reason why the processor stitched it. `None` before the first full photo. A band is always stitched
-    /// on the processor.
+    /// with the reason why the processor stitched it. `None` before the first full photo. A band is stitched on
+    /// the processor, except a band of all rows (a full photo).
     pub fn photo_gpu(&self) -> Option<std::result::Result<String, String>> {
         self.photo_gpu
             .lock()
