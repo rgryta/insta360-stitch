@@ -82,7 +82,7 @@ pub(crate) fn align_all(
     h: usize,
     model: &LensModel,
 ) {
-    if h < 256 || w < 2 * h {
+    if h < 256 {
         return;
     }
     let rays = [Rays::new(model, 0, h), Rays::new(model, 1, h)];

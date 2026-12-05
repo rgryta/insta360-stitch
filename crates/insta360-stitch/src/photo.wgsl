@@ -84,6 +84,8 @@ fn byte_in(a: u32, b: u32, c: u32, k: u32) -> f32 {
 // the order of `stitch.rs`: (x0, y0), (x1, y0), (x0, y1), (x1, y1).
 fn sample(l: u32, u: f32, v: f32) -> vec3f {
     let h = i32(p.height);
+    // As `sample` in stitch.rs: far outside the crop, all neighbours are black (the i32 sums below would wrap).
+    if (!(u > -1.0 && v > -1.0 && u < f32(h) && v < f32(h))) { return vec3f(0.0); }
     let x0f = floor(u);
     let y0f = floor(v);
     let fx = u - x0f;

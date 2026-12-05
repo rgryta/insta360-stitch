@@ -271,6 +271,30 @@ fn the_file_form_changes_the_output_only_after_success() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+#[test]
+fn a_file_at_the_temporary_name_is_not_written_over() {
+    let folder = std::env::temp_dir().join(format!("insta360-mp4-part-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let (input, output) = (folder.join("in.mp4"), folder.join("out.mp4"));
+    std::fs::write(&input, mp4()).unwrap();
+    // Files at the temporary names of the next calls of this process (pid and call counter). A link to
+    // another file at the same name is the dangerous case: `create_new` refuses both.
+    let parts: Vec<_> = (0..64)
+        .map(|n| {
+            let mut part = output.as_os_str().to_owned();
+            part.push(format!(".{}-{n}.part", std::process::id()));
+            std::fs::write(&part, b"keep").unwrap();
+            std::path::PathBuf::from(part)
+        })
+        .collect();
+    assert!(write_spherical_mp4_file(&input, &output).is_err());
+    assert!(!output.exists());
+    for part in &parts {
+        assert_eq!(std::fs::read(part).unwrap(), b"keep");
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 /// A file with an audio track, then a video track with the timescale `scale` (an `mdhd` of `version`: 0 has 32-bit
 /// times, 1 has 64-bit times) and the `stts` entries `steps` (sample count, duration).
 fn timed_mp4(version: u8, scale: u32, steps: &[(u32, u32)]) -> Vec<u8> {

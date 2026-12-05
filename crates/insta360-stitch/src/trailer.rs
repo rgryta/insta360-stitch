@@ -44,6 +44,9 @@ const MAX_GPS_BYTES: u64 = 16 << 20;
 const EXPOSURE_BYTES: u64 = 16;
 /// The exposure table of one hour at 120 fps has 432 000 entries (6.9 MB).
 const MAX_EXPOSURE_BYTES: u64 = 16 << 20;
+/// The longest exposure (s) that is real: the X5 gives 0.213 s at most (timelapse). A huge value made the frame time
+/// infinite.
+const MAX_EXPOSURE_S: f64 = 3600.0;
 const MAX_FRAME_TIMES_BYTES: u64 = 16 << 20;
 /// An entry of record 0x1d00: the time (`u64`, µs on the IMU clock) and a flag (`u8`, 1 = flicker).
 const FLICKER_ENTRY_BYTES: u64 = 9;
@@ -67,12 +70,12 @@ const MAX_RECORDS: usize = 256;
 /// Real metadata records have some kB. The reader refuses larger records instead of a large allocation.
 const MAX_METADATA_BYTES: u64 = 1 << 20;
 const MAX_DIRECTORY_BYTES: u64 = 64 << 10;
-/// The first frame comes some seconds after the IMU start. A later value is not real.
+/// The first frame comes less than 1 s after the IMU start (0.93 s at most in 81 files). A later value is not real.
+/// We did not check a recording with pre-record (field 120): if it has a longer delay, increase this limit.
 /// The reader limits it, thus it does not decode the full IMU stream of a long video.
-const MAX_FIRST_FRAME_DELAY_US: f64 = 600e6;
-/// The most samples of the IMU window: the delay and the window at 2 kHz (two times the 1 kHz of the X5). At 4 kHz,
-/// the full window fits when the first frame comes in the first 4 minutes of the IMU data. A file whose times do not increase stops
-/// here and does not fill the memory with the full IMU record.
+const MAX_FIRST_FRAME_DELAY_US: f64 = 60e6;
+/// The most samples of the IMU window: the delay and the window at 2 kHz (two times the 1 kHz of the X5), 360,000
+/// samples. A file whose times do not increase stops here and does not fill the memory with the full IMU record.
 const MAX_IMU_WINDOW_SAMPLES: usize =
     ((MAX_FIRST_FRAME_DELAY_US + IMU_WINDOW_US) / 1e6) as usize * 2000;
 /// The largest side of the preview. The X5 previews are 2560 pixels wide or less.
@@ -224,7 +227,9 @@ impl Trailer {
             }
         }
         if let (Some(from), Some(&(last, _))) = (start, flicker.last()) {
-            spans.push([(ms(from) - FLICKER_LEAD_MS).max(0.0), ms(last)]);
+            if ms(last) > 0.0 {
+                spans.push([(ms(from) - FLICKER_LEAD_MS).max(0.0), ms(last)]);
+            }
         }
         spans
     }
@@ -714,7 +719,7 @@ fn read_exposures<R: Read + Seek>(
     // The frame time is the middle of the exposure, thus the durations must be valid too.
     let valid = exposures
         .iter()
-        .all(|e| e.duration_s.is_finite() && e.duration_s >= 0.0)
+        .all(|e| (0.0..=MAX_EXPOSURE_S).contains(&e.duration_s))
         && exposures
             .windows(2)
             .all(|w| w[1].timestamp_us > w[0].timestamp_us);
@@ -1169,6 +1174,9 @@ mod tests {
         trailer.flicker = read_flicker(&mut std::io::Cursor::new(bytes), Some(&(0, len))).unwrap();
         trailer.first_frame_us = Some(first as f64);
         assert_eq!(trailer.flicker_spans_ms(), vec![[0.0, 900.0]]);
+        // A span that is still open at the last entry, before the first frame.
+        trailer.flicker = Some(vec![(first as f64 - 3e6, true), (first as f64 - 1e6, true)]);
+        assert_eq!(trailer.flicker_spans_ms(), Vec::<[f64; 2]>::new());
     }
 
     /// One entry of record 0x700: time (s), ms, flag, latitude, N/S, longitude, E/W, speed, heading, altitude.
