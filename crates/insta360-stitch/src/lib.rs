@@ -64,8 +64,8 @@ pub use orientation::{
 pub use photo_gpu::{GpuPhoto, GpuStitcher};
 pub use preview::preview_rgb;
 pub use stitch::{
-    check_photo_layout, stitch_photo, stitch_photo_band, stitch_photo_band_with, stitch_photo_rows,
-    video_maps, Image, PhotoSeam, VideoMaps, FFMPEG_FILTER, MAX_VIDEO_WIDTH,
+    check_photo_layout, stitch_photo, stitch_photo_band, stitch_photo_band_with, video_maps, Image,
+    PhotoSeam, VideoMaps, FFMPEG_FILTER, MAX_VIDEO_WIDTH,
 };
 pub use trailer::{
     frame_times_us, lens_frame_times_us, parse_trailer, read_imu, read_preview, read_trailer,
@@ -122,8 +122,8 @@ pub struct Stitcher {
 type PhotoPlan = std::sync::Arc<(LensModel, PhotoSeam)>;
 
 /// The size, the channels and a fingerprint of the pixels of a photo.
-/// shortcut: the fingerprint reads one byte in 65536 bytes; two photos that differ only in other bytes share a
-/// seam. Upgrade: let the caller keep the seam (`stitch_photo_band_with`).
+/// shortcut: the fingerprint reads 65536 bytes spread over the photo; two photos that differ only in other bytes
+/// share a seam. Upgrade: let the caller keep the seam (`stitch_photo_band_with`).
 #[derive(PartialEq, Eq, Clone, Copy)]
 struct PhotoKey(usize, usize, usize, u64);
 

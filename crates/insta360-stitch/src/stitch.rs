@@ -225,34 +225,6 @@ pub fn stitch_photo(source: &Image, model: &LensModel) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Stitches a raw photo row by row. It gives each row to `sink` in the correct order.
-/// Thus, a streaming encoder does not need the full output in memory.
-/// The function calculates the rows in parallel bands of `band` rows.
-pub fn stitch_photo_rows<F>(
-    source: &Image,
-    model: &LensModel,
-    band: usize,
-    mut sink: F,
-) -> Result<()>
-where
-    F: FnMut(usize, &[u8]) -> Result<()>,
-{
-    check_source(source)?;
-    let row_len = source.width * source.channels;
-    let band = band.clamp(1, source.height);
-    let mut buffer = vec![0u8; row_len * band];
-    let seam = PhotoSeam::new(source, model)?;
-    for start in (0..source.height).step_by(band) {
-        let rows = band.min(source.height - start);
-        let chunk = &mut buffer[..rows * row_len];
-        stitch_photo_band_with(source, model, &seam, start, chunk)?;
-        for (i, row) in chunk.chunks(row_len).enumerate() {
-            sink(start + i, row)?;
-        }
-    }
-    Ok(())
-}
-
 /// The remap planes for ffmpeg, for all output rows or for one band of rows.
 /// The output is `width` pixels wide. The coordinates are nearest-neighbor pixels in the lens streams.
 /// The value 65535 shows a pixel outside that lens. `mask` is the blend weight of lens 0 (0-255).

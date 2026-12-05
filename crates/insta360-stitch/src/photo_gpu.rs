@@ -88,7 +88,9 @@ impl GpuStitcher {
         let scope = crate::gpu::Scopes::push(&device);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("photo"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("photo.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(include_str!("lens.wgsl"), include_str!("photo.wgsl")).into(),
+            ),
         });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("photo"),
@@ -200,7 +202,7 @@ impl GpuStitcher {
         // Each row of the source has the two lenses side by side: each lens buffer gets its half of the rows. The
         // upload is in parts, thus the staging memory keeps one part and not a copy of the photo.
         let row = h * 3;
-        let rows = (UPLOAD_BYTES / row).max(1);
+        let rows = upload_rows(row);
         let mut part = Vec::with_capacity(rows * row + 4);
         for (l, lens) in lenses.iter().enumerate() {
             for first in (0..h).step_by(rows) {
@@ -263,12 +265,22 @@ impl GpuStitcher {
     }
 }
 
+/// The rows of one part of the upload, for rows of `row` bytes. A multiple of 4 rows: the offset of each part in the
+/// buffer is then a multiple of 4 bytes, as wgpu needs it (also for an odd row length).
+fn upload_rows(row: usize) -> usize {
+    (UPLOAD_BYTES / row).max(1).next_multiple_of(4)
+}
+
 impl GpuPhoto<'_> {
     /// Stitches the rows `first_row..first_row + n` into `out`, as [`crate::stitch_photo_band_with`]. `out` must
     /// contain exactly n full rows, with the channels of the source.
     pub fn stitch_band(&self, first_row: usize, out: &mut [u8]) -> Result<()> {
         let row_len = self.width * self.channels;
-        if !out.len().is_multiple_of(row_len) || first_row + out.len() / row_len > self.height {
+        if !out.len().is_multiple_of(row_len)
+            || first_row
+                .checked_add(out.len() / row_len)
+                .is_none_or(|end| end > self.height)
+        {
             return crate::error::invalid("the band is outside the photo, or it is not full rows");
         }
         let (stitcher, queue) = (self.stitcher, &self.stitcher.queue);
@@ -492,6 +504,7 @@ mod tests {
             let mut band = vec![0u8; 37 * width * 3];
             photo.stitch_band(201, &mut band).unwrap();
             assert!(band == on_gpu[201 * width * 3..238 * width * 3]);
+            assert!(photo.stitch_band(usize::MAX, &mut band).is_err());
             let diffs: Vec<u8> = cpu
                 .iter()
                 .zip(&on_gpu)
@@ -532,6 +545,14 @@ mod tests {
             let mut band = vec![0u8; 37 * width * 4];
             photo.stitch_band(201, &mut band).unwrap();
             assert!(band == stitched[201 * width * 4..238 * width * 4]);
+        }
+    }
+
+    #[test]
+    fn each_part_of_the_upload_starts_at_a_multiple_of_4_bytes() {
+        // A height of 1202: 1163 rows of 3606 bytes in each 4 MiB part.
+        for h in [1202, 1203, 5952, 2976] {
+            assert_eq!(upload_rows(h * 3) * h * 3 % 4, 0, "{h}");
         }
     }
 

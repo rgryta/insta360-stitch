@@ -33,7 +33,7 @@ actual class Insta360File private constructor(value: Long) : Insta360FileBase(va
         require(!source.isRecycled) { "invalid argument: the source bitmap is recycled" }
         // The output has the colour space of the source (for example Display P3), else sRGB.
         val colorSpace = source.colorSpace ?: ColorSpace.get(ColorSpace.Named.SRGB)
-        val output = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888, true, colorSpace)
+        val output = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888, false, colorSpace)
         handle.use { Native.stitchBitmap(it, source, output) }
         return output
     }

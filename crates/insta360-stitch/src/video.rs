@@ -17,7 +17,7 @@
 
 use crate::error::{invalid, unsupported, Result};
 use crate::fusion::{FusionGeometry, FusionHistory, FusionMaps};
-use crate::lens::{blend_weight, LensModel};
+use crate::lens::{blend_weight, column_angle, direction, row_angle, LensModel};
 use crate::math::{apply, Mat3};
 use crate::seamflow::{Flows, SeamFlow, Strips};
 use crate::stitch::MAX_VIDEO_WIDTH;
@@ -125,10 +125,6 @@ impl FrameStitcher {
             ));
         }
         let height = width / 2;
-        // One more grid point after the last pixel, thus each pixel has grid points on its two sides.
-        let angle = |pixel: usize, turn: f64, size: usize| {
-            (turn * std::f64::consts::PI * (pixel as f64 + 0.5) / size as f64).sin_cos()
-        };
         let step = grid_step(width);
         Ok(FrameStitcher {
             model: model.clone(),
@@ -137,11 +133,12 @@ impl FrameStitcher {
             step,
             strips: OnceLock::new(),
             fusion: OnceLock::new(),
+            // One more grid point after the last pixel, thus each pixel has grid points on its two sides.
             grid_rows: (0..=height.div_ceil(step))
-                .map(|j| angle(j * step, 1.0, height))
+                .map(|j| row_angle(j * step, height))
                 .collect(),
             grid_cols: (0..=width.div_ceil(step))
-                .map(|i| angle(i * step, 2.0, width))
+                .map(|i| column_angle(i * step, width))
                 .collect(),
         })
     }
@@ -174,9 +171,7 @@ impl FrameStitcher {
         let gw = self.grid_cols.len();
         let size = self.lens_size as f64;
         let point = |k: usize| -> Point {
-            let ((sp, cp), (st, ct)) = (self.grid_rows[k / gw], self.grid_cols[k % gw]);
-            // The same output direction as `LensModel::row`.
-            let p = [-sp * st, cp, sp * ct];
+            let p = direction(self.grid_rows[k / gw], self.grid_cols[k % gw]);
             let ray = self.model.ray(&apply(&rotation.centre, &p));
             let mut point = [
                 ray.u[0] as f32,
@@ -232,13 +227,7 @@ impl FrameStitcher {
     /// The seam flow of one input frame (`input_frame_bytes`, see [`FrameStitcher::stitch_yuv420_flow`]).
     /// `None` for a model without the Studio blend. It takes approximately 0.1 s, independent of the size.
     pub fn frame_flow(&self, src: &[u8]) -> Result<Option<FrameFlow>> {
-        if src.len() != self.input_frame_bytes() {
-            return invalid(format!(
-                "a frame must have {} input bytes, not {}",
-                self.input_frame_bytes(),
-                src.len()
-            ));
-        }
+        self.check_input(src)?;
         let size = self.lens_size;
         let Some(strips) = self
             .strips
@@ -266,13 +255,7 @@ impl FrameStitcher {
         src: &[u8],
         history: &mut FusionHistory,
     ) -> Result<FrameFusion> {
-        if src.len() != self.input_frame_bytes() {
-            return invalid(format!(
-                "a frame must have {} input bytes, not {}",
-                self.input_frame_bytes(),
-                src.len()
-            ));
-        }
+        self.check_input(src)?;
         let size = self.lens_size;
         let lenses = Lenses::new(src, size);
         let geometry = self
@@ -301,14 +284,25 @@ impl FrameStitcher {
         self.stitch_yuv420_full(rotation, flow, None, src, out)
     }
 
+    /// Checks the size of an input frame.
+    fn check_input(&self, src: &[u8]) -> Result<()> {
+        if src.len() != self.input_frame_bytes() {
+            return invalid(format!(
+                "a frame must have {} input bytes, not {}",
+                self.input_frame_bytes(),
+                src.len()
+            ));
+        }
+        Ok(())
+    }
+
     /// Checks the sizes of a frame and of its output, and the rotation.
     fn check_frame(&self, rotation: &FrameRotation, src: &[u8], out: &[u8]) -> Result<()> {
-        if src.len() != self.input_frame_bytes() || out.len() != self.output_frame_bytes() {
+        self.check_input(src)?;
+        if out.len() != self.output_frame_bytes() {
             return invalid(format!(
-                "a frame must have {} input bytes and {} output bytes, not {} and {}",
-                self.input_frame_bytes(),
+                "a frame must have {} output bytes, not {}",
                 self.output_frame_bytes(),
-                src.len(),
                 out.len()
             ));
         }
@@ -421,12 +415,12 @@ impl FrameStitcher {
 
     /// The gains of grid point `k` (lens 0, then lens 1, [r, g, b] each) for the rotations of one frame.
     fn grid_gains(&self, rotation: &FrameRotation, fusion: &FrameFusion, k: usize) -> [f32; 6] {
-        let ((sp, cp), (st, ct)) = (
-            self.grid_rows[k / self.grid_cols.len()],
-            self.grid_cols[k % self.grid_cols.len()],
-        );
+        let gw = self.grid_cols.len();
         // The camera direction of the grid point, as in `grid`.
-        let d = apply(&rotation.centre, &[-sp * st, cp, sp * ct]);
+        let d = apply(
+            &rotation.centre,
+            &direction(self.grid_rows[k / gw], self.grid_cols[k % gw]),
+        );
         let [a, b] = fusion.0.gains_at(&d);
         [a[0], a[1], a[2], b[0], b[1], b[2]]
     }
@@ -742,9 +736,7 @@ mod tests {
                     let bottom = at(i, j + 1)[k] + (at(i + 1, j + 1)[k] - at(i, j + 1)[k]) * fx;
                     top + (bottom - top) * fy
                 });
-                let (sp, cp) = (std::f64::consts::PI * (y as f64 + 0.5) / h as f64).sin_cos();
-                let (st, ct) = (2.0 * std::f64::consts::PI * (x as f64 + 0.5) / w as f64).sin_cos();
-                let p = [-sp * st, cp, sp * ct];
+                let p = direction(row_angle(y, h), column_angle(x, w));
                 let d: [f64; 3] =
                     std::array::from_fn(|k| r[k][0] * p[0] + r[k][1] * p[1] + r[k][2] * p[2]);
                 let exact = model.ray(&d);

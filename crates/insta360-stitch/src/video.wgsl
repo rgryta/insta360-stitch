@@ -1,5 +1,5 @@
 // The video stitch of FrameStitcher::stitch_yuv420_full on the GPU, with the grid of `FrameStitcher::grid`
-// and the gains of `FrameStitcher::fused` made on the GPU too. The lens model functions are those of photo.wgsl.
+// and the gains of `FrameStitcher::fused` made on the GPU too. The lens model functions are those of lens.wgsl.
 
 struct Params {
     width: u32,   // output width (luma)
@@ -21,27 +21,12 @@ struct Params {
 @group(0) @binding(2) var<storage, read_write> grid: array<f32>;
 @group(0) @binding(3) var<storage, read_write> cells_on: array<u32>;
 @group(0) @binding(4) var<storage, read_write> out: array<u32>;
-// The model (head as in photo.wgsl), the grid angles, the alpha map and the lens masks: one time for each video.
+// The model (head as in lens.wgsl), the grid angles, the alpha map and the lens masks: one time for each video.
 @group(0) @binding(5) var<storage, read> t: array<f32>;
 // For each frame: the rotations, the flags, the seam flow and the colour gains (see FRAME_*).
 @group(0) @binding(6) var<storage, read> fr: array<f32>;
 
 const WIDE: u32 = 13u;
-const PI: f32 = 3.14159265358979;
-const TAU: f32 = 6.28318530717959;
-const GW: u32 = 200u;
-const GH: u32 = 100u;
-const MASK: u32 = 800u;
-const ROT: u32 = 9u;
-const CENTRE: u32 = 27u;
-const HALF_FOV: u32 = 31u;
-const BLEND_SIZE: u32 = 32u;
-const RADIUS: u32 = 33u;
-const POLY: u32 = 35u;
-const POLY_FOV: u32 = 40u;
-const MEI: u32 = 48u;
-const FLAGS: u32 = 80u;
-const HEAD: u32 = 128u;
 // The fields of `fr`.
 const F_CENTRE: u32 = 0u;
 const F_ROWS: u32 = 9u;      // number of row rotations of lens 0 and lens 1
@@ -57,14 +42,6 @@ fn mask_at() -> u32 { return alpha_at() + GW * GH; }
 fn flow_at() -> u32 { return F_MAPS; }
 fn gain_at() -> u32 { return F_MAPS + 4u * GW * GH; }
 fn rows_at() -> u32 { return gain_at() + 6u * GW * GH; }
-
-fn mat(at: u32, v: vec3f) -> vec3f {
-    return vec3f(
-        t[at] * v.x + t[at + 1u] * v.y + t[at + 2u] * v.z,
-        t[at + 3u] * v.x + t[at + 4u] * v.y + t[at + 5u] * v.z,
-        t[at + 6u] * v.x + t[at + 7u] * v.y + t[at + 8u] * v.z,
-    );
-}
 
 fn fmat(at: u32, v: vec3f) -> vec3f {
     return vec3f(
@@ -100,16 +77,6 @@ fn bilinear(frame: bool, at: u32, sx: u32, sy: u32, x_in: f32, y_in: f32, wrap: 
     return (a * (1.0 - fx) + b * fx) * (1.0 - fy) + (c * (1.0 - fx) + d * fx) * fy;
 }
 
-fn grid_position(d: vec3f) -> vec2f {
-    let q = vec3f(-d.z, -d.x, d.y);
-    let theta = acos(clamp(q.z / length(q), -1.0, 1.0));
-    var phi = atan2(q.y, q.x);
-    if (phi < 0.0) { phi = phi + TAU; }
-    var c = f32(GW) * (1.0 - phi / TAU);
-    c = c - floor(c / f32(GW)) * f32(GW);
-    return vec2f(theta * f32(GH - 1u) / PI, c);
-}
-
 fn blend_weight_at(d: vec3f, u0: f32, v0: f32, u1: f32, v1: f32) -> f32 {
     let g = grid_position(d);
     let alpha = bilinear(false, alpha_at(), GW, GH, g.y, g.x, true);
@@ -122,33 +89,6 @@ fn blend_weight_at(d: vec3f, u0: f32, v0: f32, u1: f32, v1: f32) -> f32 {
         return left / (left + right);
     }
     return alpha;
-}
-
-fn lens_ray(l: u32, pos: vec3f) -> vec3f {
-    let r = mat(ROT + 9u * l, pos);
-    let phi = degrees(atan2(length(r.xy), r.z));
-    var o: vec2f;
-    if (t[FLAGS] > 0.5) {
-        let m = MEI + 16u * l;
-        let z = r.z + t[m] * length(r);
-        let x = r.x / z;
-        let y = r.y / z;
-        let r2 = x * x + y * y;
-        let k = m + 3u;
-        let radial = 1.0 + r2 * (t[k] + r2 * (t[k + 1u] + r2 * (t[k + 2u] + r2 * (t[k + 3u] + r2 * t[k + 4u]))));
-        let a = t[k + 5u] + t[k + 7u] * r2;
-        let b = t[k + 6u] + t[k + 8u] * r2;
-        let xd = x * radial + a * (r2 + 2.0 * x * x) + 2.0 * x * y * b + t[k + 9u] * r2 + t[k + 11u] * r2 * r2;
-        let yd = y * radial + b * (r2 + 2.0 * y * y) + 2.0 * x * y * a + t[k + 10u] * r2 + t[k + 12u] * r2 * r2;
-        o = vec2f(t[m + 1u] * xd, t[m + 2u] * yd);
-    } else {
-        let c = POLY;
-        let poly = t[c] + phi * (t[c + 1u] + phi * (t[c + 2u] + phi * (t[c + 3u] + phi * t[c + 4u])));
-        let rr = poly / t[POLY_FOV] * t[RADIUS + l];
-        let theta = atan2(r.y, r.x);
-        o = vec2f(rr * cos(theta), rr * sin(theta));
-    }
-    return vec3f(o.x + t[CENTRE + 2u * l], o.y + t[CENTRE + 2u * l + 1u], phi);
 }
 
 // FusionMaps::gains_at for lens l.

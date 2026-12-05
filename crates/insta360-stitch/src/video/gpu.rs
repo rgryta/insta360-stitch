@@ -105,7 +105,9 @@ impl FrameStitcher {
         let scope = crate::gpu::Scopes::push(&device);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("video"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../video.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(include_str!("../lens.wgsl"), include_str!("../video.wgsl")).into(),
+            ),
         });
         let entry = |binding: u32, ty: wgpu::BindingType| wgpu::BindGroupLayoutEntry {
             binding,
@@ -345,6 +347,8 @@ impl FrameStitcher {
         for m in rotation.rows.iter().flatten() {
             f.extend(m.iter().flatten().map(|v| *v as f32));
         }
+        // The lock is taken before the upload: two threads with one `GpuVideo` then do not mix their frames.
+        let mut pending = gpu.pending.lock().unwrap_or_else(PoisonError::into_inner);
         let q = &gpu.queue;
         let bytes: Vec<u8> = f.iter().flat_map(|v| v.to_le_bytes()).collect();
         q.write_buffer(&gpu.frame, 0, &bytes);
@@ -388,7 +392,6 @@ impl FrameStitcher {
             pass.set_pipeline(pipeline);
             pass.dispatch_workgroups(x as u32, y as u32, 1);
         }
-        let mut pending = gpu.pending.lock().unwrap_or_else(PoisonError::into_inner);
         let slot = pending.as_ref().map_or(0, |p| 1 - p.slot);
         let read = &gpu.read[slot];
         encoder.copy_buffer_to_buffer(&gpu.out, 0, read, 0, Some(out.len() as u64));

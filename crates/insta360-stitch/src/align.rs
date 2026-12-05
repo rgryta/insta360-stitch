@@ -20,9 +20,6 @@ use crate::hdr::{gray, histogram_match, key, resize_area};
 use crate::lens::LensModel;
 use crate::math::*;
 
-#[cfg(feature = "parallel")]
-use rayon::prelude::*;
-
 /// The step (pixels) of the table of sample positions.
 const STEP: usize = 16;
 /// The step (quarter-size pixels) of the grid of tracked points.
@@ -315,14 +312,7 @@ fn remap(
         }
     };
     let mut out = vec![0u8; image.len()];
-    #[cfg(feature = "parallel")]
-    out.par_chunks_mut(w * 3)
-        .enumerate()
-        .for_each(|(y, r)| row(y, r));
-    #[cfg(not(feature = "parallel"))]
-    out.chunks_mut(w * 3)
-        .enumerate()
-        .for_each(|(y, r)| row(y, r));
+    crate::hdr::for_each_row(&mut out, w * 3, row);
     out
 }
 
@@ -473,5 +463,16 @@ mod tests {
         let unaligned = crate::hdr::merge_bracket(&images, None).unwrap().data;
         assert_ne!(merged, unaligned, "the alignment did not change the merge");
         assert_eq!(fnv(&merged), 17829044696261474598);
+        // With a lens model, the exposures must have the photo layout (two lens crops side by side).
+        let wide = vec![0u8; (2 * size + 8) * size * 3];
+        let wide: Vec<crate::Image> = (0..3)
+            .map(|_| crate::Image {
+                width: 2 * size + 8,
+                height: size,
+                channels: 3,
+                data: &wide,
+            })
+            .collect();
+        assert!(crate::hdr::merge_bracket(&wide, Some(&m)).is_err());
     }
 }
