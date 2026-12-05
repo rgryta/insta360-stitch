@@ -28,7 +28,8 @@ Studio file.
 
 By default, the command smooths the positions as Studio does: a constant-velocity Kalman filter for the
 latitude, the longitude and the altitude, with a time step of 0.1 s. In our tests, the file is the same as the
-Studio file, except for the creation time that Studio adds. With `--raw`, the command writes the positions of the
+Studio file, except for the creation time that Studio adds. A video whose first position is in the first second can
+be different: on one clip, Studio did not use that position. We do not know the rule of Studio yet. With `--raw`, the command writes the positions of the
 camera. These are approximately 6 m (median) from the smoothed positions in our test.
 
 A file without GPS data (the GPS of the camera was off) gives an error.
@@ -47,7 +48,8 @@ Intel N355 with its integrated GPU, it takes 2.5 s in place of 14 to 21 s (on a 
 memory, because the photo is on the processor and on the GPU while it goes to the GPU: on the N355, 550 MB in place of
 240 MB (an integrated GPU uses the main memory); on the RTX 4070 Ti, 300 MB in place of 240 MB. Without a GPU, the processor does the stitch, and the command shows the reason. To use
 the processor when there is a GPU, use `--gpu off` or set the environment variable `INSTA360_STITCH_NO_GPU` (to any
-value).
+value). The command releases the decoded photo when the GPU has it: if the GPU then fails, the command stops with
+the error and does not go back to the processor. Then use `--gpu off`.
 
 ### HDR bracket (external HDR)
 
@@ -106,9 +108,11 @@ The merge holds all the photos in memory: approximately 0.4 GB for each 72 MP ph
 
 ## Video
 
-The `video` command needs `ffmpeg` and `ffprobe` on the `PATH`. ffmpeg decodes the two lens
-streams, the tool stitches each frame, and a second ffmpeg encodes the result. The three steps
-run at the same time.
+The `video` command needs `ffmpeg` and `ffprobe` on the `PATH`, or their paths in `--ffmpeg` and `--ffprobe`. ffmpeg
+decodes the two lens streams, the tool stitches each frame, and a second ffmpeg encodes the result. The three steps
+run at the same time. The command writes the stitched video to a work folder next to the output
+(`insta360-stitch-<process>-<time>-<n>`) and deletes it at the end. If you stop the process (kill), the folder
+stays: delete it.
 
 The command stitches the frames on the GPU when there is one (with Vulkan, DirectX 12 or Metal), and shows the name of
 the GPU. The seam flow and the colour fusion solve stay on the processor. On two test clips, 99.96 % of the output

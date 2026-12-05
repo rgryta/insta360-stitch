@@ -175,8 +175,10 @@ struct VideoOptions {
     /// the default grows with it (see docs/cli.md). From more than 0 up to 16
     #[arg(long, requires = "denoise", value_parser = parse_strength)]
     denoise_strength: Option<f32>,
+    /// The ffmpeg program: a name on the PATH or a path
     #[arg(long, default_value = "ffmpeg")]
     ffmpeg: String,
+    /// The ffprobe program: a name on the PATH or a path
     #[arg(long, default_value = "ffprobe")]
     ffprobe: String,
 }
@@ -534,10 +536,20 @@ fn write_atomically(
         write(&mut out)?;
         return Ok(out.flush()?);
     }
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let mut part = output.as_os_str().to_owned();
-    part.push(format!(".{}.part", std::process::id()));
+    part.push(format!(
+        ".{}-{}.part",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    // `create_new`: a file or a link that is already at the temporary name is not written over or followed.
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&part)?;
     let result = (|| -> Result<()> {
-        let mut out = BufWriter::new(File::create(&part)?);
+        let mut out = BufWriter::new(file);
         write(&mut out)?;
         out.into_inner().map_err(|e| e.into_error())?.sync_all()?;
         Ok(std::fs::rename(&part, output)?)
@@ -696,6 +708,7 @@ fn photo(
             Ok((gpu, photo)) => {
                 eprintln!("insta360-stitch: photo stitch on the GPU ({})", gpu.name());
                 // The GPU has the photo: release it on the processor.
+                // shortcut: a GPU error after this point stops the photo (the decoded photo is freed); use --gpu off.
                 drop(decoded);
                 return std::thread::scope(|scope| {
                     let rows = Rows::bands(scope, width, height, GPU_BAND_ROWS, |first, band| {
@@ -980,8 +993,17 @@ impl FrameRange {
     }
 }
 
-/// Reads the size, the frame rate, the frame count and the colour tags of the lens streams.
-/// A .insv file that the library can stitch has two square video streams, one for each lens.
+/// Tells if an ffmpeg option sets the filters of the video output stream: `-vf`, `-filter` for all streams, or
+/// `-filter` for the video streams or the first stream (the video).
+fn is_video_filter(option: &str) -> bool {
+    option == "-vf"
+        || option.starts_with("-vf:")
+        || option == "-filter"
+        || option.starts_with("-filter:v")
+        || option == "-filter:0"
+        || option.starts_with("-filter:0:")
+}
+
 /// A path for ffmpeg: "file:" makes a path that starts with "-" a file and not an option, and a path with a colon
 /// (`clip:1.insv`, `cache:x.mp4`) a file and not a protocol.
 fn ffmpeg_file(path: &Path) -> std::ffi::OsString {
@@ -990,6 +1012,8 @@ fn ffmpeg_file(path: &Path) -> std::ffi::OsString {
     file
 }
 
+/// Reads the size, the frame rate, the frame count and the colour tags of the lens streams.
+/// A .insv file that the library can stitch has two square video streams, one for each lens.
 fn probe(ffprobe: &str, input: &Path) -> Result<Probe> {
     let out = Command::new(ffprobe)
         .args(["-v", "error", "-select_streams", "v", "-show_entries"])
@@ -997,7 +1021,8 @@ fn probe(ffprobe: &str, input: &Path) -> Result<Probe> {
         .args(["-of", "compact=p=0"])
         .arg("-i")
         .arg(ffmpeg_file(input))
-        .output()?;
+        .output()
+        .map_err(|e| format!("cannot start {ffprobe}: {e}"))?;
     if !out.status.success() {
         return Err(format!(
             "ffprobe failed: {}",
@@ -1531,11 +1556,12 @@ fn encoder_command(
     if range.repeat_last > 0 {
         filters.push(format!("tpad=stop={}:stop_mode=clone", range.repeat_last));
     }
-    // ffmpeg uses only the last -vf of a stream: a -vf of the user (for example hwupload) gets our filters first.
+    // ffmpeg uses only the last video filter of a stream: the last one of the user (for example -vf hwupload) gets
+    // our filters first. A -filter_complex of the user is not changed.
     let mut args = encoder_args(options, probe);
     let user = args
         .iter()
-        .position(|a| a == "-vf" || a == "-filter:v")
+        .rposition(|a| is_video_filter(a))
         .filter(|&at| at + 1 < args.len());
     match user {
         _ if filters.is_empty() => {}
@@ -1747,7 +1773,8 @@ fn video(
             .build()?;
         let mut decoder = decoder_command(options, &probe, lens_size, band, input, range)
             .stdout(Stdio::piped())
-            .spawn()?;
+            .spawn()
+            .map_err(|e| format!("cannot start {}: {e}", options.ffmpeg))?;
         let mut encoder = encoder_command(
             options,
             &probe,
@@ -1758,7 +1785,8 @@ fn video(
             range,
         )
         .stdin(Stdio::piped())
-        .spawn()?;
+        .spawn()
+        .map_err(|e| format!("cannot start {}: {e}", options.ffmpeg))?;
         let decoded = decoder.stdout.take().ok_or("no decoder output")?;
         let encoded = BufWriter::new(encoder.stdin.take().ok_or("no encoder input")?);
         let encoded: Box<dyn Write + Send> = match denoiser {
@@ -2681,6 +2709,62 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_file_at_the_temporary_name_is_not_written_over() {
+        let folder = std::env::temp_dir().join(format!("insta360-cli-part-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let output = folder.join("out.gpx");
+        // Files at the temporary names of the next calls of this process (pid and call counter). A link to
+        // another file at the same name is the dangerous case: `create_new` refuses both.
+        let parts: Vec<PathBuf> = (0..64)
+            .map(|n| {
+                let mut part = output.as_os_str().to_owned();
+                part.push(format!(".{}-{n}.part", std::process::id()));
+                std::fs::write(&part, b"keep").unwrap();
+                part.into()
+            })
+            .collect();
+        assert!(write_atomically(&output, |out| Ok(out.write_all(b"gpx")?)).is_err());
+        assert!(!output.exists());
+        for part in &parts {
+            assert_eq!(std::fs::read(part).unwrap(), b"keep");
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_program_that_does_not_start_is_named_in_the_error() {
+        let error = probe("no-such-ffprobe-program", Path::new("in.insv")).unwrap_err();
+        assert!(
+            error.to_string().contains("no-such-ffprobe-program"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn only_the_video_filter_options_get_our_filters() {
+        for option in [
+            "-vf",
+            "-vf:0",
+            "-filter",
+            "-filter:v",
+            "-filter:v:0",
+            "-filter:0",
+        ] {
+            assert!(is_video_filter(option), "{option}");
+        }
+        for option in [
+            "-filter:a",
+            "-filter:1",
+            "-filter_complex",
+            "-filter_script:v",
+            "-af",
+            "-vframes",
+        ] {
+            assert!(!is_video_filter(option), "{option}");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn an_output_that_is_a_device_gets_the_data_directly() {
@@ -2916,6 +3000,41 @@ mod tests {
             encoder[at("-vf") + 1],
             "tpad=stop=1:stop_mode=clone,hwupload"
         );
+        // ffmpeg uses the last one: only that one gets the filter. A last option with no value is not used.
+        let tpad = "tpad=stop=1:stop_mode=clone";
+        for (user, expected) in [
+            (
+                vec!["-vf", "a", "-filter:v:0", "b"],
+                vec![vec![
+                    "-vf",
+                    "a",
+                    "-filter:v:0",
+                    "tpad=stop=1:stop_mode=clone,b",
+                ]],
+            ),
+            (
+                vec!["-vf", "a", "-vf"],
+                vec![vec!["-vf", tpad], vec!["-vf", "a", "-vf"]],
+            ),
+        ] {
+            let mut options = test_video_options();
+            options.encoder_args = user.iter().map(|a| a.to_string()).collect();
+            let encoder = strings(encoder_command(
+                &options,
+                &probe,
+                (128, 64),
+                None,
+                Path::new("in.insv"),
+                Path::new("out.mp4"),
+                repeat,
+            ));
+            for args in expected {
+                assert!(
+                    encoder.windows(args.len()).any(|w| w == args),
+                    "{encoder:?}"
+                );
+            }
+        }
         // The whole video gets no range options.
         let whole = strings(decoder_command(
             &test_video_options(),

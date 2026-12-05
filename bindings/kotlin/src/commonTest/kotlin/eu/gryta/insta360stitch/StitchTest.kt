@@ -10,7 +10,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * A band is stitched on the processor. On the JVM and Android, a full photo is stitched on the GPU when there is one:
+ * A band (not all rows) is stitched on the processor. On the JVM and Android, a full photo is stitched on the GPU when there is one:
  * then each byte is within 2 levels of the processor.
  */
 fun assertNear(expected: ByteArray, actual: ByteArray) {
