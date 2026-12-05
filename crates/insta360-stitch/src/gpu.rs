@@ -42,8 +42,9 @@ pub(crate) fn adapter(software: bool) -> Result<(wgpu::Adapter, wgpu::AdapterInf
 /// The error scopes of a GPU setup. wgpu panics for an error that no scope catches, and a failed allocation is an
 /// out-of-memory error, not a validation error: the setup catches both and then uses the processor.
 pub(crate) struct Scopes {
-    memory: wgpu::ErrorScopeGuard,
+    // The fields drop in this order, the reverse of the push order: wgpu panics for another order.
     validation: wgpu::ErrorScopeGuard,
+    memory: wgpu::ErrorScopeGuard,
 }
 
 impl Scopes {
@@ -58,6 +59,23 @@ impl Scopes {
         let validation = pollster::block_on(self.validation.pop());
         let memory = pollster::block_on(self.memory.pop());
         validation.or(memory)
+    }
+}
+
+/// Waits for the GPU. wgpu 30 gives an error only for a timeout: for a lost device (a driver reset on Vulkan) it
+/// panics. The panic becomes an error of the call.
+pub(crate) fn wait(device: &wgpu::Device, poll: wgpu::PollType) -> std::io::Result<()> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| device.poll(poll))) {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(e)) => Err(lost(&e)),
+        Err(panic) => {
+            let text = panic
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| panic.downcast_ref::<&str>().copied())
+                .unwrap_or("wgpu panicked");
+            Err(lost(&text))
+        }
     }
 }
 

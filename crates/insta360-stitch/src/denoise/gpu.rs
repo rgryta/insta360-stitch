@@ -317,11 +317,11 @@ impl Gpu {
             layout: &layout,
             entries: &bindings,
         });
+        let table: Vec<u8> = table.iter().flat_map(|v| v.to_le_bytes()).collect();
+        queue.write_buffer(&work, 4 * TABLE_AT as u64, &table);
         if let Some(e) = scope.pop() {
             return Err(Fail::Failed(e.to_string()));
         }
-        let table: Vec<u8> = table.iter().flat_map(|v| v.to_le_bytes()).collect();
-        queue.write_buffer(&work, 4 * TABLE_AT as u64, &table);
         Ok(Gpu {
             device,
             queue,
@@ -391,7 +391,9 @@ impl Gpu {
     }
 
     /// Uploads the frame `index` and makes its levels.
-    pub(super) fn push(&mut self, index: usize, frame: &[u8]) {
+    pub(super) fn push(&mut self, index: usize, frame: &[u8]) -> crate::Result<()> {
+        // An out-of-memory error of the upload is then an error of the call, not a panic.
+        let scope = crate::gpu::Scopes::push(&self.device);
         let slot = index % SLOTS;
         let whole = frame.len() / 4 * 4;
         self.queue
@@ -425,6 +427,10 @@ impl Gpu {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.record(&mut encoder, 0, &calls);
         self.queue.submit([encoder.finish()]);
+        match scope.pop() {
+            Some(e) => Err(crate::Error::Io(crate::gpu::lost(&e))),
+            None => Ok(()),
+        }
     }
 
     /// Filters the frame `centre` with the other frames `neighbours` (the index, and the caps of luma and chroma),
@@ -435,6 +441,7 @@ impl Gpu {
         neighbours: &[(usize, f64, f64)],
         out: &mut Vec<u8>,
     ) -> crate::Result<()> {
+        let scope = crate::gpu::Scopes::push(&self.device);
         let mut thr = vec![0u8; 4 * 2 * 2 * super::RADIUS * 257];
         for (n, &(_, luma, chroma)) in neighbours.iter().enumerate() {
             for (plane, cap) in [luma, chroma].into_iter().enumerate() {
@@ -484,16 +491,17 @@ impl Gpu {
         self.record(&mut encoder, self.levels.len(), &calls);
         encoder.copy_buffer_to_buffer(&self.out, 0, &self.read, 0, None);
         self.queue.submit([encoder.finish()]);
+        let lost = crate::gpu::lost;
+        if let Some(e) = scope.pop() {
+            return Err(crate::Error::Io(lost(&e)));
+        }
 
         let slice = self.read.slice(..);
         let (send, receive) = mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |result| {
             let _ = send.send(result);
         });
-        let lost = crate::gpu::lost;
-        self.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| lost(&e))?;
+        crate::gpu::wait(&self.device, wgpu::PollType::wait_indefinitely())?;
         receive
             .recv()
             .map_err(|e| lost(&e))?

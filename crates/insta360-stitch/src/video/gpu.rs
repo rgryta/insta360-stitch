@@ -289,7 +289,8 @@ impl FrameStitcher {
     /// As [`FrameStitcher::stitch_yuv420_full`], on the GPU (see [`FrameStitcher::gpu_video`]), one frame late: it
     /// starts the stitch of `src` into `out`, and gives the output of the frame before (`None` at the first frame).
     /// After the last frame, [`FrameStitcher::finish_gpu`] gives the last output. A frame can have at most 64 row
-    /// rotations for each lens.
+    /// rotations for each lens. Use one `GpuVideo` for one video, from one thread at a time: a call gives the frame
+    /// of the call before.
     pub fn stitch_yuv420_gpu(
         &self,
         gpu: &GpuVideo,
@@ -347,8 +348,11 @@ impl FrameStitcher {
         for m in rotation.rows.iter().flatten() {
             f.extend(m.iter().flatten().map(|v| *v as f32));
         }
-        // The lock is taken before the upload: two threads with one `GpuVideo` then do not mix their frames.
+        // The lock is taken before the upload: the pixels of two calls do not mix. The output of a call is the frame
+        // of the call before, thus use one `GpuVideo` for one video, from one thread at a time.
         let mut pending = gpu.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        // An out-of-memory error of the upload is then an error of the call, not a panic.
+        let scope = crate::gpu::Scopes::push(&gpu.device);
         let q = &gpu.queue;
         let bytes: Vec<u8> = f.iter().flat_map(|v| v.to_le_bytes()).collect();
         q.write_buffer(&gpu.frame, 0, &bytes);
@@ -396,6 +400,9 @@ impl FrameStitcher {
         let read = &gpu.read[slot];
         encoder.copy_buffer_to_buffer(&gpu.out, 0, read, 0, Some(out.len() as u64));
         let submission = q.submit([encoder.finish()]);
+        if let Some(e) = scope.pop() {
+            return Err(crate::Error::Io(lost(&e)));
+        }
         let (send, mapped) = mpsc::channel();
         read.slice(..).map_async(wgpu::MapMode::Read, move |r| {
             let _ = send.send(r);
@@ -423,12 +430,13 @@ impl FrameStitcher {
 /// Waits for the frame `p` on the GPU and copies its output.
 fn collect(gpu: &GpuVideo, p: Pending) -> Result<Vec<u8>> {
     let lost = |e: &dyn std::fmt::Display| crate::Error::Io(lost(e));
-    gpu.device
-        .poll(wgpu::PollType::Wait {
+    crate::gpu::wait(
+        &gpu.device,
+        wgpu::PollType::Wait {
             submission_index: Some(p.submission),
             timeout: None,
-        })
-        .map_err(|e| lost(&e))?;
+        },
+    )?;
     p.mapped
         .recv()
         .map_err(|e| lost(&e))?
