@@ -103,7 +103,7 @@ impl Insta360File {
     /// The state of the lens guard or accessory: 0 = none, 5 = premium guard.
     #[napi(getter)]
     pub fn offset_state(&self) -> u32 {
-        self.stitcher.trailer.offset_state as u32
+        u64::from(self.stitcher.trailer.offset_state) as u32
     }
 
     /// Is `true` for a `PUREVIDEO` (night) recording: the camera already filters its noise in time.
