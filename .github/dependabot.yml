@@ -5,3 +5,6 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # The msrv job in ci.yml pins the oldest Rust that Cargo.toml (rust-version) supports. The other jobs use stable.
+      - dependency-name: dtolnay/rust-toolchain
