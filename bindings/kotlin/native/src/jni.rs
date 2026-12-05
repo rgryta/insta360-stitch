@@ -223,6 +223,15 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_isPureVideo<'local>(
     handle(file).is_pure_video()
 }
 
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_studioDenoises<'local>(
+    _env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    file: jlong,
+) -> jboolean {
+    handle(file).studio_denoises()
+}
+
 /// Gives the ISO that was set by hand, or 0 for auto exposure.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_eu_gryta_insta360stitch_Native_iso<'local>(

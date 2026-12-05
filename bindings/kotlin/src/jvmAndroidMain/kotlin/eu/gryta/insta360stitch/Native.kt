@@ -26,6 +26,8 @@ internal object Native {
 
     @JvmStatic external fun isPureVideo(handle: Long): Boolean
 
+    @JvmStatic external fun studioDenoises(handle: Long): Boolean
+
     /** The ISO that was set by hand, or 0. */
     @JvmStatic external fun iso(handle: Long): Int
     @JvmStatic external fun denoiseSettings(handle: Long, lensSize: Int, fps: Double): FloatArray

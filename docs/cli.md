@@ -273,6 +273,11 @@ block of 16 x 16 pixels finds where the block moved, and a pixel gets less weigh
 the pixel of the frame itself. A block that does not match gets no weight. The result stays within the limit
 (see below) of the original pixel.
 
+Studio does not denoise a video that the camera chip already filtered in time (ExtraMetadata field 149
+`mctf_process_type` = 2, for example some normal and night videos). For these videos, `--denoise` does not filter,
+and the CLI shows a message. The export logs of Studio 6.0.8 for 46 clips show this rule: Studio filtered all clips
+with the types 1 (off) and 4 (`PUREVIDEO`), and no clip with type 2.
+
 - The CLI uses the setting of Studio for the recording. The knee (the difference below which a pixel of
   another frame has the full weight) and the limit come from the ISO and from a group of the recording: the
   recording mode, the size of the frame and the HDR field. A normal 8K video at ISO 100 has a knee of 9.4 levels
