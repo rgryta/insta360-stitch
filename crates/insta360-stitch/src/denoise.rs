@@ -822,7 +822,11 @@ impl Denoiser {
         }
         #[cfg(feature = "gpu")]
         if let Some(gpu) = &mut self.gpu {
-            gpu.push(self.pushed, frame);
+            if let Err(e) = gpu.push(self.pushed, frame) {
+                // The GPU has a part of the frames: the processor cannot go on in their place.
+                self.ended = true;
+                return Err(e);
+            }
         }
         if self.gpu().is_none() {
             self.frames

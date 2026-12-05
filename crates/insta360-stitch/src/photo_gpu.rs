@@ -118,6 +118,12 @@ impl GpuStitcher {
         &self.name
     }
 
+    /// Waits for the GPU. After an error the device counts as lost: the next photo makes a new [`GpuStitcher`].
+    fn wait(&self) -> std::io::Result<()> {
+        crate::gpu::wait(&self.device, wgpu::PollType::wait_indefinitely())
+            .inspect_err(|_| self.lost.store(true, std::sync::atomic::Ordering::Relaxed))
+    }
+
     /// Whether the device is lost (driver reset, eGPU removed). Then make a new [`GpuStitcher`].
     pub fn is_lost(&self) -> bool {
         self.lost.load(std::sync::atomic::Ordering::Relaxed)
@@ -229,9 +235,7 @@ impl GpuStitcher {
                 part.resize(part.len().next_multiple_of(4), 0);
                 self.queue.write_buffer(lens, (first * row) as u64, &part);
                 self.queue.submit([]);
-                device
-                    .poll(wgpu::PollType::wait_indefinitely())
-                    .map_err(|e| lost(&e))?;
+                self.wait()?;
             }
         }
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -284,6 +288,9 @@ impl GpuPhoto<'_> {
             return crate::error::invalid("the band is outside the photo, or it is not full rows");
         }
         let (stitcher, queue) = (self.stitcher, &self.stitcher.queue);
+        // An out-of-memory error of an upload is then an error of the call (the processor stitches the band), not a
+        // panic.
+        let scope = crate::gpu::Scopes::push(&stitcher.device);
         // For RGBA: the band in the memory of the processor. The mapped memory can be uncached (Mali): reads of 3
         // bytes from it made the stitch of a 72 MP photo 1.6 s slower than one copy and the reads from this copy.
         let mut copy = Vec::new();
@@ -311,10 +318,7 @@ impl GpuPhoto<'_> {
             slice.map_async(wgpu::MapMode::Read, move |result| {
                 let _ = send.send(result);
             });
-            stitcher
-                .device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .map_err(|e| lost(&e))?;
+            stitcher.wait()?;
             receive
                 .recv()
                 .map_err(|e| lost(&e))?
@@ -339,7 +343,10 @@ impl GpuPhoto<'_> {
                 }
             }
         }
-        Ok(())
+        match scope.pop() {
+            Some(e) => Err(lost(&e).into()),
+            None => Ok(()),
+        }
     }
 }
 
@@ -566,6 +573,15 @@ mod tests {
         // wgpu calls the callback at the next poll.
         let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
         assert!(gpu.is_lost());
+    }
+
+    #[test]
+    fn error_scopes_that_are_not_popped_do_not_panic() {
+        let Ok(gpu) = GpuStitcher::with(true) else {
+            return;
+        };
+        // An early return (`?`) inside a scope drops it without `pop`.
+        drop(crate::gpu::Scopes::push(&gpu.device));
     }
 
     #[test]
