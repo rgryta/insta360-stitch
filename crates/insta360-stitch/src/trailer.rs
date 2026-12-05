@@ -70,10 +70,11 @@ const MAX_DIRECTORY_BYTES: u64 = 64 << 10;
 /// The first frame comes some seconds after the IMU start. A later value is not real.
 /// The reader limits it, thus it does not decode the full IMU stream of a long video.
 const MAX_FIRST_FRAME_DELAY_US: f64 = 600e6;
-/// The most samples of the IMU window: the delay and the window at 4 kHz. A file whose times do not increase stops
+/// The most samples of the IMU window: the delay and the window at 2 kHz (two times the 1 kHz of the X5). At 4 kHz,
+/// the full window fits when the first frame comes in the first 4 minutes of the IMU data. A file whose times do not increase stops
 /// here and does not fill the memory with the full IMU record.
 const MAX_IMU_WINDOW_SAMPLES: usize =
-    ((MAX_FIRST_FRAME_DELAY_US + IMU_WINDOW_US) / 1e6) as usize * 4000;
+    ((MAX_FIRST_FRAME_DELAY_US + IMU_WINDOW_US) / 1e6) as usize * 2000;
 /// The largest side of the preview. The X5 previews are 2560 pixels wide or less.
 const MAX_PREVIEW_SIDE: u32 = 8192;
 
@@ -964,7 +965,10 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
                         source |= k == 1;
                     }
                 }
-                trailer.window_crop = source.then_some(crop);
+                // A size of 1 or less divides by zero in the lens model (NaN lens positions, a flat panorama).
+                trailer.window_crop = source
+                    .then_some(crop)
+                    .filter(|c| c[..4].iter().all(|&size| size > 1.0));
             }
             (65, Value::Bytes(ranges)) => {
                 for range in ProtobufFields::new(ranges) {
@@ -1320,6 +1324,28 @@ mod tests {
             parse_metadata(&metadata(&[])).unwrap().hdr_process_type,
             None
         );
+    }
+
+    #[test]
+    fn a_crop_with_a_size_of_1_or_less_is_no_crop() {
+        // field 27 (key da 01)
+        let with = |inner: &[u8]| {
+            let mut bytes = metadata(&[]);
+            bytes.extend([0xda, 0x01, inner.len() as u8]);
+            bytes.extend(inner);
+            parse_metadata(&bytes).unwrap().window_crop
+        };
+        // source 5376x5376 (varint 80 2a), image 5312x5312 (varint c0 29)
+        let video = [
+            0x08, 0x80, 0x2a, 0x10, 0x80, 0x2a, 0x18, 0xc0, 0x29, 0x20, 0xc0, 0x29,
+        ];
+        assert_eq!(
+            with(&video),
+            Some([5376.0, 5376.0, 5312.0, 5312.0, 0.0, 0.0])
+        );
+        assert_eq!(with(&[0x08, 0, 0x10, 0, 0x18, 0, 0x20, 0]), None);
+        // no image size: Insta360 uses 1
+        assert_eq!(with(&video[..6]), None);
     }
 
     #[test]

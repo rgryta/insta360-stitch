@@ -39,6 +39,8 @@ pub struct GpuStitcher {
     pipeline: wgpu::ComputePipeline,
     limits: wgpu::Limits,
     name: String,
+    /// Set when the device is lost (driver reset). A lost device stays lost.
+    lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// A photo on the GPU (see [`GpuStitcher::upload`]).
@@ -78,7 +80,12 @@ impl GpuStitcher {
             ..Default::default()
         }))
         .map_err(|e| Fail::Failed(e.to_string()))?;
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let lost = std::sync::Arc::<std::sync::atomic::AtomicBool>::default();
+        let flag = lost.clone();
+        device.set_device_lost_callback(move |_, _| {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed)
+        });
+        let scope = crate::gpu::Scopes::push(&device);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("photo"),
             source: wgpu::ShaderSource::Wgsl(include_str!("photo.wgsl").into()),
@@ -91,7 +98,7 @@ impl GpuStitcher {
             compilation_options: Default::default(),
             cache: None,
         });
-        if let Some(e) = pollster::block_on(scope.pop()) {
+        if let Some(e) = scope.pop() {
             return Err(Fail::Failed(e.to_string()));
         }
         Ok(GpuStitcher {
@@ -100,12 +107,18 @@ impl GpuStitcher {
             pipeline,
             limits,
             name: info.name,
+            lost,
         })
     }
 
     /// The name of the GPU.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Whether the device is lost (driver reset, eGPU removed). Then make a new [`GpuStitcher`].
+    pub fn is_lost(&self) -> bool {
+        self.lost.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Puts the photo `source` on the GPU, with the lens model and the seam of this photo. The error is
@@ -151,7 +164,7 @@ impl GpuStitcher {
             ));
         }
         let device = &self.device;
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let scope = crate::gpu::Scopes::push(device);
         let buffer = |label: &str, size: u64, usage: wgpu::BufferUsages| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -231,7 +244,7 @@ impl GpuStitcher {
                 })
                 .collect::<Vec<_>>(),
         });
-        if let Some(e) = pollster::block_on(scope.pop()) {
+        if let Some(e) = scope.pop() {
             return unsupported(format!(
                 "the GPU {} cannot stitch the photo: {e}",
                 self.name
@@ -520,6 +533,18 @@ mod tests {
             photo.stitch_band(201, &mut band).unwrap();
             assert!(band == stitched[201 * width * 4..238 * width * 4]);
         }
+    }
+
+    #[test]
+    fn a_lost_device_is_seen() {
+        let Ok(gpu) = GpuStitcher::with(true) else {
+            return;
+        };
+        assert!(!gpu.is_lost());
+        gpu.device.destroy();
+        // wgpu calls the callback at the next poll.
+        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        assert!(gpu.is_lost());
     }
 
     #[test]

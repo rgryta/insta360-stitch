@@ -1521,8 +1521,18 @@ fn encoder_command(
     if range.repeat_last > 0 {
         filters.push(format!("tpad=stop={}:stop_mode=clone", range.repeat_last));
     }
-    if !filters.is_empty() {
-        command.args(["-vf", &filters.join(",")]);
+    // ffmpeg uses only the last -vf of a stream: a -vf of the user (for example hwupload) gets our filters first.
+    let mut args = encoder_args(options, probe);
+    let user = args
+        .iter()
+        .position(|a| a == "-vf" || a == "-filter:v")
+        .filter(|&at| at + 1 < args.len());
+    match user {
+        _ if filters.is_empty() => {}
+        Some(at) => args[at + 1] = format!("{},{}", filters.join(","), args[at + 1]),
+        None => {
+            command.args(["-vf", &filters.join(",")]);
+        }
     }
     match flat {
         // The audio does not fit the slow motion.
@@ -1532,7 +1542,7 @@ fn encoder_command(
     command
         // The global metadata (for example creation_time) of the .insv. ffmpeg copies it from input 0 only.
         .args(["-map_metadata", "1"])
-        .args(encoder_args(options, probe))
+        .args(args)
         // ffmpeg writes moov at the end. finish_video moves it to the start and adds the 360 video metadata.
         // "file:" makes a path that starts with "-" a file, not an option.
         .arg({
@@ -2879,6 +2889,28 @@ mod tests {
         ));
         let at = |value: &str| encoder.iter().position(|a| a == value).unwrap();
         assert_eq!(encoder[at("-vf") + 1], "tpad=stop=1:stop_mode=clone");
+        // A -vf of the user gets the filter first, in the same -vf: ffmpeg uses only the last -vf.
+        let mut options = test_video_options();
+        options.encoder_args = vec!["-vf".into(), "hwupload".into()];
+        let encoder = strings(encoder_command(
+            &options,
+            &probe,
+            (128, 64),
+            None,
+            Path::new("in.insv"),
+            Path::new("out.mp4"),
+            repeat,
+        ));
+        assert_eq!(
+            encoder.iter().filter(|a| *a == "-vf").count(),
+            1,
+            "{encoder:?}"
+        );
+        let at = |value: &str| encoder.iter().position(|a| a == value).unwrap();
+        assert_eq!(
+            encoder[at("-vf") + 1],
+            "tpad=stop=1:stop_mode=clone,hwupload"
+        );
         // The whole video gets no range options.
         let whole = strings(decoder_command(
             &test_video_options(),
