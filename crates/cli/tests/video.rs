@@ -25,17 +25,14 @@ fn frames(path: &Path) -> usize {
         .unwrap()
 }
 
-#[test]
-fn a_video_stitches_with_ffmpeg_and_keeps_its_filters_with_a_filter_of_the_user() {
-    if !has("ffmpeg") || !has("ffprobe") {
-        eprintln!("no ffmpeg: the test did not run");
-        return;
-    }
-    let dir = std::env::temp_dir().join(format!("insta360-stitch-video-{}", std::process::id()));
+/// A synthetic .insv in a new folder `name`: two lens streams of 64x64, 6 frames, the trailer of the synthetic photo,
+/// and with `audio` a sine audio stream.
+fn synthetic_insv(name: &str, audio: bool) -> (std::path::PathBuf, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("insta360-stitch-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    // Two lens streams of 64x64, 6 frames, and the trailer of the synthetic photo.
     let lenses = dir.join("lenses.mp4");
-    let status = Command::new("ffmpeg")
+    let mut ffmpeg = Command::new("ffmpeg");
+    ffmpeg
         .args(["-v", "error", "-y"])
         .args([
             "-f",
@@ -48,7 +45,13 @@ fn a_video_stitches_with_ffmpeg_and_keeps_its_filters_with_a_filter_of_the_user(
             "lavfi",
             "-i",
             "testsrc2=size=64x64:rate=30:duration=0.2",
-        ])
+        ]);
+    if audio {
+        ffmpeg
+            .args(["-f", "lavfi", "-i", "sine=sample_rate=48000:duration=0.2"])
+            .args(["-map", "2", "-c:a", "aac"]);
+    }
+    let status = ffmpeg
         .args([
             "-map", "0", "-map", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p",
         ])
@@ -67,6 +70,16 @@ fn a_video_stitches_with_ffmpeg_and_keeps_its_filters_with_a_filter_of_the_user(
     insv.extend_from_slice(&photo[photo.len() - length..]);
     let input = dir.join("in.insv");
     std::fs::write(&input, insv).unwrap();
+    (dir, input)
+}
+
+#[test]
+fn a_video_stitches_with_ffmpeg_and_keeps_its_filters_with_a_filter_of_the_user() {
+    if !has("ffmpeg") || !has("ffprobe") {
+        eprintln!("no ffmpeg: the test did not run");
+        return;
+    }
+    let (dir, input) = synthetic_insv("video", false);
 
     let stitch = |output: &Path, extra: &[&str]| {
         let status = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
@@ -88,5 +101,31 @@ fn a_video_stitches_with_ffmpeg_and_keeps_its_filters_with_a_filter_of_the_user(
         &["--encoder-arg=-vf", "--encoder-arg=null"],
     );
     assert_eq!(with_filter, plain);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_wind_filter_gives_aac_stereo_audio_at_48_khz() {
+    if !has("ffmpeg") || !has("ffprobe") {
+        eprintln!("no ffmpeg: the test did not run");
+        return;
+    }
+    let (dir, input) = synthetic_insv("wind", true);
+    let output = dir.join("out.mp4");
+    let status = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+        .args(["video", "--gpu", "off", "--wind-filter"])
+        .arg(&input)
+        .arg(&output)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let out = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "a"])
+        .args(["-show_entries", "stream=codec_name,sample_rate,channels"])
+        .args(["-of", "csv=p=0"])
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "aac,48000,2");
     std::fs::remove_dir_all(&dir).unwrap();
 }

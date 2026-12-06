@@ -21,6 +21,7 @@ use jpeg_encoder::{rgb_to_ycbcr, Encoder, ImageBuffer, JpegColorType};
 
 mod bullet_time_cut;
 use bullet_time_cut::bullet_time_cut;
+mod wind_filter;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -175,6 +176,11 @@ struct VideoOptions {
     /// the default grows with it (see docs/cli.md). From more than 0 up to 16
     #[arg(long, requires = "denoise", value_parser = parse_strength)]
     denoise_strength: Option<f32>,
+    /// Filter the wind noise of the audio with the public DeepFilterNet3 model, and encode the audio as AAC 128
+    /// kbit/s, 48 kHz (as the Insta360 Studio export). The filter is not the same as the filter of Studio (it has
+    /// different model weights). Not with `--bullet-time-view` (that view has no audio)
+    #[arg(long, conflicts_with = "bullet_time_view")]
+    wind_filter: bool,
     /// The ffmpeg program: a name on the PATH or a path
     #[arg(long, default_value = "ffmpeg")]
     ffmpeg: String,
@@ -1513,8 +1519,23 @@ fn decoder_command(
     command
 }
 
+/// The `-ss` and `-t` input options that cut the audio to the frames of `range`. The wind filter and the encoder use
+/// them both, thus they cut the same audio.
+fn audio_range(probe: &Probe, range: FrameRange) -> Vec<String> {
+    match range.is_part_of(probe) {
+        true => vec![
+            "-ss".into(),
+            format!("{:.6}", range.first as f64 / probe.fps),
+            "-t".into(),
+            format!("{:.6}", range.count as f64 / probe.fps),
+        ],
+        false => Vec::new(),
+    }
+}
+
 /// The encoder: raw stitched frames from the pipe (input 0), the audio and the metadata from the .insv
-/// (input 1).
+/// (input 1), and the filtered audio (`audio`, input 2) when there is one.
+#[allow(clippy::too_many_arguments)]
 fn encoder_command(
     options: &VideoOptions,
     probe: &Probe,
@@ -1523,6 +1544,7 @@ fn encoder_command(
     input: &Path,
     stitched: &Path,
     range: FrameRange,
+    audio: Option<&Path>,
 ) -> Command {
     // A flat Bullet Time view shows each frame at 29.97 fps, as the Studio export (slow motion).
     let rate = if flat.is_some() {
@@ -1539,18 +1561,17 @@ fn encoder_command(
         .args(&probe.colour_args)
         .args(["-i", "pipe:0"]);
     // The audio of the same range. ffmpeg cuts the copied audio at the packets (approximately 21 ms).
-    if range.is_part_of(probe) {
-        command.args([
-            "-ss",
-            &format!("{:.6}", range.first as f64 / probe.fps),
-            "-t",
-            &format!("{:.6}", range.count as f64 / probe.fps),
-        ]);
-    }
     command
+        .args(audio_range(probe, range))
         .arg("-i")
-        .arg(ffmpeg_file(input))
-        .args(["-map", "0:v:0"]);
+        .arg(ffmpeg_file(input));
+    // The filtered audio (input 2) is already cut to the range.
+    if let Some(audio) = audio {
+        command
+            .args(["-f", "f32le", "-ar", "48000", "-ac", "2", "-i"])
+            .arg(ffmpeg_file(audio));
+    }
+    command.args(["-map", "0:v:0"]);
     let mut filters = Vec::new();
     // The view of the stitched frame, which looks along the stick (see `BULLET_TIME_VIEW`).
     if let Some((w, h)) = flat {
@@ -1576,10 +1597,11 @@ fn encoder_command(
             command.args(["-vf", &filters.join(",")]);
         }
     }
-    match flat {
+    match (flat, audio) {
         // The audio does not fit the slow motion.
-        Some(_) => command.arg("-an"),
-        None => command.args(["-map", "1:a?", "-c:a", "copy"]),
+        (Some(_), _) => command.arg("-an"),
+        (None, Some(_)) => command.args(["-map", "2:a", "-c:a", "aac", "-b:a", "128k"]),
+        (None, None) => command.args(["-map", "1:a?", "-c:a", "copy"]),
     };
     command
         // The global metadata (for example creation_time) of the .insv. ffmpeg copies it from input 0 only.
@@ -1777,6 +1799,18 @@ fn video(
         let flow_pool = rayon::ThreadPoolBuilder::new()
             .num_threads(flow_threads)
             .build()?;
+        let audio = folder.join("audio.f32");
+        let filtered = options.wind_filter
+            && wind_filter::filter(
+                &options.ffmpeg,
+                &options.ffprobe,
+                input,
+                &audio_range(&probe, range),
+                &audio,
+            )?;
+        if options.wind_filter && !filtered {
+            eprintln!("insta360-stitch: the video has no audio: no wind filter");
+        }
         let mut decoder = decoder_command(options, &probe, lens_size, band, input, range)
             .stdout(Stdio::piped())
             .spawn()
@@ -1789,6 +1823,7 @@ fn video(
             input,
             &stitched,
             range,
+            filtered.then_some(audio.as_path()),
         )
         .stdin(Stdio::piped())
         .spawn()
@@ -2462,6 +2497,7 @@ mod tests {
             Path::new("in.insv"),
             Path::new("out.mp4"),
             FrameRange::whole(&probe),
+            None,
         )
         .get_args()
         .map(|a| a.to_string_lossy().into_owned())
@@ -2513,6 +2549,7 @@ mod tests {
             bullet_time_view: false,
             denoise: false,
             denoise_strength: None,
+            wind_filter: false,
             start: None,
             end: None,
             no_camera_trim: false,
@@ -2833,6 +2870,7 @@ mod tests {
             Path::new("in.insv"),
             Path::new("out.mp4"),
             FrameRange::whole(&probe),
+            None,
         );
         let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy()).collect();
         let at = |value: &str| args.iter().position(|a| a == value).unwrap();
@@ -2848,6 +2886,53 @@ mod tests {
         assert!(!args.iter().any(|a| a == "-shortest"), "{args:?}");
         // The output is the last argument, as a file: a folder name with "-" first is not an option.
         assert_eq!(args.last().unwrap(), "file:out.mp4");
+    }
+
+    #[test]
+    fn the_encoder_encodes_the_filtered_audio_of_input_2_as_aac() {
+        let line = "width=64|height=64|r_frame_rate=24/1|nb_frames=240|color_range=pc\n";
+        let probe = parse_probe(&line.repeat(2)).unwrap();
+        let range = FrameRange {
+            first: 48,
+            count: 24,
+            repeat_last: 0,
+        };
+        let args: Vec<String> = encoder_command(
+            &test_video_options(),
+            &probe,
+            (128, 64),
+            None,
+            Path::new("in.insv"),
+            Path::new("out.mp4"),
+            range,
+            Some(Path::new("audio.f32")),
+        )
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+        let has = |words: &[&str]| args.windows(words.len()).any(|w| w == words);
+        let at = |value: &str| args.iter().position(|a| a == value).unwrap();
+        // The filtered audio is already cut: only the .insv gets the range.
+        assert!(has(&[
+            "-f",
+            "f32le",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            "-i",
+            "file:audio.f32"
+        ]));
+        assert_eq!(args.iter().filter(|a| *a == "-ss").count(), 1);
+        assert!(at("-ss") < at("file:in.insv"), "{args:?}");
+        assert!(
+            at("file:in.insv") < at("file:audio.f32") && at("file:audio.f32") < at("-map_metadata"),
+            "{args:?}"
+        );
+        assert_eq!(args[at("-map_metadata") + 1], "1");
+        assert!(has(&["-map", "0:v:0"]) && at("file:audio.f32") < at("0:v:0"));
+        assert!(has(&["-map", "2:a", "-c:a", "aac", "-b:a", "128k"]));
+        assert!(!args.iter().any(|a| a == "1:a?" || a == "copy"), "{args:?}");
     }
 
     #[test]
@@ -2958,6 +3043,7 @@ mod tests {
             Path::new("in.insv"),
             Path::new("out.mp4"),
             range,
+            None,
         ));
         let at = |value: &str| encoder.iter().position(|a| a == value).unwrap();
         assert_eq!(encoder[at("-ss") + 1], "2.000000");
@@ -2981,6 +3067,7 @@ mod tests {
             Path::new("in.insv"),
             Path::new("out.mp4"),
             repeat,
+            None,
         ));
         let at = |value: &str| encoder.iter().position(|a| a == value).unwrap();
         assert_eq!(encoder[at("-vf") + 1], "tpad=stop=1:stop_mode=clone");
@@ -2995,6 +3082,7 @@ mod tests {
             Path::new("in.insv"),
             Path::new("out.mp4"),
             repeat,
+            None,
         ));
         assert_eq!(
             encoder.iter().filter(|a| *a == "-vf").count(),
@@ -3033,6 +3121,7 @@ mod tests {
                 Path::new("in.insv"),
                 Path::new("out.mp4"),
                 repeat,
+                None,
             ));
             for args in expected {
                 assert!(
