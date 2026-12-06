@@ -382,6 +382,8 @@ library feature `wind-filter`): the Windows program is 28 MB in place of 8 MB.
   34 s of audio took 1.5 s (approximately 22 times faster than real time, with the load of the model).
 - If the file has no audio, the CLI writes a message, and the video has no audio.
 - `--wind-filter` does not go with `--bullet-time-view`: that view has no audio.
+- The CLI for Windows on ARM has no wind filter: tract does not build for that target. There, `--wind-filter` gives
+  an error.
 
 ### Anti-flicker
 

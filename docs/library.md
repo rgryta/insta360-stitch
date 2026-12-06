@@ -31,8 +31,9 @@ at 48 kHz, as 32-bit floats in little-endian byte order (`CHANNELS`, `SAMPLE_RAT
 and the same number of samples, at the same times. The function returns the number of samples of each channel. The
 model is 8 MB, and its inference code (tract) adds approximately 20 MB to a program (12 MB when tract is built for
 size, as the release profile of this repository does: `opt-level = "s"` for the tract packages). The CLI uses this
-feature for `--wind-filter`. The packages for Node.js, Python, Kotlin and Java do not have it. The result is not the same as the
-wind filter of Insta360 Studio.
+feature for `--wind-filter`. The packages for Node.js, Python, Kotlin and Java do not have it. The feature does not
+build for Windows on ARM (tract needs a GNU assembler there). The result is not the same as the wind filter of
+Insta360 Studio.
 
 The main entry points: `read_trailer` reads the trailer from a seekable source, and `Stitcher::new` makes the stitcher.
 Then use `Stitcher::photo`, `photo_into` or `photo_bands` for a photo, `Stitcher::frame_stitcher` for a stabilized

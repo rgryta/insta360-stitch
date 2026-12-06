@@ -8,7 +8,6 @@ use std::sync::mpsc::{channel, sync_channel, Receiver, RecvError, SendError, Sen
 use clap::{Parser, Subcommand, ValueEnum};
 use image::{ImageFormat, ImageReader};
 use insta360_stitch::math::{apply, cross, dot, mul, norm, normalize, transpose, Mat3, IDENTITY};
-use insta360_stitch::wind_filter::{CHANNELS, SAMPLE_RATE};
 #[cfg(feature = "gpu")]
 use insta360_stitch::GpuStitcher;
 use insta360_stitch::{
@@ -22,7 +21,25 @@ use jpeg_encoder::{rgb_to_ycbcr, Encoder, ImageBuffer, JpegColorType};
 
 mod bullet_time_cut;
 use bullet_time_cut::bullet_time_cut;
+#[cfg(not(all(windows, target_arch = "aarch64")))]
 mod wind_filter;
+/// tract does not build for Windows on ARM: this build has no wind filter.
+#[cfg(all(windows, target_arch = "aarch64"))]
+mod wind_filter {
+    pub const CHANNELS: usize = 2;
+    pub const SAMPLE_RATE: usize = 48000;
+
+    pub fn filter(
+        _: &str,
+        _: &str,
+        _: &std::path::Path,
+        _: &[String],
+        _: &std::path::Path,
+    ) -> crate::Result<bool> {
+        Err("the CLI for Windows on ARM has no wind filter".into())
+    }
+}
+use wind_filter::{CHANNELS, SAMPLE_RATE};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 

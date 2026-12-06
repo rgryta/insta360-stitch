@@ -104,6 +104,8 @@ fn a_video_stitches_with_ffmpeg_and_keeps_its_filters_with_a_filter_of_the_user(
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+// The CLI for Windows on ARM has no wind filter.
+#[cfg(not(all(windows, target_arch = "aarch64")))]
 #[test]
 fn the_wind_filter_gives_aac_stereo_audio_at_48_khz() {
     if !has("ffmpeg") || !has("ffprobe") {

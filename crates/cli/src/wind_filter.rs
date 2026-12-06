@@ -5,7 +5,8 @@ use std::io::BufWriter;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use insta360_stitch::wind_filter::{filter_audio, CHANNELS, SAMPLE_RATE};
+use insta360_stitch::wind_filter::filter_audio;
+pub use insta360_stitch::wind_filter::{CHANNELS, SAMPLE_RATE};
 
 use crate::{ffmpeg_file, Result};
 
