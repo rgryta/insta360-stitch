@@ -5,13 +5,31 @@ seekable source and stitches decoded pixels. For a stabilized video, `FrameStitc
 each decoded frame with its own rotation (Rust and the CLI only for now). The core also makes
 remap planes that you give to your own ffmpeg, for a video without stabilization. The Node.js and
 Python packages have only the remap planes for now. The `Denoiser` filters the noise of stitched
-video frames, in every language except iOS. Thus, the core stays small, and your
+video frames. It is in all packages, but not in the iOS library. Thus, the core stays small, and your
 application keeps its image pipeline and its transcode settings. The `Denoiser` runs on the GPU when there is
-one, with the same bytes as on the processor. To use the processor, give the GPU option `off` (see
+one, with the same bytes as on the processor. In Rust, this needs the feature `gpu` (see [Rust](#rust)). The packages
+for Node.js, Python, Kotlin and Java have it. To use the processor, give the GPU option `off` (see
 [The GPU option](#the-gpu-option)) or set the environment variable `INSTA360_STITCH_NO_GPU`. The read-only property `gpu` gives the name of the GPU, or null when the processor filters
 the frames. Then `gpuReason` (Python: `gpu_reason`) gives the reason: no GPU, a GPU that cannot do it (for example
-too few storage buffers), the GPU option `off`, or `INSTA360_STITCH_NO_GPU`. The full photo stitch also runs on the GPU when there is one;
+too few storage buffers), the GPU option `off`, `INSTA360_STITCH_NO_GPU`, or, in Rust, a build without the feature `gpu`. The full photo stitch also runs on the GPU when there is one;
 see [Photo stitch on the GPU](#photo-stitch-on-the-gpu).
+
+## Rust
+
+```sh
+cargo add insta360-stitch                  # The processor only
+cargo add insta360-stitch --features gpu   # Also the GPU
+```
+
+The core needs Rust 1.88 or later. The default feature `parallel` uses all processor cores (rayon). The feature `gpu`
+adds the GPU path (wgpu with Vulkan, DirectX 12 or Metal). Without it, `GpuStitcher`, `GpuPhoto` and `GpuVideo` do
+not exist, and the GPU option has no effect.
+
+The main entry points: `read_trailer` reads the trailer from a seekable source, and `Stitcher::new` makes the stitcher.
+Then use `Stitcher::photo`, `photo_into` or `photo_bands` for a photo, `Stitcher::frame_stitcher` for a stabilized
+video, and `Stitcher::video_maps` for the remap planes. The Rust library also has functions that the packages do not
+have: the merge of an HDR bracket (`merge_bracket`), the GPS track (`gps_track`, `gpx`) and the camera preview
+(`read_preview`, `preview_rgb`). See the API documentation on docs.rs.
 
 ## Node.js
 
@@ -49,6 +67,10 @@ temporary file next to the output and renames it. Thus, after an error, the outp
 
 Each stitch uses one thread of the libuv thread pool until it is complete. The pool has 4 threads.
 To make it larger, set `UV_THREADPOOL_SIZE`.
+
+The package needs Node.js 18 or later. Other members of `Insta360File`: `localTime`, `offsetState`, `isPureVideo` and
+`iso`. `videoMaps` has an optional third argument, the output width (a multiple of 4, at most 16384). The module also
+has `cameraUtcOffsetMinutes(localTime, utcUnixSeconds)`. A `Denoiser` has `frameBytes`, the size of one frame.
 
 ### Denoise
 
@@ -95,7 +117,7 @@ Image.frombytes("RGB", source.size, stitched).save("out.jpg", quality=95)
 ```
 
 Each heavy operation also has an async form: `Insta360File.open_async`, `stitch_photo_async`,
-`stitch_photo_band_async`, `video_maps_async` and `add_spherical_metadata_async`. These are native
+`stitch_photo_band_async`, `preview_async`, `video_maps_async` and `add_spherical_metadata_async`. These are native
 coroutines. They do the work on a different thread, thus the event loop does not wait:
 
 ```python
@@ -109,13 +131,18 @@ its thread, and the result is not used. Do not change its input buffer until tha
 
 The sync forms release the GIL. Thus, you can also use them from many threads at the same time.
 
-The Python package supports free-threaded Python 3.14t and later. In free-threaded Python, the
-module does not turn the GIL on. Free-threaded Python 3.13t is not supported, because PyO3 does not
+The Python package has a wheel for the free-threaded Python 3.14t. For a later free-threaded version, build the
+package from the source code. In free-threaded Python, the module does not turn the GIL on. Free-threaded Python 3.13t is not supported, because PyO3 does not
 support it. For all other Python versions from 3.11, one `abi3` wheel is sufficient.
 
 The stitch functions of the Python package accept `bytes`, `bytearray`, `memoryview` and C-contiguous
 `uint8` arrays, for example NumPy arrays. They read the data without a copy. Do not change the data
 while the function runs.
+
+Other members of `Insta360File`: `preview()` and `preview_size` (the small preview of the camera), `local_time`,
+`offset_state`, `is_pure_video` and `iso`. `video_maps` gives a dict with the keys `width`, `height`, `x0`, `y0`,
+`x1`, `y1` and `mask`; give the planes to ffmpeg with `FFMPEG_FILTER`. The module also has
+`camera_utc_offset_minutes(local_time, utc_unix_seconds)`. A `Denoiser` has `frame_bytes`, the size of one frame.
 
 ### Denoise
 
@@ -188,7 +215,7 @@ returns only when the native work is complete. A `cancel()` of a Java future doe
 Android apps often have a `content://` URI and no file path. Open the file from its descriptor. The library keeps its
 own duplicate of the descriptor, thus you can close yours after `open`. The library does not move the file position of
 the descriptor, thus you can also decode the image from the same descriptor. The file must allow random access: a
-descriptor of a pipe gives `IOException`.
+descriptor of a pipe gives `Insta360UnsupportedException`, because the library cannot find the trailer.
 
 ```kotlin
 val file = contentResolver.openFileDescriptor(uri, "r")!!.use { Insta360File.open(it) }
@@ -216,8 +243,10 @@ FileOutputStream(output).use { stitched.compress(Bitmap.CompressFormat.JPEG, 95,
 The source must be an opaque `ARGB_8888` software bitmap. A different config, a `HARDWARE` bitmap and a recycled bitmap
 give `IllegalArgumentException`. A full-resolution X5 photo (11904 x 5952) needs approximately 570 MB of native memory:
 the source bitmap (271 MB), the output bitmap (271 MB) and the work memory of the stitch. In an Android 16 emulator
-with 2 GB of memory, the stitch of such a photo took 8.5 s. On a Pixel 7 (Android 17), it took 14.9 s, and the peak
-native heap was 570 MB. The pixels of a bitmap are not on the Java heap, thus the
+with 2 GB of memory, the stitch of such a photo on the processor took 8.5 s. On a Pixel 7 (Android 17), the stitch
+takes approximately 3 s on the GPU and 11 s on the processor. On the processor, the peak native heap was 570 MB.
+On the GPU, the stitch needs approximately 212 MB more (see [Photo stitch on the GPU](#photo-stitch-on-the-gpu)).
+The row stride of the source bitmap must be its width x 4, else the call gives `IllegalArgumentException`. The pixels of a bitmap are not on the Java heap, thus the
 heap limit of the app does not apply to them.
 
 ### Denoise
@@ -247,7 +276,7 @@ many frames on the Java heap can be stopped by the low-memory killer.
 
 Insta360 Studio sets the filter from the recording mode, the frame size and the ISO. `file.denoiseSettings(lensSize,
 fps)` gives the same setting (`lensSize` is the width of a lens stream of the file), as the CLI uses it. Give it as
-the fourth argument; the third argument (the strength) then multiplies it. The denoiser is on the JVM and Android.
+the fourth argument; the third argument (the strength) then multiplies it.
 When `file.studioDenoises` is `false`, the camera chip already filtered the video in time, and Studio does not denoise
 it (the CLI then does not filter).
 
@@ -259,11 +288,21 @@ val denoiser = Denoiser(7680, 3840, 1f, settings)
 `file.iso` (an `Int`, in Java an `Integer`) is the ISO that was set by hand, or null for automatic exposure. It is on
 iOS too.
 
+Other members of `Insta360File`: `localTime`, `offsetState`, `isPureVideo`, `previewSize` and `preview()`. The module
+also has `cameraUtcOffsetMinutes(localTime, utcUnixSeconds)`. `Insta360UnsupportedException.reason` gives the
+reason. `photoGpu`, `photoGpuReason` and `denoiseSettings` are only on the JVM and Android, thus common
+(multiplatform) code cannot use them.
+
+The jar needs Java 21 or later. The Android library needs Android 16 (API level 36) or later. Its native libraries
+are for arm64-v8a and x86_64, aligned to 16 KB pages.
+
 ## Java
 
 Maven and plain Java projects use the JVM artifact `eu.gryta:insta360-stitch-jvm`. Each slow operation has a blocking
-form and a `CompletableFuture` form. The future forms run on a shared thread pool, or on the `Executor` that you give
-as the last argument.
+form and a `CompletableFuture` form. The future forms run on a shared thread pool, or on the `Executor` that you give.
+The executor is the last argument, except for `openAsync(path, executor, gpu)` and
+`Denoiser.createAsync(width, height, strength, settings, executor, gpu)`: there, the GPU option comes after it. The
+Java forms also include `previewAsync` and `Insta360Stitch.addSphericalMetadataAsync`.
 
 ```java
 import eu.gryta.insta360stitch.Insta360File;
@@ -306,8 +345,8 @@ start Java with `--enable-native-access=ALL-UNNAMED`. If the temporary folder is
 
 To keep less of the output in memory, stitch a photo in bands of rows: `stitch_photo_band` or
 `Stitcher::photo_bands` in Rust, `stitchPhotoBand` in Node.js, Kotlin and Java, or `stitch_photo_band` in Python. Each
-band call also lets you show progress. The CLI stitches 64 rows at a time and gives them directly
-to the JPEG encoder.
+band call also lets you show progress. The CLI stitches 64 rows at a time on the processor (256 rows on the GPU) and
+gives them directly to the JPEG encoder.
 
 The colour fusion and the seam flow use the full photo, thus they are calculated one time for each
 photo. In Rust, make a `PhotoSeam` one time and give it to `stitch_photo_band_with` for each band
@@ -340,7 +379,8 @@ on the file (for the full photos) and on the `Denoiser`:
 | Rust | `Stitcher::new(trailer).with_gpu(GpuMode::Off)` | `Denoiser::with_gpu(width, height, strength, settings, GpuMode::Off)` |
 | Node.js | `Insta360File.open(path, 'off')` | `new Denoiser(width, height, strength, settings, 'off')`, `Denoiser.create(...)` |
 | Python | `Insta360File(path, gpu="off")`, `open_async(path, gpu="off")` | `Denoiser(width, height, gpu="off")` |
-| Kotlin, Java | `Insta360File.open(path, GpuMode.OFF)` (also the `ParcelFileDescriptor` and async forms) | `Denoiser(width, height, gpu = GpuMode.OFF)`, `Denoiser.create(...)` |
+| Kotlin | `Insta360File.open(path, GpuMode.OFF)` (also the `ParcelFileDescriptor` and async forms) | `Denoiser(width, height, gpu = GpuMode.OFF)`, `Denoiser.create(...)` |
+| Java | `Insta360File.open(path, GpuMode.OFF)`, `Insta360File.openAsync(path, executor, GpuMode.OFF)` | `new Denoiser(width, height, 1f, null, GpuMode.OFF)` |
 
 A value other than `auto` or `off` is an invalid argument (Python: `ValueError`). On iOS, the processor always does
 the work.
@@ -351,7 +391,7 @@ model and the seam, and call `stitch_band` on the result for each band. After `u
 photo again, thus you can release it.
 
 `GpuStitcher::new()` and `upload` give `Error::Unsupported` with the reason when the GPU cannot do it: no GPU, a
-software adapter, `INSTA360_STITCH_NO_GPU`, a photo that is not RGB or opaque RGBA (an RGBA photo with all alpha values 255), a photo with an odd height, or a lens larger than
+software adapter, `INSTA360_STITCH_NO_GPU`, a lens model without the seam blend, a photo that is not RGB or opaque RGBA (an RGBA photo with all alpha values 255), a photo with an odd height, or a lens larger than
 the buffers of the GPU. Then use `stitch_photo_band_with`.
 
 The GPU calculates in 32-bit floating point numbers, thus a pixel can be different from the processor stitch by 1 or
@@ -381,20 +421,25 @@ frame, the output frame and two read buffers (approximately 180 MB at 8K).
 
 ## Errors
 
-Each API has three types of error:
+Each API has three types of error, and an internal error:
 
 - **Unsupported**: The library cannot stitch the file, because of the camera, the lens accessory
   or the trailer layout. A retry will not help. Show the preview from the camera instead.
 - **I/O**: A read operation failed, or it gave fewer bytes than necessary. A retry can help.
 - **Invalid argument**: The calling code gave a wrong value, for example a buffer of the wrong size
   or a band outside the photo. Correct the calling code.
+- **Internal error**: A bug in the library. Report it as an issue. Node.js: the message starts with `internal error:`.
+  Python: `RuntimeError`. Kotlin and Java: `IllegalStateException`.
 
 | | Unsupported | I/O | Invalid argument |
 |---|---|---|---|
 | Node.js (message starts with) | `unsupported:` | `i/o error:` | `invalid argument:` |
 | Python | `UnsupportedError` | `OSError` | `ValueError` |
 | Rust | `Error::Unsupported` | `Error::Io` | `Error::InvalidArgument` |
-| Kotlin and Java | `Insta360UnsupportedException` | `java.io.IOException` | `IllegalArgumentException` |
+| Kotlin and Java | `Insta360UnsupportedException` | `eu.gryta.insta360stitch.IOException` (`java.io.IOException` on the JVM and Android) | `IllegalArgumentException` |
+
+Kotlin and Java also throw `IllegalStateException` for a call after `close()` and for a call to a `Denoiser` during
+another call.
 
 In Python, `UnsupportedError` is also a `ValueError`. Thus, catch `UnsupportedError` before
 `ValueError`.
@@ -415,6 +460,7 @@ Then the library gives "unsupported", because it cannot find the trailer.
 
 Before each release, the release workflow tests the CLI, the Node.js package, the Python package and the
 Kotlin and Java library on each platform in the table: the jar on each desktop platform, the Android library in an
-Android 16 emulator, and the iOS library in the iOS simulator. The release builds for Linux use glibc 2.17. Thus, they also run on older
+Android 16 emulator, and the iOS library in the iOS simulator. The Python wheels are `abi3` wheels for Python 3.11 and
+later, and separate wheels for the free-threaded Python 3.14t. There is no source package on PyPI. The release builds for Linux use glibc 2.17. Thus, they also run on older
 distributions, for example Debian. For a different platform, build the package from the source
 code. You need a Rust toolchain for this.

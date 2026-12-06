@@ -4,7 +4,7 @@
 //! calibration if the file has it: a unified (MEI) projection with 13 distortion terms for each lens.
 //! Without v6, it uses the first calibration: the radius, center and rotation of each lens, and a fourth-degree
 //! polynomial for each lens type that changes the angle to a radius.
-//! At the seam, an S-curve blends the two lenses across 18 degrees. The blend is narrower near the nadir.
+//! At the seam, a linear ramp of 6 degrees blends the two lenses. The ramp is wider near the nadir.
 //! We compared all constants with exports from Insta360 Studio.
 
 use crate::blend::{template_weight_camera, Blend};
