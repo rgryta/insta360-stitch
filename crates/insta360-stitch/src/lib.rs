@@ -41,6 +41,8 @@ mod stitch;
 mod trailer;
 mod varref;
 mod video;
+#[cfg(feature = "wind-filter")]
+pub mod wind_filter;
 
 pub use clock::{camera_utc_offset_minutes, wall_clock_seconds};
 pub use denoise::{

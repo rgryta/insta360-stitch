@@ -10,7 +10,7 @@ There is one Rust core. You can use it in these ways:
 
 | Package | Installation | Use |
 |---|---|---|
-| CLI | Release binaries, `cargo install insta360-stitch-cli` | Stitch files manually or in scripts |
+| CLI | Release binaries, `cargo install --locked insta360-stitch-cli` | Stitch files manually or in scripts |
 | Node.js | `npm i @cradgear/insta360-stitch` | Applications, for example [Immich](https://immich.app) |
 | Python | `pip install insta360-stitch` or `uv add insta360-stitch` | Scripts and photo tools |
 | Kotlin / Java | Gradle: `eu.gryta:insta360-stitch`, Maven: `eu.gryta:insta360-stitch-jvm` | Android, JVM and iOS (Kotlin) applications |
@@ -48,8 +48,8 @@ The `video` command needs `ffmpeg` and `ffprobe`. Put them on the `PATH`, or giv
 - It removes the start and the end that the camera marks for a cut (the camera trim). Use `--no-camera-trim` to keep
   all frames.
 
-The CLI also merges HDR brackets, writes the flat view of a Bullet Time clip, filters the noise (`--denoise`) and
-stitches a part of a video (`--start`, `--end`). See [CLI](https://github.com/rgryta/insta360-stitch/blob/main/docs/cli.md).
+The CLI also merges HDR brackets, writes the flat view of a Bullet Time clip, filters the noise (`--denoise`),
+filters the wind noise of the audio (`--wind-filter`) and stitches a part of a video (`--start`, `--end`). See [CLI](https://github.com/rgryta/insta360-stitch/blob/main/docs/cli.md).
 
 ```js
 import { Insta360File } from '@cradgear/insta360-stitch';

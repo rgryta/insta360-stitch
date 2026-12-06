@@ -303,7 +303,8 @@ slowed down 8 times for 240 fps and 4 times for 120 fps). Thus, the first and th
 CLI writes the cut on the error output. `--start`, `--end` and `--no-camera-trim` change it as for the camera trim.
 
 - The decoder seeks to the start, and it stops after the last frame of the range.
-- The audio gets the same range. The CLI copies it, thus ffmpeg cuts it at a packet (approximately 21 ms).
+- The audio gets the same range. The CLI copies it, thus ffmpeg cuts it at a packet (approximately 21 ms). With
+  `--wind-filter`, ffmpeg decodes the audio, thus it cuts the audio at the sample.
 - The motion sensor data of the whole video is still read. At the start and the end of the range, the seam flow
   and the denoise have fewer frames beside a frame.
 
@@ -356,6 +357,34 @@ with the types 1 (off) and 4 (`PUREVIDEO`), and no clip with type 2.
 - It needs approximately 7 frames of memory, on the processor and on the GPU. On the processor it is slow at 8K: on
   12 cores, 63 frames of 8K took 13 s without the filter and 27 s with it. The CLI uses the threads of `--threads`.
 
+### Wind filter
+
+By default, the CLI copies the audio. Use `--wind-filter` to filter the wind noise of the audio with the public
+DeepFilterNet3 model (see `NOTICE`). The model (8 MB) and its inference code (tract) are part of the CLI (the
+library feature `wind-filter`): the Windows program is 28 MB in place of 8 MB.
+
+- ffmpeg decodes the first audio stream to 2 channels at 48 kHz. ffmpeg mixes a stream with a different number of
+  channels to 2 channels. The output has no other audio streams. The X5 records one stereo stream at 48 kHz.
+- The filter writes the filtered audio to `audio.f32` in the work folder: 384 kB for each second of audio (1.4 GB for
+  each hour). The encoder encodes it as AAC at 256 kbit/s, 48 kHz, 2 channels. The Insta360 Studio export uses
+  128 kbit/s. The X5 records AAC at approximately 190 kbit/s, thus this second encode loses some quality. On 3 clips,
+  the difference to the filtered audio (signal-to-noise ratio of the samples) was 20 to 29 dB at 128 kbit/s, 32 to
+  40 dB at 192 kbit/s, 39 to 44 dB at 256 kbit/s, and not better at 320 kbit/s.
+- The result is not the same as the Studio export: Studio uses its own model, with different weights. The filter
+  changes only the frequencies below 200 Hz, and it removes at most 7 dB there (it mixes the input back in at this
+  level). We compared 8 clips (14 s to 6 min) with their Studio exports in 5 bands (20 to 100, 100 to 300, 300 to
+  1000, 1000 to 4000 and 4000 to 16000 Hz). Studio lowers 20 to 100 Hz by 2 to 9 dB, and on two clips that we
+  recorded while walking, also the higher bands by up to 5 dB. With these two values, the sum of the squared
+  differences to Studio (in dB) is 85, without the filter 397, and with the model on all frequencies at least 216.
+- DeepFilterNet3 is a model for speech. Below 200 Hz, it can also lower the bass of music and the sound of the
+  place.
+- The filter runs before the stitch, on one processor thread, and the CLI writes its time. On a desktop computer,
+  34 s of audio took 1.5 s (approximately 22 times faster than real time, with the load of the model).
+- If the file has no audio, the CLI writes a message, and the video has no audio.
+- `--wind-filter` does not go with `--bullet-time-view`: that view has no audio.
+- The CLI for Windows on ARM has no wind filter: tract does not build for that target. There, `--wind-filter` gives
+  an error.
+
 ### Anti-flicker
 
 The library does not have the anti-flicker option of Insta360 Studio. The filter of Studio aligns the frames with a
@@ -384,7 +413,8 @@ and the colour tags (the X5 records full range, BT.709).
 
 The tool writes its temporary files in a folder next to the output, not in the system temporary
 folder. That folder can be in memory, and a long 8K video can be larger than the memory. Thus,
-make sure that the output folder has space for approximately two times the size of the video.
+make sure that the output folder has space for approximately two times the size of the video (and, with
+`--wind-filter`, 384 kB for each second of audio).
 
 ### Errors
 
