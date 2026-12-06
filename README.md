@@ -212,18 +212,17 @@ The full `video` command, with the commands of
 | Desktop, NVENC | 5.7K, 60 fps | 8.4 frames/s | 11.6 frames/s | 2.6 GB |
 | Desktop, NVENC | 4K, 120 fps | 9.9 frames/s | 12.8 frames/s | 1.4 GB |
 | Desktop, libx264 (the default) | 8K, 24 fps | 2.5 frames/s | 2.8 frames/s | 11.7 GB |
-| Intel Core 3 N355, VAAPI, `--threads 6`, other services running | 8K, 24 fps | 2.2 frames/s | - | 2.6 GB |
-| Intel Core 3 N355, VAAPI, `--width 1920` | 5.7K, 60 fps | 15 frames/s | - | 0.7 GB |
+| Intel Core 3 N355, VAAPI, `--threads 6`, other services running | 8K, 24 fps | 0.9 to 1.1 frames/s | 3.6 to 4.0 frames/s | 1.9 GB |
+| Intel Core 3 N355, VAAPI, `--width 1920`, other services running | 5.7K, 60 fps | 3.7 to 4.0 frames/s | 6.5 to 7.6 frames/s | 0.6 GB |
 
 At 8K, the stitch is the slowest step. With libx264, the encoder is the slowest step. The seam flow
 of each frame (approximately 0.1 s) runs on two threads at the same time as the stitch of an earlier
 frame. On the desktop with NVENC, an 8K video took 30% more time with the seam flow than with
-`--no-seam-flow` (measured one after the other), and the CLI keeps 3 more decoded frames (130 MB at 8K). The `--width 1920`
-row and the peak memory of the N355 were measured with the lens table of version 0.0.1; the grid
-stitch is faster. The desktop rows were measured on 2026-12-06 (peak memory of the CLI and ffmpeg together, with the
-stitch on the processor). The N355 rows are older. With the stitch on the GPU (the default when
-there is one), 120 frames of 8K take 13 s in place of 18 s on the desktop (NVENC), and approximately 29 s in place
-of 81 to 111 s on the N355 (VAAPI, other services running). See [the CLI documentation](https://github.com/rgryta/insta360-stitch/blob/main/docs/cli.md#video).
+`--no-seam-flow` (measured one after the other), and the CLI keeps 3 more decoded frames (130 MB at 8K). All rows were measured
+on 2026-12-06 (peak memory of the CLI and ffmpeg together, with the stitch on the processor). During the N355 runs, the
+load average was 22 to 28 (the other services and the test). With the stitch on the GPU (the default when
+there is one), 120 frames of 8K take 13 s in place of 18 s on the desktop (NVENC), and 32 to 36 s in place
+of 85 to 97 s on the N355 (VAAPI and QSV, other services running). See [the CLI documentation](https://github.com/rgryta/insta360-stitch/blob/main/docs/cli.md#video).
 
 ## Documentation
 

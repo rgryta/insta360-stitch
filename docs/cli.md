@@ -78,9 +78,9 @@ is the same.
 The command stitches the photo on the GPU when there is one (with Vulkan, DirectX 12 or Metal), and shows the name of
 the GPU. Each pixel is within 2 levels of the stitch on the processor. On a 72 MP photo, the JPEG has a PSNR of 72 dB
 against the processor. With an RTX 4070 Ti and 24 processor threads, the command takes 1.5 s in place of 2.1 s. On an
-Intel N355 with its integrated GPU, it takes 2.5 s in place of 14 to 21 s (on a server with other work). The GPU needs more
-memory, because the photo is on the processor and on the GPU while it goes to the GPU: on the N355, 550 MB in place of
-240 MB (an integrated GPU uses the main memory); on the RTX 4070 Ti, 310 MB in place of 240 MB. Without a GPU, the processor does the stitch, and the command shows the reason. To use
+Intel N355 with its integrated GPU, it takes 3.2 s in place of 10 to 15 s (on a server with other work). The GPU needs more
+memory, because the photo is on the processor and on the GPU while it goes to the GPU: on the N355 and on the RTX 4070 Ti,
+the peak resident memory of the process is 310 MB in place of 240 MB. Without a GPU, the processor does the stitch, and the command shows the reason. To use
 the processor when there is a GPU, use `--gpu off` or set the environment variable `INSTA360_STITCH_NO_GPU` (to any
 value). The command releases the decoded photo when the GPU has it: if the GPU then fails, the command stops with
 the error and does not go back to the processor. Then use `--gpu off`.
@@ -153,9 +153,9 @@ The command stitches the frames on the GPU when there is one (with Vulkan, Direc
 the GPU. The seam flow and the colour fusion solve stay on the processor. On two test clips, 99.96 % of the output
 bytes were the same as the stitch on the processor, and almost all other bytes were different by 1 (3 bytes of 265
 million were different by 3 to 10). On the same GPU, each run gives the same bytes. 120 frames of 8K
-(`--hwaccel auto --encoder hevc_nvenc`) take 13 s in place of 18 s on a desktop with an RTX 4070 Ti, and approximately
-29 s in place of 81 to 111 s on an Intel N355 with its integrated GPU (`--hwaccel vaapi --encoder hevc_qsv`, on a
-server with other work). The process uses more memory: 420 MB in place of 372 MB on the N355, 575 MB in place of 390 MB
+(`--hwaccel auto --encoder hevc_nvenc`) take 13 s in place of 18 s on a desktop with an RTX 4070 Ti, and 32 to 36 s
+in place of 85 to 97 s on an Intel N355 with its integrated GPU (`--hwaccel vaapi --encoder hevc_qsv`, on a
+server with other work). The process uses more memory: 450 MB in place of 370 MB on the N355, 575 MB in place of 390 MB
 on the desktop. The GPU needs an output
 width that is a multiple of 8. Without a GPU, the processor does the stitch, and the command shows the reason. To use
 the processor when there is a GPU, use `--gpu off` or set the environment variable `INSTA360_STITCH_NO_GPU` (to any

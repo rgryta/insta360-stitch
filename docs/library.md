@@ -244,7 +244,7 @@ The source must be an opaque `ARGB_8888` software bitmap. A different config, a 
 give `IllegalArgumentException`. A full-resolution X5 photo (11904 x 5952) needs approximately 570 MB of native memory:
 the source bitmap (271 MB), the output bitmap (271 MB) and the work memory of the stitch. In an Android 16 emulator
 with 2 GB of memory, the stitch of such a photo on the processor took 8.5 s. On a Pixel 7 (Android 17), the stitch
-takes approximately 3 s on the GPU and 11 s on the processor. On the processor, the peak native heap was 570 MB.
+takes approximately 3.3 s on the GPU and 12.5 s on the processor. On the processor, the peak native heap was 570 MB.
 On the GPU, the stitch needs approximately 212 MB more (see [Photo stitch on the GPU](#photo-stitch-on-the-gpu)).
 The row stride of the source bitmap must be its width x 4, else the call gives `IllegalArgumentException`. The pixels of a bitmap are not on the Java heap, thus the
 heap limit of the app does not apply to them.
@@ -396,7 +396,7 @@ the buffers of the GPU. Then use `stitch_photo_band_with`.
 
 The GPU calculates in 32-bit floating point numbers, thus a pixel can be different from the processor stitch by 1 or
 2. A 72 MP photo takes approximately 30 ms on a desktop GPU (1.4 s on 24 processor threads) and 0.5 s on the GPU of an
-Intel N355 (8 to 10 s on its processor). On a Pixel 7 (Mali-G710 GPU), `stitchPhoto` of an Android `Bitmap` takes approximately 3 s (11 s on its processor). The upload of the photo to the GPU takes 70 to 250 ms. The GPU keeps the
+Intel N355 (8 to 10 s on its processor). On a Pixel 7 (Mali-G710 GPU), `stitchPhoto` of an Android `Bitmap` takes approximately 3.3 s (12.5 s on its processor). The upload of the photo to the GPU takes 70 to 250 ms. The GPU keeps the
 photo (212 MB for 72 MP) until you drop the `GpuPhoto`. A GPU that has no separate memory (a laptop, a mini PC or a
 phone) takes this memory from the main memory.
 
