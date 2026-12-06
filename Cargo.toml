@@ -16,3 +16,24 @@ insta360-stitch = { path = "crates/insta360-stitch", version = "0.0.4" }
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# The wind filter is much faster than real time, thus tract is built for size: the CLI is 8 MB smaller, and the
+# filter is approximately 10% slower.
+[profile.release.package.tract-core]
+opt-level = "s"
+[profile.release.package.tract-data]
+opt-level = "s"
+[profile.release.package.tract-linalg]
+opt-level = "s"
+[profile.release.package.tract-nnef]
+opt-level = "s"
+[profile.release.package.tract-hir]
+opt-level = "s"
+[profile.release.package.tract-onnx]
+opt-level = "s"
+[profile.release.package.tract-onnx-opl]
+opt-level = "s"
+[profile.release.package.tract-pulse]
+opt-level = "s"
+[profile.release.package.tract-pulse-opl]
+opt-level = "s"
