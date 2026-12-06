@@ -10,7 +10,7 @@ There is one Rust core. You can use it in these ways:
 
 | Package | Installation | Use |
 |---|---|---|
-| CLI | Release binaries, `cargo install insta360-stitch-cli` | Stitch files manually or in scripts |
+| CLI | Release binaries, `cargo install --locked insta360-stitch-cli` | Stitch files manually or in scripts |
 | Node.js | `npm i @cradgear/insta360-stitch` | Applications, for example [Immich](https://immich.app) |
 | Python | `pip install insta360-stitch` or `uv add insta360-stitch` | Scripts and photo tools |
 | Kotlin / Java | Gradle: `eu.gryta:insta360-stitch`, Maven: `eu.gryta:insta360-stitch-jvm` | Android, JVM and iOS (Kotlin) applications |

@@ -1809,7 +1809,7 @@ fn video(
                 &audio,
             )?;
         if options.wind_filter && !filtered {
-            eprintln!("insta360-stitch: the video has no audio: no wind filter");
+            eprintln!("insta360-stitch: the video has no audio in the range: no wind filter");
         }
         let mut decoder = decoder_command(options, &probe, lens_size, band, input, range)
             .stdout(Stdio::piped())

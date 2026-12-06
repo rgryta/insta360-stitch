@@ -82,8 +82,20 @@ pub fn filter(
         .args(range)
         .arg("-i")
         .arg(ffmpeg_file(input))
+        // A raw stream has no timestamps: aresample fills a gap of the source audio with silence, thus the audio
+        // after it stays in sync with the video.
         .args([
-            "-map", "0:a:0", "-ac", "2", "-ar", "48000", "-f", "f32le", "pipe:1",
+            "-map",
+            "0:a:0",
+            "-af",
+            "aresample=async=1:first_pts=0",
+            "-ac",
+            "2",
+            "-ar",
+            "48000",
+            "-f",
+            "f32le",
+            "pipe:1",
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
