@@ -75,6 +75,8 @@ fn synthetic_insv(name: &str, audio: bool) -> (std::path::PathBuf, std::path::Pa
 }
 
 /// The samples of the first audio stream of `path`: interleaved stereo at 48 kHz.
+// Only the wind filter test uses it, and the CLI for Windows on ARM has no wind filter.
+#[cfg(not(all(windows, target_arch = "aarch64")))]
 fn audio(path: &Path) -> Vec<f32> {
     let out = Command::new("ffmpeg")
         .args(["-v", "error", "-i"])
