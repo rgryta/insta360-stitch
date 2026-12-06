@@ -16,8 +16,18 @@ default = ["parallel"]
 parallel = ["dep:rayon"]
 # The block denoise runs on the GPU when one is there (see the module `denoise`), else on the processor.
 gpu = ["dep:wgpu", "dep:pollster"]
+# The wind filter of the audio (see the module `wind_filter`): the DeepFilterNet3 model (8 MB) and tract.
+wind-filter = ["dep:tract-core", "dep:tract-onnx", "dep:tract-pulse", "dep:realfft", "dep:flate2", "dep:tar", "dep:rust-ini"]
 
 [dependencies]
 rayon = { version = "1", optional = true }
 wgpu = { version = "30", optional = true, default-features = false, features = ["std", "dx12", "metal", "vulkan", "wgsl"] }
 pollster = { version = "1", optional = true }
+# tract 0.23 needs a newer Rust than rust-version.
+tract-core = { version = "0.22", optional = true }
+tract-onnx = { version = "0.22", optional = true }
+tract-pulse = { version = "0.22", optional = true }
+realfft = { version = "3", optional = true }
+flate2 = { version = "1", optional = true }
+tar = { version = "0.4", optional = true }
+rust-ini = { version = "0.21", optional = true }

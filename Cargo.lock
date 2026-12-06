@@ -661,8 +661,15 @@ dependencies = [
 name = "insta360-stitch"
 version = "0.0.4"
 dependencies = [
+ "flate2",
  "pollster",
  "rayon",
+ "realfft",
+ "rust-ini",
+ "tar",
+ "tract-core",
+ "tract-onnx",
+ "tract-pulse",
  "wgpu",
 ]
 
@@ -671,18 +678,11 @@ name = "insta360-stitch-cli"
 version = "0.0.4"
 dependencies = [
  "clap",
- "flate2",
  "image",
  "insta360-stitch",
  "jpeg-encoder",
  "rayon",
- "realfft",
- "rust-ini",
  "serde_json",
- "tar",
- "tract-core",
- "tract-onnx",
- "tract-pulse",
 ]
 
 [[package]]

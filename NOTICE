@@ -47,10 +47,10 @@ or tort (including negligence or otherwise) arising in any way out of
 the use of this software, even if advised of the possibility of such damage.
 ```
 
-`crates/cli/src/wind_filter/df.rs` and `crates/cli/src/wind_filter/tract.rs` are changed parts of libDF
-(`libDF/src/lib.rs` and `libDF/src/tract.rs`), and `crates/cli/models/DeepFilterNet3_onnx.tar.gz` is the
-DeepFilterNet3 model, from DeepFilterNet (https://github.com/Rikorose/DeepFilterNet, commit
-7b14b895fe7fc42cab72b4a4c1e49c982bd6404b). DeepFilterNet is licensed under either of the MIT license (below) or
+`crates/insta360-stitch/src/wind_filter/df.rs` and `crates/insta360-stitch/src/wind_filter/tract.rs` are changed
+parts of libDF (`libDF/src/lib.rs` and `libDF/src/tract.rs`), and
+`crates/insta360-stitch/models/DeepFilterNet3_onnx.tar.gz` is the DeepFilterNet3 model, from DeepFilterNet
+(https://github.com/Rikorose/DeepFilterNet, commit 7b14b895fe7fc42cab72b4a4c1e49c982bd6404b). DeepFilterNet is licensed under either of the MIT license (below) or
 the Apache License, Version 2.0 (the text is in `LICENSE-APACHE`, with "Copyright 2021 Hendrik Schröter"), at your
 option.
 

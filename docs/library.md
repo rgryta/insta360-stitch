@@ -25,6 +25,14 @@ The core needs Rust 1.88 or later. The default feature `parallel` uses all proce
 adds the GPU path (wgpu with Vulkan, DirectX 12 or Metal). Without it, `GpuStitcher`, `GpuPhoto` and `GpuVideo` do
 not exist, and the GPU option has no effect.
 
+The feature `wind-filter` is off by default. It adds the module `wind_filter`: `filter_audio(read, write)` filters
+the wind noise of audio with the public DeepFilterNet3 model (see `NOTICE`). The input is interleaved stereo samples
+at 48 kHz, as 32-bit floats in little-endian byte order (`CHANNELS`, `SAMPLE_RATE`). The output has the same format
+and the same number of samples, at the same times. The function returns the number of samples of each channel. The
+model is 8 MB, and its inference code (tract) adds approximately 20 MB to a program. The CLI uses this feature for
+`--wind-filter`. The packages for Node.js, Python, Kotlin and Java do not have it. The result is not the same as the
+wind filter of Insta360 Studio.
+
 The main entry points: `read_trailer` reads the trailer from a seekable source, and `Stitcher::new` makes the stitcher.
 Then use `Stitcher::photo`, `photo_into` or `photo_bands` for a photo, `Stitcher::frame_stitcher` for a stabilized
 video, and `Stitcher::video_maps` for the remap planes. The Rust library also has functions that the packages do not

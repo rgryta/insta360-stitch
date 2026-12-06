@@ -1,17 +1,17 @@
-//! The wind filter of `video --wind-filter`: the public DeepFilterNet3 model filters the audio of the clip.
+//! The wind filter: the public DeepFilterNet3 model filters the wind noise of stereo audio at 48 kHz. The result is
+//! not the same as the wind filter of Insta360 Studio.
 
 mod df;
 mod tract;
 
-use std::fs::File;
-use std::io::{BufWriter, Read, Write};
-use std::path::Path;
-use std::process::{Command, Stdio};
+use std::io::{Read, Write};
 
 use tract_core::ndarray::Array2;
+use tract_core::prelude::TractError;
 
 use self::tract::{DfParams, DfTract, RuntimeParams};
-use crate::{ffmpeg_file, Result};
+use crate::error::{invalid, unsupported};
+use crate::{Error, Result};
 
 /// The most that the filter attenuates the noise, in dB (the filter mixes the input back in at this level), and the
 /// frequency from which the filter keeps the input. Studio's filter changes the audio mostly below 100 Hz, and the
@@ -20,20 +20,39 @@ use crate::{ffmpeg_file, Result};
 const ATTEN_LIM_DB: f32 = 7.0;
 const KEEP_FROM_HZ: usize = 200;
 const MODEL: &[u8] = include_bytes!("../../models/DeepFilterNet3_onnx.tar.gz");
-const CHANNELS: usize = 2;
-/// The sample rate of the ffmpeg output. The model must have the same rate.
-const RATE: usize = 48000;
+/// The number of channels of the samples of [`filter_audio`].
+pub const CHANNELS: usize = 2;
+/// The sample rate of the samples of [`filter_audio`], in Hz. The model must have the same rate.
+pub const SAMPLE_RATE: usize = 48000;
+
+/// Filters the wind noise of audio. `read` gives interleaved stereo samples ([`CHANNELS`] channels) at
+/// [`SAMPLE_RATE`] Hz, as 32-bit floats in little-endian byte order. The function writes the filtered samples to
+/// `write` in the same format. The output has the same number of samples as the input, at the same times. Returns
+/// the number of samples of each channel.
+///
+/// Each call loads the model again. The input must stop at the end of a sample, else the function gives
+/// [`Error::InvalidArgument`]. An error of the model gives [`Error::Unsupported`].
+pub fn filter_audio(read: impl Read, write: impl Write) -> Result<u64> {
+    let mut model = model(ATTEN_LIM_DB)?;
+    let delay = delay(&model);
+    filter_stream(&mut model, delay, read, write)
+}
+
+/// The model is part of the library, thus a retry will not help.
+fn model_error(error: TractError) -> Error {
+    Error::Unsupported(format!("wind filter: {error:#}"))
+}
 
 fn model(atten_lim_db: f32) -> Result<DfTract> {
     let params = RuntimeParams::default_with_ch(CHANNELS).with_atten_lim(atten_lim_db);
-    let mut model = DfTract::new(DfParams::from_bytes(MODEL)?, &params)?;
+    let mut model = DfTract::new(DfParams::from_bytes(MODEL).map_err(model_error)?, &params)
+        .map_err(model_error)?;
     model.keep_from_bin = KEEP_FROM_HZ * model.fft_size / model.sr;
-    if model.sr != RATE {
-        return Err(format!(
-            "the wind filter model is for {} Hz, not {RATE} Hz",
+    if model.sr != SAMPLE_RATE {
+        return unsupported(format!(
+            "the wind filter model is for {} Hz, not {SAMPLE_RATE} Hz",
             model.sr
-        )
-        .into());
+        ));
     }
     Ok(model)
 }
@@ -41,93 +60,6 @@ fn model(atten_lim_db: f32) -> Result<DfTract> {
 /// The samples for each channel that the output of the model comes after its input: the STFT and the lookahead.
 fn delay(model: &DfTract) -> usize {
     (model.fft_size - model.hop_size) + model.lookahead * model.hop_size
-}
-
-/// Filters the first audio stream of `input` (cut with the `-ss`/`-t` options of `range`) and writes it to `out` as
-/// raw f32le stereo at 48 kHz. Returns false and writes no samples if the file has no audio.
-pub fn filter(
-    ffmpeg: &str,
-    ffprobe: &str,
-    input: &Path,
-    range: &[String],
-    out: &Path,
-) -> Result<bool> {
-    let probe = Command::new(ffprobe)
-        .args([
-            "-v",
-            "error",
-            "-select_streams",
-            "a",
-            "-show_entries",
-            "stream=index",
-        ])
-        .args(["-of", "csv=p=0", "-i"])
-        .arg(ffmpeg_file(input))
-        .output()
-        .map_err(|e| format!("cannot start {ffprobe}: {e}"))?;
-    if !probe.status.success() {
-        return Err(format!(
-            "ffprobe failed: {}",
-            String::from_utf8_lossy(&probe.stderr).trim()
-        )
-        .into());
-    }
-    if probe.stdout.trim_ascii().is_empty() {
-        return Ok(false);
-    }
-    let started = std::time::Instant::now();
-    let mut model = model(ATTEN_LIM_DB)?;
-    let mut decoder = Command::new(ffmpeg)
-        .args(["-v", "error", "-nostdin"])
-        .args(range)
-        .arg("-i")
-        .arg(ffmpeg_file(input))
-        // A raw stream has no timestamps: aresample fills a gap of the source audio with silence, thus the audio
-        // after it stays in sync with the video.
-        .args([
-            "-map",
-            "0:a:0",
-            "-af",
-            "aresample=async=1:first_pts=0",
-            "-ac",
-            "2",
-            "-ar",
-            "48000",
-            "-f",
-            "f32le",
-            "pipe:1",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("cannot start {ffmpeg}: {e}"))?;
-    let samples = match decoder
-        .stdout
-        .take()
-        .ok_or("no ffmpeg output".into())
-        .and_then(|audio| {
-            let delay = delay(&model);
-            filter_stream(&mut model, delay, audio, BufWriter::new(File::create(out)?))
-        }) {
-        Ok(samples) => samples,
-        Err(error) => {
-            decoder.kill().ok();
-            decoder.wait().ok();
-            return Err(error);
-        }
-    };
-    let status = decoder.wait()?;
-    if !status.success() {
-        return Err(format!("the ffmpeg audio decoder exited with {status}").into());
-    }
-    if samples > 0 {
-        eprintln!(
-            "insta360-stitch: wind filter: {:.1} s of audio in {:.1} s",
-            samples as f64 / RATE as f64,
-            started.elapsed().as_secs_f64()
-        );
-    }
-    Ok(samples > 0)
 }
 
 /// Filters interleaved stereo f32le samples from `read` to `write`, one hop of the model at a time. The output has
@@ -154,7 +86,7 @@ fn filter_stream(
             .take((hop * sample_bytes) as u64)
             .read_to_end(&mut bytes)?;
         if bytes.len() % sample_bytes != 0 {
-            return Err("the audio stops in the middle of a sample".into());
+            return invalid("the audio stops in the middle of a sample");
         }
         let samples = bytes.len() / sample_bytes;
         read_samples += samples as u64;
@@ -165,7 +97,9 @@ fn filter_stream(
         for (i, &sample) in bytes.as_chunks().0.iter().enumerate() {
             noisy[[i % CHANNELS, i / CHANNELS]] = f32::from_le_bytes(sample);
         }
-        model.process(noisy.view(), enhanced.view_mut())?;
+        model
+            .process(noisy.view(), enhanced.view_mut())
+            .map_err(model_error)?;
         let first = skip.min(hop);
         skip -= first;
         let last = hop.min(first + (read_samples - written) as usize);

@@ -8,6 +8,7 @@ use std::sync::mpsc::{channel, sync_channel, Receiver, RecvError, SendError, Sen
 use clap::{Parser, Subcommand, ValueEnum};
 use image::{ImageFormat, ImageReader};
 use insta360_stitch::math::{apply, cross, dot, mul, norm, normalize, transpose, Mat3, IDENTITY};
+use insta360_stitch::wind_filter::{CHANNELS, SAMPLE_RATE};
 #[cfg(feature = "gpu")]
 use insta360_stitch::GpuStitcher;
 use insta360_stitch::{
@@ -1567,7 +1568,11 @@ fn encoder_command(
     // The filtered audio (input 2) is already cut to the range.
     if let Some(audio) = audio {
         command
-            .args(["-f", "f32le", "-ar", "48000", "-ac", "2", "-i"])
+            .args(["-f", "f32le", "-ar"])
+            .arg(SAMPLE_RATE.to_string())
+            .arg("-ac")
+            .arg(CHANNELS.to_string())
+            .arg("-i")
             .arg(ffmpeg_file(audio));
     }
     command.args(["-map", "0:v:0"]);

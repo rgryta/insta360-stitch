@@ -360,8 +360,8 @@ with the types 1 (off) and 4 (`PUREVIDEO`), and no clip with type 2.
 ### Wind filter
 
 By default, the CLI copies the audio. Use `--wind-filter` to filter the wind noise of the audio with the public
-DeepFilterNet3 model (see `NOTICE`). The model (8 MB) and its inference code (tract) are part of the CLI: the
-Windows program is 36 MB in place of 8 MB.
+DeepFilterNet3 model (see `NOTICE`). The model (8 MB) and its inference code (tract) are part of the CLI (the
+library feature `wind-filter`): the Windows program is 36 MB in place of 8 MB.
 
 - ffmpeg decodes the first audio stream to 2 channels at 48 kHz. ffmpeg mixes a stream with a different number of
   channels to 2 channels. The output has no other audio streams. The X5 records one stereo stream at 48 kHz.
