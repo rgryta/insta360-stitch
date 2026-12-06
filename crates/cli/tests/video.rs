@@ -26,7 +26,7 @@ fn frames(path: &Path) -> usize {
 }
 
 /// A synthetic .insv in a new folder `name`: two lens streams of 64x64, 6 frames, the trailer of the synthetic photo,
-/// and with `audio` a sine audio stream.
+/// and with `audio` an audio stream: silence for the first half, then a tone.
 fn synthetic_insv(name: &str, audio: bool) -> (std::path::PathBuf, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!("insta360-stitch-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -48,7 +48,8 @@ fn synthetic_insv(name: &str, audio: bool) -> (std::path::PathBuf, std::path::Pa
         ]);
     if audio {
         ffmpeg
-            .args(["-f", "lavfi", "-i", "sine=sample_rate=48000:duration=0.2"])
+            .args(["-f", "lavfi", "-i"])
+            .arg("sine=sample_rate=48000:duration=0.2,volume=volume=0:enable='lt(t,0.1)'")
             .args(["-map", "2", "-c:a", "aac"]);
     }
     let status = ffmpeg
@@ -71,6 +72,25 @@ fn synthetic_insv(name: &str, audio: bool) -> (std::path::PathBuf, std::path::Pa
     let input = dir.join("in.insv");
     std::fs::write(&input, insv).unwrap();
     (dir, input)
+}
+
+/// The samples of the first audio stream of `path`: interleaved stereo at 48 kHz.
+// Only the wind filter test uses it, and the CLI for Windows on ARM has no wind filter.
+#[cfg(not(all(windows, target_arch = "aarch64")))]
+fn audio(path: &Path) -> Vec<f32> {
+    let out = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args(["-map", "0:a:0", "-ac", "2", "-ar", "48000"])
+        .args(["-f", "f32le", "pipe:1"])
+        .output()
+        .unwrap();
+    out.stdout
+        .as_chunks()
+        .0
+        .iter()
+        .map(|&b| f32::from_le_bytes(b))
+        .collect()
 }
 
 #[test]
@@ -129,5 +149,21 @@ fn the_wind_filter_gives_aac_stereo_audio_at_48_khz() {
         .output()
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "aac,48000,2");
+
+    // A time range gets the audio of that range: the second half of the clip has only the tone.
+    let part = dir.join("part.mp4");
+    let status = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+        .args(["video", "--gpu", "off", "--wind-filter", "--start", "0.1"])
+        .arg(&input)
+        .arg(&part)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let samples = audio(&part);
+    let seconds = samples.len() as f64 / 2.0 / 48000.0;
+    assert!((0.05..0.15).contains(&seconds), "{seconds}");
+    let square: f64 = samples.iter().map(|&s| f64::from(s).powi(2)).sum();
+    let rms = (square / samples.len() as f64).sqrt();
+    assert!(rms > 0.03, "{rms}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
