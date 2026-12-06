@@ -366,7 +366,10 @@ Windows program is 36 MB in place of 8 MB.
 - ffmpeg decodes the first audio stream to 2 channels at 48 kHz. ffmpeg mixes a stream with a different number of
   channels to 2 channels. The output has no other audio streams. The X5 records one stereo stream at 48 kHz.
 - The filter writes the filtered audio to `audio.f32` in the work folder: 384 kB for each second of audio (1.4 GB for
-  each hour). The encoder encodes it as AAC at 128 kbit/s, 48 kHz, 2 channels, as the Insta360 Studio export.
+  each hour). The encoder encodes it as AAC at 256 kbit/s, 48 kHz, 2 channels. The Insta360 Studio export uses
+  128 kbit/s. The X5 records AAC at approximately 190 kbit/s, thus this second encode loses some quality. On 3 clips,
+  the difference to the filtered audio (signal-to-noise ratio of the samples) was 20 to 29 dB at 128 kbit/s, 32 to
+  40 dB at 192 kbit/s, 39 to 44 dB at 256 kbit/s, and not better at 320 kbit/s.
 - The result is not the same as the Studio export: Studio uses its own model, with different weights. The filter
   changes only the frequencies below 200 Hz, and it removes at most 7 dB there (it mixes the input back in at this
   level). We compared 8 clips (14 s to 6 min) with their Studio exports in 5 bands (20 to 100, 100 to 300, 300 to

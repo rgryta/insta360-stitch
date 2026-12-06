@@ -176,9 +176,8 @@ struct VideoOptions {
     /// the default grows with it (see docs/cli.md). From more than 0 up to 16
     #[arg(long, requires = "denoise", value_parser = parse_strength)]
     denoise_strength: Option<f32>,
-    /// Filter the wind noise of the audio with the public DeepFilterNet3 model, and encode the audio as AAC 128
-    /// kbit/s, 48 kHz (as the Insta360 Studio export). The filter is not the same as the filter of Studio (it has
-    /// different model weights). Not with `--bullet-time-view` (that view has no audio)
+    /// Filter the wind noise of the audio with the public DeepFilterNet3 model, and encode the audio as AAC 256
+    /// kbit/s, 48 kHz. The filter is not the same as the filter of Studio (it has different model weights). Not with `--bullet-time-view` (that view has no audio)
     #[arg(long, conflicts_with = "bullet_time_view")]
     wind_filter: bool,
     /// The ffmpeg program: a name on the PATH or a path
@@ -1600,7 +1599,8 @@ fn encoder_command(
     match (flat, audio) {
         // The audio does not fit the slow motion.
         (Some(_), _) => command.arg("-an"),
-        (None, Some(_)) => command.args(["-map", "2:a", "-c:a", "aac", "-b:a", "128k"]),
+        // Studio uses 128k. The X5 records approximately 190k: 256k loses less in this second encode.
+        (None, Some(_)) => command.args(["-map", "2:a", "-c:a", "aac", "-b:a", "256k"]),
         (None, None) => command.args(["-map", "1:a?", "-c:a", "copy"]),
     };
     command
@@ -2931,7 +2931,7 @@ mod tests {
         );
         assert_eq!(args[at("-map_metadata") + 1], "1");
         assert!(has(&["-map", "0:v:0"]) && at("file:audio.f32") < at("0:v:0"));
-        assert!(has(&["-map", "2:a", "-c:a", "aac", "-b:a", "128k"]));
+        assert!(has(&["-map", "2:a", "-c:a", "aac", "-b:a", "256k"]));
         assert!(!args.iter().any(|a| a == "1:a?" || a == "copy"), "{args:?}");
     }
 
