@@ -263,6 +263,15 @@ show two times at the seam. Use `--no-seam-flow` to stitch without it: the stitc
 uses less memory. See [Seam flow](../README.md#how-it-works). With `--threads`, the seam flow and the
 colour fusion use 1 or 2 of those threads (with `--threads 1`, the video uses 2 threads).
 
+Insta360 Studio uses a neural network for the seam flow of a video. The CLI has no network. Use
+`--seam-model <FILE>` to supply one as an ONNX file: the network then makes the flow of each frame, in place of
+the DIS flow. [Seam model](seam-model.md) gives the contract of the file and the files that fit.
+
+- The CLI reads and checks the file before it reads the video. A file that does not obey the contract is an error.
+- `--seam-model` does not go with `--no-seam-flow` or `--bullet-time-view`.
+- The CLI for Windows on ARM has no seam model: tract does not build for that target. There, `--seam-model` gives
+  an error.
+
 ### Colour fusion
 
 By default, the CLI matches the colours of the two lenses at the seam, as the Studio export

@@ -122,7 +122,8 @@ The library also stitches these modes. [CLI](cli.md) gives the comparisons with 
 
 ## Not implemented
 
-- The neural seam flow of Studio (#33). The library uses the DIS flow.
+- The neural seam flow of Studio (#33). The library uses the DIS flow. For a video, you can supply a network
+  ([Seam model](seam-model.md)); the library has none.
 - The purple-fringe removal of Studio (#35).
 - The wind filter of the audio (#90). The CLI copies the audio.
 - The anti-flicker filter of Studio (#138).

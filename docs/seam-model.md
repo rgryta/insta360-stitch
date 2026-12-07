@@ -1,0 +1,87 @@
+# Seam model
+
+Insta360 Studio makes the seam flow of a video with a small neural network. This library has no such network. It has
+a slot for one: you supply an ONNX file, and the library uses it for the seam flow of each video frame, in place of
+the DIS flow.
+
+- CLI: `insta360-stitch video --seam-model model.onnx in.insv out.mp4` (see [CLI](cli.md#seam-flow)).
+- Rust: the feature `seam-model`, `SeamModel::open` and `FrameStitcher::with_seam_model` (see
+  [Library](library.md)).
+
+## What file fits the slot
+
+The slot has the interface of the network that Insta360 Studio uses for the seam flow of a video. Thus, two types of
+file fit:
+
+- A network that you train for this interface.
+- The network of your own Insta360 Studio installation, after you convert it to ONNX. This conversion is your own
+  work and your own responsibility. This project does not supply that network, and it does not supply the steps or
+  the tools to get it.
+
+The repository, the releases and the packages contain no network for the slot.
+
+## The contract of the file
+
+All tensors are 32-bit floats. The layout is NCHW (batch, channel, row, column).
+
+| Name | Direction | Shape | Contents |
+|---|---|---|---|
+| `input_0` | input | `[1, 3, 544, 64]` | The grey strip of lens 0: values 0 to 255, the same value in the 3 channels |
+| `input_1` | input | `[1, 3, 544, 64]` | The grey strip of lens 1 |
+| `mask_0` | input | `[1, 1, 544, 64]` | 1 where lens 0 can use the strip pixel, 0 where it cannot, values between them at the border |
+| `mask_1` | input | `[1, 1, 544, 64]` | The same for lens 1 |
+| `flow_f` | output | `[1, 2, 136, 16]` | The flow from lens 0 to lens 1 |
+| `flow_b` | output | `[1, 2, 136, 16]` | The flow from lens 1 to lens 0 |
+
+- A strip shows the seam circle. The 544 rows go along the seam, from -200 to +200 degrees (0 is the zenith, the
+  nadir is in the strip two times). The 64 columns go across the seam, approximately 22 degrees in total, and column 0 is on the
+  side of lens 0.
+- Channel 0 of a flow is u (columns, across the seam). Channel 1 is v (rows, along the seam). The unit is one cell of
+  the output (4 pixels of the input).
+- The same parallax has opposite signs in `flow_f` and `flow_b`. An object near the camera gives a negative u in
+  `flow_f` and a positive u in `flow_b`.
+- The network does its own normalisation of the inputs.
+
+The library checks the file when it opens it:
+
+- The file must have all its data in it. A file with external data is refused.
+- The inputs and outputs must have exactly these six names. The library finds them by name, not by position.
+- Each declared type must be float32. Each declared dimension that is a number must be the one of the table. A
+  dimension with a name is permitted: the library sets it.
+- The outputs must have the shape of the table after the library sets the inputs.
+- If the network gives a value that is not a finite number, the frame is an error and the stitch stops.
+
+The ONNX library is [tract](https://github.com/sonos/tract) 0.22. It supports the common operators of ONNX operator
+sets 9 to 18. If the file has an operator that tract does not have, the library gives an error when it opens the
+file.
+
+## What the library does around the network
+
+These are the steps of Insta360 Studio for a video, as far as we know them:
+
+1. It renders the strip of each lens and reduces it to 64 x 544 pixels (the area resize of OpenCV).
+2. It makes one mask for each lens. With the premium lens guard, each lens loses 16 strip columns on the side of the
+   other lens.
+3. It runs the network.
+4. It makes the two flows agree. In u, the larger flow wins. Where only one lens sees a cell, the other flow is the
+   opposite of its flow. Where the two flows disagree and one is in the range of a real parallax, that one wins.
+5. In the first and the last 17 % of the rows (near the nadir), it limits the flow to 0.45 of the width that the two
+   masks share.
+6. It scales the flows to the 60 x 1080 strip of the DIS flow (bilinear).
+7. From there, the steps are those of the DIS flow (see [Seam flow](../README.md#how-it-works)), with one
+   difference: the band where the lenses move is 32 degrees wide (74 to 106 degrees from the axis of lens 0), not
+   16 degrees. A sample position outside the centre 24 columns of the strip uses the flow of the nearest of these
+   columns.
+
+## Limits
+
+- Videos only. A photo always uses the DIS flow.
+- The CLI and the Rust library only. The packages for Node.js, Python, Kotlin and Java do not have the slot.
+- Not for Windows on ARM: tract does not build for that target.
+- Not with `--bullet-time-view`: that view has no seam flow.
+- Studio uses the mean of the flows of 5 frames (t - 2 to t + 2). The CLI does this. With the Rust library, the
+  caller does it (`FrameFlow::mean`).
+- Studio has one more rule for a camera that does not move (it keeps most of the flow of the frame before). The
+  library does not have this rule.
+- The steps above are from an analysis of Studio. They are not compared with a Studio export for each camera mode.
+  The stitch with a model can be different from the stitch of Studio.

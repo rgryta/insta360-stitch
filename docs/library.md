@@ -35,6 +35,14 @@ feature for `--wind-filter`. The packages for Node.js, Python, Kotlin and Java d
 build for Windows on ARM (tract needs a GNU assembler there). The result is not the same as the wind filter of
 Insta360 Studio.
 
+The feature `seam-model` is off by default. It adds `SeamModel`: a neural network for the seam flow of a video,
+from an ONNX file that you supply (the library has no network, see [Seam model](seam-model.md)).
+`SeamModel::open(path)` reads and checks the file. `FrameStitcher::with_seam_model(model)` gives a stitcher whose
+`frame_flow` uses the network in place of the DIS flow; an error of the network is an error of `frame_flow`. As
+for the DIS flow, give the mean of the flows of the frames t - 2 to t + 2 (`FrameFlow::mean`) to the stitch of frame
+t. The feature uses tract, as `wind-filter`, and has the same limits: the CLI uses it for `--seam-model`, the
+packages for Node.js, Python, Kotlin and Java do not have it, and it does not build for Windows on ARM.
+
 The main entry points: `read_trailer` reads the trailer from a seekable source, and `Stitcher::new` makes the stitcher.
 Then use `Stitcher::photo`, `photo_into` or `photo_bands` for a photo, `Stitcher::frame_stitcher` for a stabilized
 video, and `Stitcher::video_maps` for the remap planes. The Rust library also has functions that the packages do not
