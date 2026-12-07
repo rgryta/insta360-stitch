@@ -87,6 +87,9 @@ const BELT: [&[(f64, f64)]; 2] = [
 const BELT_ROWS: [(f64, f64); 2] = [(0.0, 0.2), (0.8, 1.0)];
 /// With the lens guard, Studio keeps the columns of 13 degrees across the seam in the mask of lens 0.
 const GUARD_KEEP_DEG: f64 = 13.0;
+/// With the lens guard and the neural flow, it keeps the columns of 10 degrees.
+#[cfg(feature = "seam-model")]
+const MODEL_GUARD_KEEP_DEG: f32 = 10.0;
 
 /// The DIS parameters of the Studio `FDSFlow` (read from the flow object of a photo export).
 fn dis_params() -> Params {
@@ -191,6 +194,17 @@ pub(crate) struct Strips {
     mask: Plane<u8>,
     size: f64,
     geometry: Geometry,
+    /// The masks of the neural flow, made at the first flow of a seam model.
+    #[cfg(feature = "seam-model")]
+    model_masks: std::sync::OnceLock<ModelMasks>,
+}
+
+/// The mask of each lens for the neural flow at the size of the network input, and the flow limit of each row of
+/// the network flow (see `seam_model::max_flow`).
+#[cfg(feature = "seam-model")]
+struct ModelMasks {
+    masks: [Vec<u8>; 2],
+    max: Vec<f32>,
 }
 
 /// Studio (`calcLineImage`): for each lens, the frame position of each node of the 200 x 100 grid, normalized to
@@ -370,22 +384,31 @@ impl Strips {
             mask,
             size,
             geometry,
+            #[cfg(feature = "seam-model")]
+            model_masks: std::sync::OnceLock::new(),
         })
+    }
+
+    #[cfg(all(test, feature = "seam-model"))]
+    pub(crate) fn geometry(&self) -> Geometry {
+        self.geometry
+    }
+
+    /// The strip of lens `l` at 3 times the strip size (`RENDER_COLS` x `RENDER_ROWS`), see [`Strips::flows`].
+    fn render(&self, l: usize, grey: &(impl Fn(usize, usize) -> u8 + Sync)) -> Vec<u8> {
+        let (fw, fh) = (2 * self.size as usize, self.size as usize);
+        let pixel = |&(x, y): &(f32, f32)| render_sample(grey, fw, fh, x, y);
+        #[cfg(feature = "parallel")]
+        let render = self.render[l].par_iter().map(pixel).collect();
+        #[cfg(not(feature = "parallel"))]
+        let render = self.render[l].iter().map(pixel).collect();
+        render
     }
 
     /// The flows of one image. `grey(x, y)` gives the grey value of frame pixel (x, y): the frame is the two lens
     /// images side by side (2 size x size pixels).
     pub(crate) fn flows(&self, grey: impl Fn(usize, usize) -> u8 + Sync) -> Flows {
-        let (fw, fh) = (2 * self.size as usize, self.size as usize);
-        let strip = |l: usize| {
-            let pixel = |&(x, y): &(f32, f32)| render_sample(&grey, fw, fh, x, y);
-            #[cfg(feature = "parallel")]
-            let render: Vec<u8> = self.render[l].par_iter().map(pixel).collect();
-            #[cfg(not(feature = "parallel"))]
-            let render: Vec<u8> = self.render[l].iter().map(pixel).collect();
-            blur_u8(&reduce_area(&render))
-        };
-        let strips = [strip(0), strip(1)];
+        let strips = [0, 1].map(|l| blur_u8(&reduce_area(&self.render(l, &grey))));
         let params = dis_params();
         let run = |i0: &Plane<u8>, i1: &Plane<u8>, limits| {
             let fds = Fds {
@@ -402,6 +425,46 @@ impl Strips {
         #[cfg(not(feature = "parallel"))]
         let (l2r, r2l) = (l2r(), r2l());
         Flows { l2r, r2l }
+    }
+
+    /// The flows of one video frame from the network `net`, with the steps of Studio around it (see
+    /// `seam_model`). `model` is the lens model of these strips. An error if the network fails.
+    #[cfg(feature = "seam-model")]
+    pub(crate) fn model_flows(
+        &self,
+        net: &crate::seam_model::SeamModel,
+        model: &LensModel,
+        grey: impl Fn(usize, usize) -> u8 + Sync,
+    ) -> crate::error::Result<Flows> {
+        use crate::seam_model::*;
+        let ai = self.model_masks.get_or_init(|| {
+            let masks = model_masks(
+                model,
+                &self.maps,
+                self.geometry.extra,
+                &self.strip_map,
+                &self.table,
+                self.size,
+            )
+            .map(|m| resize_linear_u8(&m, COLS, ROWS, AI_W, AI_H));
+            let max = max_flow([&masks[0], &masks[1]]);
+            ModelMasks { masks, max }
+        });
+        let masks = [&ai.masks[0][..], &ai.masks[1][..]];
+        // Studio reduces the render directly to the size of the network input, without a blur.
+        let strips = [0, 1]
+            .map(|l| resize_area(&self.render(l, &grey), RENDER_COLS, RENDER_ROWS, AI_W, AI_H));
+        let [mut a, mut b] = net.run([&strips[0], &strips[1]], masks)?;
+        process(&mut a, &mut b, masks, &ai.max);
+        let plane = |raw: &[f32]| Plane {
+            w: COLS,
+            h: ROWS,
+            data: resize_linear(raw, RAW_W, RAW_H, COLS, ROWS),
+        };
+        Ok(Flows {
+            l2r: (plane(&a.0), plane(&a.1)),
+            r2l: (plane(&b.0), plane(&b.1)),
+        })
     }
 }
 
@@ -617,6 +680,50 @@ fn line_mask(
         h: ROWS,
         data: m0.iter().zip(&m1).map(|(a, b)| a & b).collect(),
     }
+}
+
+/// `calcLineImageMask` for the neural flow of a video: for each lens, the strip pixels (255) that it can use.
+/// Other than the mask of the DIS flow, they are two masks (no AND of the two lenses) and there is no erosion.
+/// With the lens guard, each lens loses its 16 columns on the side of the other lens. Without it, there is no
+/// such margin.
+#[cfg(feature = "seam-model")]
+fn model_masks(
+    model: &LensModel,
+    maps: &[StripMap; 2],
+    extra: usize,
+    strip_map: &[Vec<[f32; 2]>; 2],
+    table: &[Vec<[f32; 2]>; 2],
+    size: f64,
+) -> [Vec<u8>; 2] {
+    let guard = model.blend.as_ref().is_some_and(|b| b.guard);
+    let margin = if guard {
+        let keep = (MODEL_GUARD_KEEP_DEG / 400.0 * ROWS as f32) as usize;
+        COLS.saturating_sub(keep) >> 1
+    } else {
+        0
+    };
+    std::array::from_fn(|l| {
+        let mut m = lens_mask(&maps[l], extra, l, size);
+        let columns = if l == 0 {
+            COLS - margin..COLS
+        } else {
+            0..margin
+        };
+        for row in m.as_chunks_mut::<COLS>().0 {
+            row[columns.clone()].fill(0);
+        }
+        erode_belt(
+            model,
+            &strip_map[l],
+            &table[l],
+            l,
+            size,
+            guard,
+            margin,
+            &mut m,
+        );
+        m
+    })
 }
 
 /// The strip pixels (255) of lens `l` with a position in the image: (0, 1] of the double-lens width and of the
@@ -1069,6 +1176,176 @@ mod tests {
             checked += 1;
         }
         assert!(checked > 100, "{checked} map pixels");
+    }
+
+    /// The seam flow of flows that are `value(column)` in u and 0 in v, and the map pixels (direction, lens on
+    /// that side of the seam) in the rows away from the nadir at 13.5 to 14.5 degrees from the seam circle.
+    #[cfg(feature = "seam-model")]
+    fn seam_at_14_degrees(
+        geometry: Geometry,
+        value: fn(usize) -> f32,
+    ) -> (SeamFlow, Vec<(Vec3, usize)>) {
+        let size = 1000.0;
+        let model = x5_like(size).with_blend(size, false);
+        let strips = Strips::new(&model, size, geometry).unwrap();
+        let plane = |f: &dyn Fn(usize) -> f32| Plane {
+            w: COLS,
+            h: ROWS,
+            data: (0..COLS * ROWS).map(|k| f(k % COLS)).collect(),
+        };
+        let flow = || (plane(&value), plane(&|_| 0.0));
+        let flows = Flows {
+            l2r: flow(),
+            r2l: flow(),
+        };
+        let seam = SeamFlow::from_flows(&model, &strips, &flows);
+        let pixels: Vec<(Vec3, usize)> = (0..GRID_W * GRID_H)
+            .map(|k| normalize(&camera_from_pano(&grid_direction(k / GRID_W, k % GRID_W))))
+            .filter(|d| (13.5..14.5).contains(&d[2].abs().asin().to_degrees()))
+            .filter(|d| (100.0..980.0).contains(&strip_position(d).1))
+            // Lens 0 looks along -z.
+            .map(|d| (d, usize::from(d[2] > 0.0)))
+            .collect();
+        assert!(pixels.len() > 100, "{} map pixels", pixels.len());
+        (seam, pixels)
+    }
+
+    #[cfg(feature = "seam-model")]
+    #[test]
+    fn a_map_pixel_at_14_degrees_from_the_seam_moves_only_with_the_expanded_geometry() {
+        // The band of the expanded geometry is 32 degrees: it has a flow weight at 14 degrees from the seam. The
+        // band of the DIS geometry stops at 8 degrees.
+        let (seam, pixels) = seam_at_14_degrees(Geometry::EXPANDED, |_| 8.0);
+        let model = x5_like(1000.0);
+        for (d, l) in &pixels {
+            // The lens on this side of the seam moves by the flow times (1 - its flow weight), from the position
+            // in the belt: that position is outside the strip.
+            let a0 = flow_weight0(d, (74.0, 106.0));
+            let a = if *l == 0 { a0 } else { 1.0 - a0 };
+            assert!((0.04..0.1).contains(&(1.0 - a)), "{a}");
+            let (u, r) = strip_position(d);
+            assert!(!(0.0..=59.0).contains(&u), "{u}");
+            let want = model.ray(&strip_direction(u + (1.0 - a) * 8.0, r));
+            let (exact, shift) = (model.ray(d), seam.shift(d).expect("in the reach")[*l]);
+            let got = (
+                exact.u[*l] + f64::from(shift.0),
+                exact.v[*l] + f64::from(shift.1),
+            );
+            assert!(shift.0.hypot(shift.1) > 0.5, "{d:?}: {shift:?}");
+            assert!(
+                (got.0 - want.u[*l]).abs() < 0.05 && (got.1 - want.v[*l]).abs() < 0.05,
+                "lens {l} at {d:?}: {got:?} and not ({}, {})",
+                want.u[*l],
+                want.v[*l]
+            );
+        }
+        let (seam, pixels) = seam_at_14_degrees(Geometry::DIS, |_| 8.0);
+        for (d, _) in &pixels {
+            assert_eq!(seam.shift(d), None);
+        }
+        assert!(seam.du.iter().flatten().any(|&v| v != 0.0));
+    }
+
+    #[cfg(feature = "seam-model")]
+    #[test]
+    fn a_belt_column_outside_the_flow_columns_18_to_41_takes_the_flow_of_the_nearest_of_them() {
+        // A flow in the columns 0 to 17 and 42 to 59 only: no belt column uses it.
+        let (seam, _) = seam_at_14_degrees(Geometry::EXPANDED, |c| {
+            if (18..=41).contains(&c) {
+                0.0
+            } else {
+                8.0
+            }
+        });
+        // Without a flow, a map pixel has only the small error of the interpolation in the belt map.
+        let largest = |seam: &SeamFlow| {
+            let all = seam.du.iter().chain(&seam.dv).flatten();
+            all.fold(0f32, |m, v| m.max(v.abs()))
+        };
+        assert!(largest(&seam) < 0.05, "{}", largest(&seam));
+        // A flow in the columns 18 and 41 only: the map pixels at 14 degrees are outside the strip, and they move.
+        let (seam, pixels) = seam_at_14_degrees(Geometry::EXPANDED, |c| {
+            if c == 18 || c == 41 {
+                8.0
+            } else {
+                0.0
+            }
+        });
+        for (d, lens) in &pixels {
+            let shift = seam.shift(d).unwrap()[*lens];
+            assert!(shift.0.hypot(shift.1) > 0.1, "{d:?}: {shift:?}");
+        }
+    }
+
+    /// The masks of the neural flow for the `x5_like` model, with or without the lens guard.
+    #[cfg(feature = "seam-model")]
+    fn masks_of_the_model(guard: bool) -> [Vec<u8>; 2] {
+        let size = 3000.0;
+        let model = x5_like(size).with_blend(size, guard);
+        let strips = Strips::new(&model, size, Geometry::EXPANDED).unwrap();
+        model_masks(
+            &model,
+            &strips.maps,
+            strips.geometry.extra,
+            &strips.strip_map,
+            &strips.table,
+            size,
+        )
+    }
+
+    #[cfg(feature = "seam-model")]
+    #[test]
+    fn with_the_lens_guard_each_model_mask_loses_16_columns_on_the_side_of_the_other_lens() {
+        let [m0, m1] = masks_of_the_model(true);
+        // Row 540 is at the horizon, row 200 is near the nadir (the belt tables). There, a scan from the wrong
+        // column makes margin pixels valid again.
+        for r in [200, 540] {
+            let row = |m: &[u8]| m[r * COLS..(r + 1) * COLS].to_vec();
+            assert!(row(&m0)[44..].iter().all(|&v| v == 0), "lens 0, row {r}");
+            assert!(row(&m1)[..16].iter().all(|&v| v == 0), "lens 1, row {r}");
+        }
+        // Each lens keeps its own side, also the columns that the DIS mask removes from lens 0.
+        assert!(m0[540 * COLS..][..44].iter().all(|&v| v == 255));
+        assert!(m1[540 * COLS..][16..COLS].iter().all(|&v| v == 255));
+        // The two masks are not one mask of the two lenses.
+        assert_ne!(m0, m1);
+    }
+
+    #[cfg(feature = "seam-model")]
+    #[test]
+    fn the_flows_of_a_seam_model_are_flow_f_for_l2r_and_flow_b_for_r2l() {
+        // The network of the test: flow_f = (0.01 x strip 0, 0.5 x mask 1), flow_b = (-0.02 x strip 1, 0.25 x
+        // mask 0). Lens 0 is 40 and lens 1 is 200. In u, the larger flow wins: 0.02 x 200 = 4 cells = 15 pixels.
+        let size = 1000;
+        let model = x5_like(size as f64).with_blend(size as f64, true);
+        let strips = Strips::new(&model, size as f64, Geometry::EXPANDED).unwrap();
+        let net = crate::seam_model::tests::fixture_model();
+        let flows = strips
+            .model_flows(&net, &model, |x, _| if x < size { 40 } else { 200 })
+            .unwrap();
+        let at = |p: &Plane<f32>, column: usize| p.data[540 * COLS + column];
+        let v_scale = ROWS as f32 / 136.0;
+        let near = |got: f32, want: f32| (got - want).abs() < 1e-3;
+        // The centre of the strip: the two lenses see it.
+        assert!(near(at(&flows.l2r.0, 30), 15.0), "{}", at(&flows.l2r.0, 30));
+        assert!(near(at(&flows.r2l.0, 30), -15.0));
+        assert!(near(at(&flows.l2r.1, 30), 0.5 * v_scale));
+        assert!(near(at(&flows.r2l.1, 30), 0.25 * v_scale));
+        // Column 52 is in the margin of lens 0, column 8 in the margin of lens 1: the network gets a mask of 0
+        // there, and the flow of the lens that does not see it is the opposite of the other flow.
+        assert!(near(at(&flows.r2l.1, 52), 0.0) && near(at(&flows.l2r.1, 52), 0.0));
+        assert!(near(at(&flows.l2r.1, 8), 0.0) && near(at(&flows.r2l.1, 8), 0.0));
+        assert!(near(at(&flows.l2r.0, 8), 15.0) && near(at(&flows.r2l.0, 8), -15.0));
+    }
+
+    #[cfg(feature = "seam-model")]
+    #[test]
+    fn without_the_lens_guard_the_model_masks_have_no_margin() {
+        let [m0, m1] = masks_of_the_model(false);
+        // The lens sees 100 degrees: 10 degrees past the seam, that is 27 columns from the centre of the strip.
+        assert!(m0[540 * COLS..][..56].iter().all(|&v| v == 255));
+        assert!(m1[540 * COLS..][4..COLS].iter().all(|&v| v == 255));
+        assert_ne!(m0, m1);
     }
 
     #[test]
