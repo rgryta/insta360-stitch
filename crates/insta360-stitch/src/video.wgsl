@@ -32,6 +32,7 @@ const F_CENTRE: u32 = 0u;
 const F_ROWS: u32 = 9u;      // number of row rotations of lens 0 and lens 1
 const F_FLOW: u32 = 11u;     // 1: seam flow
 const F_FUSION: u32 = 12u;   // 1: colour fusion
+const F_REACH: u32 = 13u;    // the seam flow is 0 where |d.z| is more than this (the sine of the reach angle)
 const F_MAPS: u32 = 16u;     // flow du0, dv0, du1, dv1 (GW x GH each), then gains lens 0, lens 1 (3 x GW x GH each)
 const GAIN_EPSILON: f32 = 0.001;
 
@@ -160,8 +161,8 @@ fn make_grid(@builtin(global_invocation_id) id: vec3<u32>) {
         p[2u * l + 1u] = r.y;
         p[5u + l] = t[HALF_FOV] - r.z;
     }
-    // SeamFlow::shift: 0 at more than 12 degrees from the seam circle.
-    if fr[F_FLOW] > 0.5 && abs(d.z) <= 0.20791169081775934 {
+    // SeamFlow::shift: 0 at more than the reach angle from the seam circle.
+    if fr[F_FLOW] > 0.5 && abs(d.z) <= fr[F_REACH] {
         let g = grid_position(d);
         let f = flow_at();
         let s0 = vec2f(bilinear(true, f, GW, GH, g.y, g.x, true), bilinear(true, f + GW * GH, GW, GH, g.y, g.x, true));

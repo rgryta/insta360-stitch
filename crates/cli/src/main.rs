@@ -41,6 +41,40 @@ mod wind_filter {
 }
 use wind_filter::{CHANNELS, SAMPLE_RATE};
 
+/// The seam model of `video --seam-model`: a network from an ONNX file of the user makes the seam flow.
+#[cfg(not(all(windows, target_arch = "aarch64")))]
+mod seam_model {
+    pub use insta360_stitch::SeamModel;
+
+    pub fn open(path: &std::path::Path) -> crate::Result<SeamModel> {
+        SeamModel::open(path)
+            .map_err(|e| format!("cannot use the seam model {}: {e}", path.display()).into())
+    }
+
+    pub fn add(
+        frames: insta360_stitch::FrameStitcher,
+        model: SeamModel,
+    ) -> crate::Result<insta360_stitch::FrameStitcher> {
+        Ok(frames.with_seam_model(model)?)
+    }
+}
+/// tract does not build for Windows on ARM: this build has no seam model.
+#[cfg(all(windows, target_arch = "aarch64"))]
+mod seam_model {
+    pub struct SeamModel;
+
+    pub fn open(_: &std::path::Path) -> crate::Result<SeamModel> {
+        Err("the CLI for Windows on ARM has no seam model".into())
+    }
+
+    pub fn add(
+        frames: insta360_stitch::FrameStitcher,
+        _: SeamModel,
+    ) -> crate::Result<insta360_stitch::FrameStitcher> {
+        Ok(frames)
+    }
+}
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// Stitches Insta360 dual-fisheye photos (.insp) and videos (.insv) into equirectangular panoramas.
@@ -160,9 +194,15 @@ struct VideoOptions {
     no_rolling_shutter: bool,
     /// Do not align the two lenses at the seam with the seam flow. By default, each frame gets the DIS flow of the
     /// Insta360 photo export, as the mean of the frames t - 2 to t + 2 (Insta360 Studio uses a neural flow for
-    /// videos). Without it, the stitch is faster and uses less memory
+    /// videos, see `--seam-model`). Without it, the stitch is faster and uses less memory
     #[arg(long)]
     no_seam_flow: bool,
+    /// Make the seam flow with a neural network from this ONNX file, in place of the DIS flow. The program has no
+    /// network: you supply the file. It must have the inputs and outputs of docs/seam-model.md, which are those of
+    /// the network that Insta360 Studio uses for the seam flow of a video. Not with `--no-seam-flow` or
+    /// `--bullet-time-view`
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["no_seam_flow", "bullet_time_view"])]
+    seam_model: Option<PathBuf>,
     /// Do not match the colours of the two lenses at the seam. By default, each frame gets the colour fusion of the
     /// Insta360 export ("Chromatic Calibration"), calculated from that frame. Without it, the stitch is faster
     #[arg(long)]
@@ -1642,6 +1682,12 @@ fn video(
     gpu: GpuMode,
 ) -> Result<()> {
     check_output(input, output)?;
+    // A wrong model file stops the command here, before ffprobe and ffmpeg start.
+    let seam_model = options
+        .seam_model
+        .as_deref()
+        .map(seam_model::open)
+        .transpose()?;
     let mut reader = BufReader::new(File::open(input)?);
     let trailer = read_trailer(&mut reader)?;
     let probe = probe(&options.ffprobe, input)?;
@@ -1675,6 +1721,10 @@ fn video(
     };
     let lens_size = probe.lens_size.min(width / 2);
     let frames = stitcher.frame_stitcher(lens_size, Some(width))?;
+    let frames = match seam_model {
+        Some(model) => seam_model::add(frames, model)?,
+        None => frames,
+    };
     let band = band_offset(&stitcher.trailer, probe.lens_size, probe.lens_height)?;
     if options.bullet_time_view && !stitcher.trailer.is_bullet_time() {
         return Err("--bullet-time-view is only for a Bullet Time clip".into());
@@ -2567,6 +2617,7 @@ mod tests {
             decoder_args: Vec::new(),
             no_rolling_shutter: false,
             no_seam_flow: false,
+            seam_model: None,
             no_color_fusion: false,
             bullet_time_view: false,
             denoise: false,
@@ -3183,6 +3234,29 @@ mod tests {
         assert!(parse(&["--start", "-1"]).is_err());
         assert!(parse(&["--end", "nan"]).is_err());
         assert!(parse(&["--start", "abc"]).is_err());
+    }
+
+    #[test]
+    fn a_seam_model_does_not_go_with_no_seam_flow_or_the_bullet_time_view() {
+        let parse = |extra: &[&str]| {
+            let args = [
+                "insta360-stitch",
+                "video",
+                "a",
+                "b",
+                "--seam-model",
+                "m.onnx",
+            ];
+            Cli::try_parse_from([&args[..], extra].concat()).map(|cli| match cli.command {
+                Commands::Video { options, .. } => options.seam_model,
+                _ => None,
+            })
+        };
+        assert_eq!(parse(&[]).unwrap(), Some(PathBuf::from("m.onnx")));
+        for other in ["--no-seam-flow", "--bullet-time-view"] {
+            let error = parse(&[other]).unwrap_err();
+            assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+        }
     }
 
     #[test]

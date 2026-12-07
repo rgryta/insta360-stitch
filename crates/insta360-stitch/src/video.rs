@@ -8,8 +8,9 @@
 //! Insta360 Studio uses a similar design on the GPU: a lens lookup map, and a rotation matrix for each frame.
 //!
 //! The seam flow (see `seamflow`) moves the lens positions at the grid points near the seam. Studio uses a neural
-//! flow for videos; the library uses the DIS flow of the photo export, with the mean of the flows of the frames
-//! t - 2 to t + 2 for frame t, as Studio does for its neural flow.
+//! flow for videos; the library uses the DIS flow of the photo export, or a network that the user supplies (see
+//! `seam_model`), with the mean of the flows of the frames t - 2 to t + 2 for frame t, as Studio does for its
+//! neural flow.
 //!
 //! The colour fusion (see `fusion`) is calculated for each frame from the frame itself, as Studio does. The stitch
 //! changes the colour of each lens near the seam before the blend, in a second pass over the pixels where a gain is
@@ -19,7 +20,7 @@ use crate::error::{invalid, unsupported, Result};
 use crate::fusion::{FusionGeometry, FusionHistory, FusionMaps};
 use crate::lens::{blend_weight, column_angle, direction, row_angle, LensModel};
 use crate::math::{apply, Mat3};
-use crate::seamflow::{Flows, SeamFlow, Strips};
+use crate::seamflow::{Flows, Geometry, SeamFlow, Strips};
 use crate::stitch::MAX_VIDEO_WIDTH;
 use std::sync::OnceLock;
 
@@ -98,6 +99,9 @@ pub struct FrameStitcher {
     step: usize,
     /// The seam strips, made at the first seam flow. `None` for a model without the Studio blend.
     strips: OnceLock<Option<Strips>>,
+    /// The network of the seam flow. `None`: the DIS flow.
+    #[cfg(feature = "seam-model")]
+    seam_model: Option<crate::SeamModel>,
     /// The lens positions and the invalid mask of the colour fusion, made at the first colour fusion.
     fusion: OnceLock<FusionGeometry>,
     /// sin and cos of the polar angle of each grid row, and of the azimuth of each grid column.
@@ -132,6 +136,8 @@ impl FrameStitcher {
             width,
             step,
             strips: OnceLock::new(),
+            #[cfg(feature = "seam-model")]
+            seam_model: None,
             fusion: OnceLock::new(),
             // One more grid point after the last pixel, thus each pixel has grid points on its two sides.
             grid_rows: (0..=height.div_ceil(step))
@@ -224,21 +230,58 @@ impl FrameStitcher {
         self.stitch_yuv420_flow(&FrameRotation::fixed(*rotation), None, src, out)
     }
 
+    /// Makes the seam flow of each frame ([`FrameStitcher::frame_flow`]) with the network `model` in place of the
+    /// DIS flow. The map update then has the wider band of a Studio video with the neural flow. An error for a
+    /// lens model without the Studio blend: it has no seam flow. Give the stitch only flows from this stitcher: a
+    /// flow of a stitcher without a model has a different band.
+    #[cfg(feature = "seam-model")]
+    pub fn with_seam_model(mut self, model: crate::SeamModel) -> Result<Self> {
+        if self.model.blend.is_none() {
+            return unsupported("a seam model needs a lens model with the Studio blend");
+        }
+        self.seam_model = Some(model);
+        // The strips of the DIS flow have a different geometry.
+        self.strips = OnceLock::new();
+        Ok(self)
+    }
+
+    /// The geometry of the map update of the seam flow.
+    fn geometry(&self) -> Geometry {
+        #[cfg(feature = "seam-model")]
+        if self.seam_model.is_some() {
+            return Geometry::EXPANDED;
+        }
+        Geometry::DIS
+    }
+
+    /// The seam strips. `None` for a model without the Studio blend.
+    pub(crate) fn strips(&self) -> Option<&Strips> {
+        self.strips
+            .get_or_init(|| Strips::new(&self.model, self.lens_size as f64, self.geometry()))
+            .as_ref()
+    }
+
     /// The seam flow of one input frame (`input_frame_bytes`, see [`FrameStitcher::stitch_yuv420_flow`]).
-    /// `None` for a model without the Studio blend. It takes approximately 0.1 s, independent of the size.
+    /// `None` for a model without the Studio blend. The DIS flow takes approximately 0.1 s, independent of the size.
+    /// With a seam model ([`FrameStitcher::with_seam_model`]), the network makes the flow, and an error of the
+    /// network is an error of the frame. Studio uses the mean of the flows of 5 frames ([`FrameFlow::mean`]).
     pub fn frame_flow(&self, src: &[u8]) -> Result<Option<FrameFlow>> {
         self.check_input(src)?;
         let size = self.lens_size;
-        let Some(strips) = self
-            .strips
-            .get_or_init(|| Strips::new(&self.model, size as f64))
-        else {
+        let Some(strips) = self.strips() else {
             return Ok(None);
         };
         let luma = [&src[..size * size], &src[size * size..2 * size * size]];
-        Ok(Some(FrameFlow(
-            strips.flows(|x, y| luma[x / size][y * size + x % size]),
-        )))
+        let grey = |x: usize, y: usize| luma[x / size][y * size + x % size];
+        #[cfg(feature = "seam-model")]
+        if let Some(net) = &self.seam_model {
+            return Ok(Some(FrameFlow(strips.model_flows(
+                net,
+                &self.model,
+                grey,
+            )?)));
+        }
+        Ok(Some(FrameFlow(strips.flows(grey))))
     }
 
     /// The colour fusion of one input frame (`input_frame_bytes`, full range, BT.709, as the X5 records). As the
@@ -328,12 +371,8 @@ impl FrameStitcher {
         out: &mut [u8],
     ) -> Result<()> {
         self.check_frame(rotation, src, out)?;
-        let seam = flow.and_then(|flow| {
-            let strips = self
-                .strips
-                .get_or_init(|| Strips::new(&self.model, self.lens_size as f64));
-            Some(SeamFlow::from_flows(&self.model, strips.as_ref()?, &flow.0))
-        });
+        let seam =
+            flow.and_then(|flow| Some(SeamFlow::from_flows(&self.model, self.strips()?, &flow.0)));
         let grid = self.grid(rotation, seam.as_ref());
         let fused = fusion.map(|fusion| self.fused(rotation, fusion, &grid));
         let gw = self.grid_cols.len();
@@ -697,6 +736,77 @@ mod tests {
             level: IDENTITY,
             blend: None,
         }
+    }
+
+    /// A stitcher for the `x5_like` model with the Studio blend, and one input frame with a texture.
+    #[cfg(feature = "seam-model")]
+    fn textured_frame() -> (FrameStitcher, Vec<u8>) {
+        let size = 256;
+        let model = x5_like(size as f64).with_blend(size as f64, false);
+        let frames = FrameStitcher::new(&model, size, 2 * size).unwrap();
+        let mut src: Vec<u8> = (0..2 * size * size)
+            .map(|k| {
+                (128.0 + 100.0 * ((k % size) as f64 * 0.21 + (k / size) as f64 * 0.13).sin()) as u8
+            })
+            .collect();
+        src.resize(frames.input_frame_bytes(), 128);
+        (frames, src)
+    }
+
+    #[cfg(feature = "seam-model")]
+    #[test]
+    fn a_stitcher_with_a_seam_model_makes_the_flow_with_the_network() {
+        use crate::seam_model::tests::fixture_model;
+        fn shared<T: Send + Sync>() {}
+        shared::<FrameStitcher>();
+        let (frames, src) = textured_frame();
+        let stitch = |frames: &FrameStitcher| {
+            let flow = frames.frame_flow(&src).unwrap().expect("the Studio blend");
+            let mut out = vec![0u8; frames.output_frame_bytes()];
+            let rotation = FrameRotation::fixed(IDENTITY);
+            frames
+                .stitch_yuv420_flow(&rotation, Some(&flow), &src, &mut out)
+                .unwrap();
+            (flow, out)
+        };
+        assert_eq!(frames.geometry(), Geometry::DIS);
+        let (dis_flow, dis) = stitch(&frames);
+        let frames = frames.with_seam_model(fixture_model()).unwrap();
+        assert_eq!(frames.geometry(), Geometry::EXPANDED);
+        assert_eq!(frames.strips().unwrap().geometry(), Geometry::EXPANDED);
+        let (flow, with_model) = stitch(&frames);
+        // The network of the test gives flows of some cells from the grey level: a different seam.
+        assert_ne!(dis, with_model);
+        // The flows are private: their debug text has each value.
+        let text = |f: &FrameFlow| format!("{f:?}");
+        assert_ne!(text(&dis_flow), text(&flow));
+        assert!(!text(&flow).contains("NaN") && !text(&flow).contains("inf"));
+        // The same frame gives the same flow.
+        assert_eq!(text(&flow), text(&stitch(&frames).0));
+    }
+
+    #[cfg(feature = "seam-model")]
+    #[test]
+    fn an_error_of_the_seam_model_is_an_error_of_the_frame() {
+        let (frames, mut src) = textured_frame();
+        let frames = frames
+            .with_seam_model(crate::seam_model::tests::nan_model())
+            .unwrap();
+        // A black frame: the network of the test calculates 0 / 0.
+        src.fill(0);
+        let error = frames.frame_flow(&src).unwrap_err().to_string();
+        assert!(error.contains("a value that is not a number"), "{error}");
+    }
+
+    #[cfg(feature = "seam-model")]
+    #[test]
+    fn a_seam_model_needs_the_studio_blend() {
+        let frames = FrameStitcher::new(&x5_like(256.0), 256, 512).unwrap();
+        let error = frames
+            .with_seam_model(crate::seam_model::tests::fixture_model())
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("the Studio blend"), "{error}");
     }
 
     #[test]

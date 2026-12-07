@@ -167,3 +167,83 @@ fn the_wind_filter_gives_aac_stereo_audio_at_48_khz() {
     assert!(rms > 0.03, "{rms}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+// The CLI for Windows on ARM has no seam model.
+#[cfg(not(all(windows, target_arch = "aarch64")))]
+const SEAM_MODELS: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/fixtures/seam-model/"
+);
+
+#[cfg(not(all(windows, target_arch = "aarch64")))]
+#[test]
+fn a_seam_model_makes_the_seam_flow_of_the_video() {
+    if !has("ffmpeg") || !has("ffprobe") {
+        eprintln!("no ffmpeg: the test did not run");
+        return;
+    }
+    let (dir, input) = synthetic_insv("seam-model", false);
+    // The decoded frames of a stitch with `extra` options.
+    let stitch = |name: &str, extra: &[&str]| {
+        let output = dir.join(name);
+        let status = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+            .args(["video", "--gpu", "off", "--crf", "10"])
+            .args(extra)
+            .arg(&input)
+            .arg(&output)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(frames(&output), 7);
+        let raw = Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(&output)
+            .args(["-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"])
+            .output()
+            .unwrap();
+        raw.stdout
+    };
+    let model = format!("{SEAM_MODELS}ok.onnx");
+    let plain = stitch("plain.mp4", &[]);
+    let with_model = stitch("model.mp4", &["--seam-model", &model]);
+    assert_eq!(plain.len(), with_model.len());
+    // The network of the test gives a large flow: the pixels at the seam are different.
+    let changed = plain
+        .iter()
+        .zip(&with_model)
+        .filter(|(a, b)| a.abs_diff(**b) > 16)
+        .count();
+    assert!(changed > 50, "{changed} pixels");
+    // The same model gives the same video.
+    assert_eq!(with_model, stitch("again.mp4", &["--seam-model", &model]));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(not(all(windows, target_arch = "aarch64")))]
+#[test]
+fn a_wrong_seam_model_stops_the_command_before_it_reads_the_video() {
+    let dir =
+        std::env::temp_dir().join(format!("insta360-stitch-bad-model-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // No input file: the error is about the model, thus the command read the model first.
+    let run = |model: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+            .args(["video", "--seam-model", model])
+            .arg(dir.join("no-such.insv"))
+            .arg(dir.join("out.mp4"))
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let error = run(&format!("{SEAM_MODELS}missing-name.onnx"));
+    assert!(error.contains("cannot use the seam model"), "{error}");
+    assert!(
+        error.contains("the inputs must be input_0, input_1, mask_0 and mask_1"),
+        "{error}"
+    );
+    let error = run(&dir.join("no-such.onnx").to_string_lossy());
+    assert!(error.contains("cannot use the seam model"), "{error}");
+    assert!(!dir.join("out.mp4").exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

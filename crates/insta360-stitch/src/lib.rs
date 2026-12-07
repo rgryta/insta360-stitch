@@ -36,6 +36,8 @@ mod orientation;
 #[cfg(feature = "gpu")]
 mod photo_gpu;
 mod preview;
+#[cfg(feature = "seam-model")]
+mod seam_model;
 mod seamflow;
 mod stitch;
 mod trailer;
@@ -65,6 +67,8 @@ pub use orientation::{
 #[cfg(feature = "gpu")]
 pub use photo_gpu::{GpuPhoto, GpuStitcher};
 pub use preview::preview_rgb;
+#[cfg(feature = "seam-model")]
+pub use seam_model::SeamModel;
 pub use stitch::{
     check_photo_layout, stitch_photo, stitch_photo_band, stitch_photo_band_with, video_maps, Image,
     PhotoSeam, VideoMaps, FFMPEG_FILTER, MAX_VIDEO_WIDTH,
