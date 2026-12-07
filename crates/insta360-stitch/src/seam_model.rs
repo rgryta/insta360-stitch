@@ -369,9 +369,9 @@ pub(crate) fn max_flow(masks: [&[u8]; 2]) -> Vec<f32> {
 /// The mask value from which a lens sees a flow cell.
 const SEEN: u8 = 192;
 /// The u range where a flow is valid: `-T_LO..=T_HI` for `flow_f`, `-T_HI..=T_LO` for `flow_b`. Studio calculates
-/// them from the width of the flow.
+/// them from the width of the flow. `T_HI` is its formula: a small quantity less than 1 (0.999945).
 const T_LO: f32 = 12.0;
-const T_HI: f32 = 1.0;
+const T_HI: f32 = RAW_W as f32 / AI_W as f32 * 1.4814 / (400.0 / ROWS as f32);
 /// Two flows with the same sign are wrong from this size.
 const T_SAME: f32 = 1.0;
 
@@ -709,24 +709,25 @@ pub(crate) mod tests {
     #[test]
     fn the_symmetry_rule_copies_a_valid_flow() {
         // The left/right update makes most pairs symmetric. A pair with the same sign stays: a = -5, b = -2.
-        // a is valid (-12..=1) and both are less than -1: b = 5. Then b is not smaller than a: a stays.
+        // a is valid (-12..=0.999945) and both are less than -1: b = 5. Then b is not smaller than a: a stays.
         assert_eq!(processed(-5.0, -2.0, 255, 255).0[0], -5.0);
         assert_eq!(processed(-5.0, -2.0, 255, 255).1[0], 5.0);
-        // a = 3, b = 5: a is not valid (more than 1), b is valid (-1..=12) and both are more than 1: a = -5.
+        // a = 3, b = 5: a is not valid (more than 1), b is valid and both are more than 1: a = -5.
         assert_eq!(processed(3.0, 5.0, 255, 255), ([-5.0, 0.5], [5.0, -0.25]));
         // a = -13 is not valid and b = -2 is not valid (less than -1): no change.
         assert_eq!(
             processed(-13.0, -2.0, 255, 255),
             ([-13.0, 0.5], [-2.0, -0.25])
         );
-        // The ends of the valid ranges: -12 and 1 for a, 12 for b.
+        // The ends of the valid ranges: -12 and 0.999945 for a, 12 for b.
         assert_eq!(processed(-12.0, -2.0, 255, 255).1[0], 12.0);
         assert_eq!(processed(-12.5, -2.0, 255, 255).1[0], -2.0);
-        assert_eq!(processed(1.0, 0.5, 255, 255).1[0], -1.0);
+        assert_eq!(processed(0.96875, 0.5, 255, 255).1[0], -0.96875);
+        assert_eq!(processed(1.0, 0.5, 255, 255).1[0], 0.5);
         assert_eq!(processed(1.125, 0.5, 255, 255).1[0], 0.5);
-        // -1 for b: a = -0.5 is smaller than b = -1, thus a = 1. b = -1.125 is not valid.
-        assert_eq!(processed(-0.5, -1.0, 255, 255).0[0], 1.0);
-        assert_eq!(processed(-0.5, -1.125, 255, 255).0[0], -0.5);
+        // -0.999945 for b: a = -0.5 is smaller than b = -0.96875, thus a = 0.96875. b = -1 is not valid.
+        assert_eq!(processed(-0.5, -0.96875, 255, 255).0[0], 0.96875);
+        assert_eq!(processed(-0.5, -1.0, 255, 255).0[0], -0.5);
         // The same sign from 1: a = -2 is smaller than b = -5, but both are less than -1, thus b = 2.
         assert_eq!(processed(-2.0, -5.0, 255, 255).1[0], 2.0);
         assert_eq!(processed(-1.0, -5.0, 255, 255).1[0], -5.0);
