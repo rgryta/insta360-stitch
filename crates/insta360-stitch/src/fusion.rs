@@ -161,7 +161,7 @@ pub(crate) fn fusion_maps_after(
 
 /// The seam-sphere position (column, band row) of band pixel (x, y) of a video frame: aligned corners, as the photo
 /// band (see [`band_image`]). Studio samples the video band through its neural flow. The library samples it without a
-/// flow, also with a seam model.
+/// flow, with and without a seam model.
 fn video_band_position(x: usize, y: usize) -> (f64, f64) {
     let (bw, bh) = BAND_SAMPLES;
     (

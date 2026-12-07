@@ -40,7 +40,7 @@ const OUTPUTS: [&str; 2] = ["flow_f", "flow_b"];
 const MAX_VALUE: f32 = 1e6;
 
 /// A network for the seam flow of a video, from an ONNX file of the user. `docs/seam-model.md` has the contract of
-/// the file. Give it to [`crate::FrameStitcher::with_seam_model`]. A clone is cheap: it shares the network, thus one
+/// the file. Give it to [`crate::FrameStitcher::with_seam_model`]. A clone is cheap: it shares the network. Thus one
 /// file can serve several stitchers.
 #[derive(Clone)]
 pub struct SeamModel {
@@ -712,6 +712,8 @@ pub(crate) mod tests {
         let (mut a, mut b) = flat(-3.0, 0.5, 2.0, -0.25);
         let mut m0 = vec![255u8; AI_W * AI_H];
         m0[4 * 10 * AI_W + 4 * 3] = 191;
+        // A pixel of cell (row 20, column 5) that is not its first pixel: the cell does not change.
+        m0[(4 * 20 + 2) * AI_W + 4 * 5 + 1] = 191;
         let m1 = vec![255u8; AI_W * AI_H];
         process(&mut a, &mut b, [&m0, &m1], &vec![RAW_W as f32; RAW_H]);
         let sv = ROWS as f32 / RAW_H as f32;
@@ -719,6 +721,7 @@ pub(crate) mod tests {
         assert_eq!(a.1[10 * RAW_W + 3] / sv, 0.25);
         assert_eq!(a.1[3 * RAW_W + 10] / sv, 0.5);
         assert_eq!(a.1[10 * RAW_W + 4] / sv, 0.5);
+        assert_eq!(a.1[20 * RAW_W + 5] / sv, 0.5);
     }
 
     #[test]

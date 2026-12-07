@@ -65,7 +65,8 @@ These are the steps of Insta360 Studio for a video, as far as we know them:
 
 1. It renders the strip of each lens and reduces it to 64 x 544 pixels (the area resize of OpenCV).
 2. It makes one mask for each lens. With the premium lens guard, each lens loses 16 strip columns on the side of the
-   other lens. Without the guard, a mask ends only where its lens does not see.
+   other lens. Without the guard, no columns are removed. In the rows near the nadir, each mask loses the pixels
+   outside the field of view of its lens.
 3. It runs the network.
 4. It makes the two flows agree. In u, the larger flow wins. Where only one lens sees a cell, the other flow is the
    opposite of its flow. Where the two flows disagree and one is in the range of a real parallax, that one wins.

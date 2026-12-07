@@ -1342,7 +1342,7 @@ mod tests {
     #[test]
     fn the_flow_of_a_seam_model_has_the_nadir_limit_of_its_masks() {
         // flow_f = -0.05 x strip 0 = -10 cells for lens 0 at 200. flow_b = -0.02 x 40 = -0.8: the symmetry rule
-        // makes it 10. Near the nadir, the limit is 0.25 x 0.45 x (the width that the two masks share) < 7.2 cells.
+        // makes it 10. Near the nadir, the limit is 0.25 x 0.45 x (the width that the two masks share).
         let size = 1000;
         let model = x5_like(size as f64).with_blend(size as f64, true);
         let strips = Strips::new(&model, size as f64, Geometry::EXPANDED).unwrap();
@@ -1357,10 +1357,22 @@ mod tests {
         // Raw row 10 (strip rows 79 to 87): the two lenses see cell (10, 8) of strip column 30, and it has a limit.
         let k = 4 * 10 * crate::seam_model::AI_W + 4 * 8;
         assert!(ai.masks[0][k] > 192 && ai.masks[1][k] > 192);
-        assert!(ai.max[10] < 7.5, "{}", ai.max[10]);
+        assert_eq!(
+            ai.max,
+            crate::seam_model::max_flow([&ai.masks[0], &ai.masks[1]])
+        );
+        // With the guard, the two masks share less than 30 % of the width of the network input.
+        assert!(ai.max[10] < 0.25 * 0.45 * 0.3 * 64.0, "{}", ai.max[10]);
         let at = |row: usize| flows.l2r.0.data[row * COLS + 30];
         assert!((at(540) + 37.5).abs() < 1e-3, "{}", at(540));
-        assert!(at(83) > -0.8 * 37.5, "{}", at(83));
+        // Strip row 83 is almost all raw row 10: the flow is the limit of that row, in pixels.
+        let limit = ai.max[10] * COLS as f32 / crate::seam_model::RAW_W as f32;
+        assert!(
+            (at(83) + limit).abs() < 0.05,
+            "{} and not {}",
+            at(83),
+            -limit
+        );
     }
 
     #[cfg(feature = "seam-model")]
