@@ -97,7 +97,7 @@ of the 8K/24 video:
   share of the seam tiles that are more than 1 pixel from the Studio export is 12%, against 1% for
   the 72 MP photo.
 - Seam flow of a video: Studio uses a neural flow for videos; the library uses the DIS flow of the
-  photo export with the mean of 5 frames. On 7 clips (4K/120, 5.7K/24 and 60, 8K/24 and 30, with and
+  photo export with the mean of 5 frames, or a network that you supply ([Seam model](seam-model.md)). On 7 clips (4K/120, 5.7K/24 and 60, 8K/24 and 30, with and
   without the lens guard, 3 s to 114 s; 20 frames each), the share of the seam tiles that are more
   than 1 pixel from the Studio export goes from 29% to 20%. The flow is better than no flow on 128 of
   the 140 frames. The remaining difference is largest on fast objects near the camera.

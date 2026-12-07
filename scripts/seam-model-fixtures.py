@@ -41,7 +41,7 @@ def opencv_numbers() -> str:
         [((x * 31 + y * 17) % 97) / 8.0 - 6.0, ((x * 5 + y * 3) % 29) * 0.25 - 3.5], axis=2
     ).astype(np.float32)
     large = cv2.resize(flow, (60, 1080), interpolation=cv2.INTER_LINEAR)
-    samples = " ".join(f"{v:.9g}" for v in large.reshape(-1)[::499])
+    samples = " ".join(f"{v:.9g}" for v in large.reshape(-1)[::97])
     return (
         f"area {fnv1a64(area.tobytes()):016x}\n"
         f"mask {fnv1a64(small.tobytes()):016x}\n"
@@ -56,8 +56,10 @@ def network(variant: str) -> onnx.ModelProto:
         names["mask_1"] = "mask1"
     pool = 8 if variant == "wrong-output" else 4
 
+    batch = "N" if variant == "named-dims" else 1
+
     def value(name, channels, rows=544, dtype=TensorProto.FLOAT):
-        return helper.make_tensor_value_info(names[name], dtype, [1, channels, rows, 64])
+        return helper.make_tensor_value_info(names[name], dtype, [batch, channels, rows, 64])
 
     inputs = [
         value(
@@ -73,6 +75,8 @@ def network(variant: str) -> onnx.ModelProto:
     factors = {"k_fu": 0.01, "k_fv": 0.5, "k_bu": -0.02, "k_bv": 0.25, "zero": 0.0}
     if variant == "large":
         factors["k_fu"] = 1e30
+    if variant == "negative-flow":
+        factors["k_fu"] = -0.05
     initializers = [helper.make_tensor(n, TensorProto.FLOAT, [], [v]) for n, v in factors.items()]
     if variant == "external-data":
         k = initializers[0]
@@ -117,7 +121,7 @@ def network(variant: str) -> onnx.ModelProto:
         inputs += [helper.make_tensor_value_info(n, TensorProto.FLOAT, []) for n in factors]
     nodes.append(helper.make_node("Concat", [first, "fv"], ["flow_f"], axis=1))
     nodes.append(helper.make_node("Concat", ["bu", "bv"], ["flow_b"], axis=1))
-    shape = [1, 2, 544 // pool, 64 // pool]
+    shape = [batch, 2, 544 // pool, 64 // pool]
     # The file does not have the order of the contract: the library must find each tensor by its name.
     inputs.reverse()
     outputs = [helper.make_tensor_value_info(n, TensorProto.FLOAT, shape) for n in ["flow_b", "flow_f"]]
@@ -141,6 +145,8 @@ def main():
         "wrong-type",
         "nan",
         "large",
+        "negative-flow",
+        "named-dims",
         "external-data",
         "huge-tensor",
         "initializer-inputs",

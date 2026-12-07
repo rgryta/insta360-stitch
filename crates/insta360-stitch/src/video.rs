@@ -8,8 +8,9 @@
 //! Insta360 Studio uses a similar design on the GPU: a lens lookup map, and a rotation matrix for each frame.
 //!
 //! The seam flow (see `seamflow`) moves the lens positions at the grid points near the seam. Studio uses a neural
-//! flow for videos; the library uses the DIS flow of the photo export, with the mean of the flows of the frames
-//! t - 2 to t + 2 for frame t, as Studio does for its neural flow.
+//! flow for videos; the library uses the DIS flow of the photo export, or a network that the user supplies (see
+//! `seam_model`), with the mean of the flows of the frames t - 2 to t + 2 for frame t, as Studio does for its
+//! neural flow.
 //!
 //! The colour fusion (see `fusion`) is calculated for each frame from the frame itself, as Studio does. The stitch
 //! changes the colour of each lens near the seam before the blend, in a second pass over the pixels where a gain is
@@ -231,7 +232,8 @@ impl FrameStitcher {
 
     /// Makes the seam flow of each frame ([`FrameStitcher::frame_flow`]) with the network `model` in place of the
     /// DIS flow. The map update then has the wider band of a Studio video with the neural flow. An error for a
-    /// lens model without the Studio blend: it has no seam flow.
+    /// lens model without the Studio blend: it has no seam flow. Give the stitch only flows from this stitcher: a
+    /// flow of a stitcher without a model has a different band.
     #[cfg(feature = "seam-model")]
     pub fn with_seam_model(mut self, model: crate::SeamModel) -> Result<Self> {
         if self.model.blend.is_none() {
@@ -260,7 +262,7 @@ impl FrameStitcher {
     }
 
     /// The seam flow of one input frame (`input_frame_bytes`, see [`FrameStitcher::stitch_yuv420_flow`]).
-    /// `None` for a model without the Studio blend. It takes approximately 0.1 s, independent of the size.
+    /// `None` for a model without the Studio blend. The DIS flow takes approximately 0.1 s, independent of the size.
     /// With a seam model ([`FrameStitcher::with_seam_model`]), the network makes the flow, and an error of the
     /// network is an error of the frame. Studio uses the mean of the flows of 5 frames ([`FrameFlow::mean`]).
     pub fn frame_flow(&self, src: &[u8]) -> Result<Option<FrameFlow>> {

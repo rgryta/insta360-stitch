@@ -37,7 +37,8 @@ Insta360 Studio.
 
 The feature `seam-model` is off by default. It adds `SeamModel`: a neural network for the seam flow of a video,
 from an ONNX file that you supply (the library has no network, see [Seam model](seam-model.md)).
-`SeamModel::open(path)` reads and checks the file. `FrameStitcher::with_seam_model(model)` gives a stitcher whose
+`SeamModel::open(path)` reads and checks the file; a clone is cheap and shares the network.
+`FrameStitcher::with_seam_model(model)` gives a stitcher whose
 `frame_flow` uses the network in place of the DIS flow; an error of the network is an error of `frame_flow`. As
 for the DIS flow, give the mean of the flows of the frames t - 2 to t + 2 (`FrameFlow::mean`) to the stitch of frame
 t. The feature uses tract, as `wind-filter`, and has the same limits: the CLI uses it for `--seam-model`, the

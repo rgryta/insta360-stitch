@@ -499,15 +499,15 @@ mod tests {
         for bytes in [&first, &v6] {
             let model =
                 LensModel::new(&crate::parse_trailer(bytes).unwrap(), size, IDENTITY).unwrap();
-            let mut stitchers = vec![FrameStitcher::new(&model, size, width).unwrap()];
-            // With a seam model, the flow has a different reach: the shader must get it from the frame.
-            #[cfg(feature = "seam-model")]
-            stitchers.push(
+            let stitchers = vec![
+                FrameStitcher::new(&model, size, width).unwrap(),
+                // With a seam model, the flow has a different reach: the shader must get it from the frame.
+                #[cfg(feature = "seam-model")]
                 FrameStitcher::new(&model, size, width)
                     .unwrap()
                     .with_seam_model(crate::seam_model::tests::fixture_model())
                     .unwrap(),
-            );
+            ];
             for frames in &stitchers {
                 let gpu = match frames.gpu_video_with(true) {
                     Ok(gpu) => gpu,

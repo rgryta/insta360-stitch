@@ -40,9 +40,11 @@ const OUTPUTS: [&str; 2] = ["flow_f", "flow_b"];
 const MAX_VALUE: f32 = 1e6;
 
 /// A network for the seam flow of a video, from an ONNX file of the user. `docs/seam-model.md` has the contract of
-/// the file. Give it to [`crate::FrameStitcher::with_seam_model`].
+/// the file. Give it to [`crate::FrameStitcher::with_seam_model`]. A clone is cheap: it shares the network, thus one
+/// file can serve several stitchers.
+#[derive(Clone)]
 pub struct SeamModel {
-    plan: TypedRunnableModel<TypedModel>,
+    plan: Arc<TypedRunnableModel<TypedModel>>,
 }
 
 // The stitcher of a video makes the flows of several frames at the same time.
@@ -64,8 +66,10 @@ impl SeamModel {
         Self::from_bytes(&std::fs::read(path)?)
     }
 
-    fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        guarded(|| load(bytes)).map(|plan| SeamModel { plan })
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        guarded(|| load(bytes)).map(|plan| SeamModel {
+            plan: Arc::new(plan),
+        })
     }
 
     /// Runs the network on the strips and the masks of the two lenses (`AI_W` x `AI_H`, 8 bits). The result is
@@ -94,7 +98,7 @@ impl SeamModel {
             };
             Ok([flow(&out[0])?, flow(&out[1])?])
         })?;
-        // A flow is some cells. A larger value becomes infinite in the steps that follow.
+        // A flow is some cells. A very large value can become infinite in the steps that follow.
         let usable = |f: &Raw| f.0.iter().chain(&f.1).all(|v| v.abs() < MAX_VALUE);
         if !flows.iter().all(usable) {
             return invalid("the seam model gave a value that is not a number or is too large");
@@ -169,6 +173,9 @@ fn load(mut bytes: &[u8]) -> TractResult<TypedRunnableModel<TypedModel>> {
     );
     // The ONNX library does not compare the size of a tensor with its data. An element is one byte of the file or
     // more.
+    // shortcut: stops only the large tensors that the file declares; operators on constants (ConstantOfShape, Range,
+    // Expand, Tile) can still use GBs of memory at load. Add a limit per operator if the slot takes files from other
+    // people.
     let too_large = |t: &pb::TensorProto| {
         let elements = t
             .dims
@@ -544,7 +551,32 @@ pub(crate) mod tests {
 
     #[test]
     fn an_initializer_in_the_input_list_is_not_an_input() {
-        SeamModel::from_bytes(fixture!("initializer-inputs")).unwrap();
+        let model = SeamModel::from_bytes(fixture!("initializer-inputs")).unwrap();
+        assert_eq!(flows_of(&model), flows_of(&fixture_model()));
+    }
+
+    #[test]
+    fn a_file_with_a_named_batch_dimension_is_used_with_batch_1() {
+        let model = SeamModel::from_bytes(fixture!("named-dims")).unwrap();
+        assert_eq!(flows_of(&model), flows_of(&fixture_model()));
+    }
+
+    #[test]
+    fn a_clone_of_a_model_shares_the_network() {
+        let model = fixture_model();
+        let clone = model.clone();
+        assert!(Arc::ptr_eq(&model.plan, &clone.plan));
+        assert_eq!(flows_of(&clone), flows_of(&model));
+    }
+
+    /// The flows of a network for strips and masks that change along the rows and the columns.
+    fn flows_of(model: &SeamModel) -> [Raw; 2] {
+        let image = |f: fn(usize) -> u8| -> Vec<u8> { (0..AI_W * AI_H).map(f).collect() };
+        let (strip, mask) = (
+            image(|k| (k * 7 % 251) as u8),
+            image(|k| (k / 61 % 2 * 255) as u8),
+        );
+        model.run([&strip, &strip], [&mask, &mask]).unwrap()
     }
 
     #[test]
@@ -644,14 +676,14 @@ pub(crate) mod tests {
         };
         let u = plane(|x, y| ((x * 31 + y * 17) % 97) as f32 / 8.0 - 6.0);
         let v = plane(|x, y| ((x * 5 + y * 3) % 29) as f32 * 0.25 - 3.5);
-        // OpenCV has the two channels of a pixel one after the other. The file has each 499th value.
+        // OpenCV has the two channels of a pixel one after the other. The file has each 97th value: each row has one.
         let want: Vec<f32> = opencv("flow")
             .split(' ')
             .map(|v| v.parse().unwrap())
             .collect();
-        assert_eq!(want.len(), (2 * COLS * ROWS).div_ceil(499));
+        assert_eq!(want.len(), (2 * COLS * ROWS).div_ceil(97));
         for (n, want) in want.iter().enumerate() {
-            let k = n * 499;
+            let k = n * 97;
             let got = if k % 2 == 0 { u[k / 2] } else { v[k / 2] };
             assert!((got - want).abs() < 1e-4, "value {k}: {got} and not {want}");
         }
@@ -672,6 +704,21 @@ pub(crate) mod tests {
         let k = 60 * RAW_W + 7;
         let (su, sv) = (COLS as f32 / RAW_W as f32, ROWS as f32 / RAW_H as f32);
         ([a.0[k] / su, a.1[k] / sv], [b.0[k] / su, b.1[k] / sv])
+    }
+
+    #[test]
+    fn the_mask_rule_reads_the_mask_at_the_first_pixel_of_each_cell() {
+        // Lens 0 does not see only pixel (40, 12): the first pixel of cell (row 10, column 3).
+        let (mut a, mut b) = flat(-3.0, 0.5, 2.0, -0.25);
+        let mut m0 = vec![255u8; AI_W * AI_H];
+        m0[4 * 10 * AI_W + 4 * 3] = 191;
+        let m1 = vec![255u8; AI_W * AI_H];
+        process(&mut a, &mut b, [&m0, &m1], &vec![RAW_W as f32; RAW_H]);
+        let sv = ROWS as f32 / RAW_H as f32;
+        // In the cell, flow_f takes the opposite of flow_b: v = 0.25. The other cells keep v = 0.5.
+        assert_eq!(a.1[10 * RAW_W + 3] / sv, 0.25);
+        assert_eq!(a.1[3 * RAW_W + 10] / sv, 0.5);
+        assert_eq!(a.1[10 * RAW_W + 4] / sv, 0.5);
     }
 
     #[test]

@@ -52,7 +52,8 @@ The library checks the file when it opens it:
 - If the network gives a value that is not a number, or a value that is too large for a flow (1 000 000 or more),
   the frame is an error and the stitch stops.
 
-The library runs the network of the file in your process. Use only a file from a source that you trust.
+The library runs the network of the file in your process. A wrong file can use all the memory of the computer when
+the library loads or runs it. Use only a file from a source that you trust.
 
 The ONNX library is [tract](https://github.com/sonos/tract) 0.22. It supports the common operators of ONNX operator
 sets 9 to 18. If the file has an operator that tract does not have, the library gives an error when it opens the
@@ -64,7 +65,7 @@ These are the steps of Insta360 Studio for a video, as far as we know them:
 
 1. It renders the strip of each lens and reduces it to 64 x 544 pixels (the area resize of OpenCV).
 2. It makes one mask for each lens. With the premium lens guard, each lens loses 16 strip columns on the side of the
-   other lens.
+   other lens. Without the guard, a mask ends only where its lens does not see.
 3. It runs the network.
 4. It makes the two flows agree. In u, the larger flow wins. Where only one lens sees a cell, the other flow is the
    opposite of its flow. Where the two flows disagree and one is in the range of a real parallax, that one wins.
@@ -78,6 +79,9 @@ These are the steps of Insta360 Studio for a video, as far as we know them:
 
 ## Limits
 
+- The library cannot see if the network uses a different convention, for example input values 0 to 1, or the two
+  outputs in the opposite order. Such a file gives a wrong seam and no error. Compare a frame with and without
+  `--seam-model`.
 - Videos only. A photo always uses the DIS flow.
 - The CLI and the Rust library only. The packages for Node.js, Python, Kotlin and Java do not have the slot.
 - Not for Windows on ARM: tract does not build for that target.
