@@ -21,28 +21,10 @@ use jpeg_encoder::{rgb_to_ycbcr, Encoder, ImageBuffer, JpegColorType};
 
 mod bullet_time_cut;
 use bullet_time_cut::bullet_time_cut;
-#[cfg(not(all(windows, target_arch = "aarch64")))]
 mod wind_filter;
-/// tract does not build for Windows on ARM: this build has no wind filter.
-#[cfg(all(windows, target_arch = "aarch64"))]
-mod wind_filter {
-    pub const CHANNELS: usize = 2;
-    pub const SAMPLE_RATE: usize = 48000;
-
-    pub fn filter(
-        _: &str,
-        _: &str,
-        _: &std::path::Path,
-        _: &[String],
-        _: &std::path::Path,
-    ) -> crate::Result<bool> {
-        Err("the CLI for Windows on ARM has no wind filter".into())
-    }
-}
 use wind_filter::{CHANNELS, SAMPLE_RATE};
 
 /// The seam model of `video --seam-model`: a network from an ONNX file of the user makes the seam flow.
-#[cfg(not(all(windows, target_arch = "aarch64")))]
 mod seam_model {
     pub use insta360_stitch::SeamModel;
 
@@ -56,22 +38,6 @@ mod seam_model {
         model: SeamModel,
     ) -> crate::Result<insta360_stitch::FrameStitcher> {
         Ok(frames.with_seam_model(model)?)
-    }
-}
-/// tract does not build for Windows on ARM: this build has no seam model.
-#[cfg(all(windows, target_arch = "aarch64"))]
-mod seam_model {
-    pub struct SeamModel;
-
-    pub fn open(_: &std::path::Path) -> crate::Result<SeamModel> {
-        Err("the CLI for Windows on ARM has no seam model".into())
-    }
-
-    pub fn add(
-        frames: insta360_stitch::FrameStitcher,
-        _: SeamModel,
-    ) -> crate::Result<insta360_stitch::FrameStitcher> {
-        Ok(frames)
     }
 }
 

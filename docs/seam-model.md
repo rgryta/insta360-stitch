@@ -55,7 +55,7 @@ The library checks the file when it opens it:
 The library runs the network of the file in your process. A wrong file can use all the memory of the computer when
 the library loads or runs it. Use only a file from a source that you trust.
 
-The ONNX library is [tract](https://github.com/sonos/tract) 0.22. It supports the common operators of ONNX operator
+The ONNX library is [tract](https://github.com/sonos/tract) 0.23. It supports the common operators of ONNX operator
 sets 9 to 18. If the file has an operator that tract does not have, the library gives an error when it opens the
 file.
 
@@ -85,7 +85,6 @@ These are the steps of Insta360 Studio for a video, as far as we know them:
   `--seam-model`.
 - Videos only. A photo always uses the DIS flow.
 - The CLI and the Rust library only. The packages for Node.js, Python, Kotlin and Java do not have the slot.
-- Not for Windows on ARM: tract does not build for that target.
 - Not with `--bullet-time-view`: that view has no seam flow.
 - Studio uses the mean of the flows of 5 frames (t - 2 to t + 2). The CLI does this. With the Rust library, the
   caller does it (`FrameFlow::mean`).

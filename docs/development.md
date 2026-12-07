@@ -1,6 +1,6 @@
 # Development
 
-The core and the CLI need Rust 1.88 or later. Run these commands from the root of the repository:
+The core and the CLI need Rust 1.91 or later. Run these commands from the root of the repository:
 
 ```sh
 cargo fmt --all --check

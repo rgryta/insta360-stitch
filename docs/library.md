@@ -21,7 +21,7 @@ cargo add insta360-stitch                  # The processor only
 cargo add insta360-stitch --features gpu   # Also the GPU
 ```
 
-The core needs Rust 1.88 or later. The default feature `parallel` uses all processor cores (rayon). The feature `gpu`
+The core needs Rust 1.91 or later. The default feature `parallel` uses all processor cores (rayon). The feature `gpu`
 adds the GPU path (wgpu with Vulkan, DirectX 12 or Metal). Without it, `GpuStitcher`, `GpuPhoto` and `GpuVideo` do
 not exist, and the GPU option has no effect.
 
@@ -29,11 +29,11 @@ The feature `wind-filter` is off by default. It adds the module `wind_filter`: `
 the wind noise of audio with the public DeepFilterNet3 model (see `NOTICE`). The input is interleaved stereo samples
 at 48 kHz, as 32-bit floats in little-endian byte order (`CHANNELS`, `SAMPLE_RATE`). The output has the same format
 and the same number of samples, at the same times. The function returns the number of samples of each channel. The
-model is 8 MB, and its inference code (tract) adds approximately 20 MB to a program (12 MB when tract is built for
+model is 8 MB, and its inference code (tract) adds approximately 28 MB to a program (17 MB when tract is built for
 size, as the release profile of this repository does: `opt-level = "s"` for the tract packages). The CLI uses this
-feature for `--wind-filter`. The packages for Node.js, Python, Kotlin and Java do not have it. The feature does not
-build for Windows on ARM (tract needs a GNU assembler there). The result is not the same as the wind filter of
-Insta360 Studio.
+feature for `--wind-filter`. The packages for Node.js, Python, Kotlin and Java do not have it. For Windows on ARM,
+tract compiles its assembly files with clang: clang must be on the `PATH`. The result is not the same as the wind
+filter of Insta360 Studio.
 
 The feature `seam-model` is off by default. It adds `SeamModel`: a neural network for the seam flow of a video,
 from an ONNX file that you supply (the library has no network, see [Seam model](seam-model.md)).
@@ -42,7 +42,7 @@ from an ONNX file that you supply (the library has no network, see [Seam model](
 flow; an error of the network is an error of `frame_flow`. As for the DIS flow, give the mean of the flows of the
 frames t - 2 to t + 2 (`FrameFlow::mean`) to the stitch of frame t. The feature uses tract, as `wind-filter`, and
 has the same limits: the CLI uses it for `--seam-model`, the packages for Node.js, Python, Kotlin and Java do not
-have it, and it does not build for Windows on ARM.
+have it, and Windows on ARM needs clang.
 
 The main entry points: `read_trailer` reads the trailer from a seekable source, and `Stitcher::new` makes the stitcher.
 Then use `Stitcher::photo`, `photo_into` or `photo_bands` for a photo, `Stitcher::frame_stitcher` for a stabilized

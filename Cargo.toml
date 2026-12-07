@@ -6,7 +6,7 @@ members = ["crates/insta360-stitch", "crates/cli", "bindings/node", "bindings/py
 version = "0.0.4"
 edition = "2021"
 license = "MIT OR Apache-2.0"
-rust-version = "1.88"
+rust-version = "1.91"
 repository = "https://github.com/rgryta/insta360-stitch"
 
 [workspace.dependencies]
@@ -17,11 +17,13 @@ insta360-stitch = { path = "crates/insta360-stitch", version = "0.0.4" }
 lto = "thin"
 codegen-units = 1
 
-# The wind filter is much faster than real time, thus tract is built for size: the CLI is 8 MB smaller, and the
+# The wind filter is much faster than real time, thus tract is built for size: the CLI is 11 MB smaller, and the
 # filter is approximately 10% slower.
 [profile.release.package.tract-core]
 opt-level = "s"
 [profile.release.package.tract-data]
+opt-level = "s"
+[profile.release.package.tract-extra]
 opt-level = "s"
 [profile.release.package.tract-linalg]
 opt-level = "s"
@@ -36,4 +38,6 @@ opt-level = "s"
 [profile.release.package.tract-pulse]
 opt-level = "s"
 [profile.release.package.tract-pulse-opl]
+opt-level = "s"
+[profile.release.package.tract-transformers]
 opt-level = "s"
