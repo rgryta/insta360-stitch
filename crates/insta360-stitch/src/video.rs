@@ -19,7 +19,7 @@ use crate::error::{invalid, unsupported, Result};
 use crate::fusion::{FusionGeometry, FusionHistory, FusionMaps};
 use crate::lens::{blend_weight, column_angle, direction, row_angle, LensModel};
 use crate::math::{apply, Mat3};
-use crate::seamflow::{Flows, SeamFlow, Strips};
+use crate::seamflow::{Flows, Geometry, SeamFlow, Strips};
 use crate::stitch::MAX_VIDEO_WIDTH;
 use std::sync::OnceLock;
 
@@ -224,15 +224,24 @@ impl FrameStitcher {
         self.stitch_yuv420_flow(&FrameRotation::fixed(*rotation), None, src, out)
     }
 
+    /// The geometry of the map update of the seam flow.
+    fn geometry(&self) -> Geometry {
+        Geometry::DIS
+    }
+
+    /// The seam strips. `None` for a model without the Studio blend.
+    pub(crate) fn strips(&self) -> Option<&Strips> {
+        self.strips
+            .get_or_init(|| Strips::new(&self.model, self.lens_size as f64, self.geometry()))
+            .as_ref()
+    }
+
     /// The seam flow of one input frame (`input_frame_bytes`, see [`FrameStitcher::stitch_yuv420_flow`]).
     /// `None` for a model without the Studio blend. It takes approximately 0.1 s, independent of the size.
     pub fn frame_flow(&self, src: &[u8]) -> Result<Option<FrameFlow>> {
         self.check_input(src)?;
         let size = self.lens_size;
-        let Some(strips) = self
-            .strips
-            .get_or_init(|| Strips::new(&self.model, size as f64))
-        else {
+        let Some(strips) = self.strips() else {
             return Ok(None);
         };
         let luma = [&src[..size * size], &src[size * size..2 * size * size]];
@@ -328,12 +337,8 @@ impl FrameStitcher {
         out: &mut [u8],
     ) -> Result<()> {
         self.check_frame(rotation, src, out)?;
-        let seam = flow.and_then(|flow| {
-            let strips = self
-                .strips
-                .get_or_init(|| Strips::new(&self.model, self.lens_size as f64));
-            Some(SeamFlow::from_flows(&self.model, strips.as_ref()?, &flow.0))
-        });
+        let seam =
+            flow.and_then(|flow| Some(SeamFlow::from_flows(&self.model, self.strips()?, &flow.0)));
         let grid = self.grid(rotation, seam.as_ref());
         let fused = fusion.map(|fusion| self.fused(rotation, fusion, &grid));
         let gw = self.grid_cols.len();

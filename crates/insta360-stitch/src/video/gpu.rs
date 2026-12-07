@@ -16,7 +16,7 @@ use super::{FrameFlow, FrameFusion, FrameRotation, FrameStitcher};
 use crate::blend::{H as GH, W as GW};
 use crate::error::{invalid, unsupported, Result};
 use crate::gpu::{lost, Fail};
-use crate::seamflow::{SeamFlow, Strips};
+use crate::seamflow::SeamFlow;
 
 /// The most row rotations of a lens (the CLI uses 5).
 const MAX_ROWS: usize = 64;
@@ -309,12 +309,8 @@ impl FrameStitcher {
                 "the GPU takes at most {MAX_ROWS} row rotations of a lens"
             ));
         }
-        let seam = flow.and_then(|flow| {
-            let strips = self
-                .strips
-                .get_or_init(|| Strips::new(&self.model, self.lens_size as f64));
-            Some(SeamFlow::from_flows(&self.model, strips.as_ref()?, &flow.0))
-        });
+        let seam =
+            flow.and_then(|flow| Some(SeamFlow::from_flows(&self.model, self.strips()?, &flow.0)));
         // The frame buffer: the centre rotation, the flags, the seam flow, the gains and the row rotations.
         let mut f = vec![0f32; F_MAPS];
         for (r, row) in rotation.centre.iter().enumerate() {
@@ -328,6 +324,7 @@ impl FrameStitcher {
         f[12] = if fusion.is_some() { 1.0 } else { 0.0 };
         match &seam {
             Some(seam) => {
+                f[13] = seam.reach();
                 let (du, dv) = seam.planes();
                 for l in 0..2 {
                     f.extend_from_slice(&du[l]);
