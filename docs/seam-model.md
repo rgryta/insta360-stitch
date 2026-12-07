@@ -49,7 +49,10 @@ The library checks the file when it opens it:
 - Each declared type must be float32. Each declared dimension that is a number must be the one of the table. A
   dimension with a name is permitted: the library sets it.
 - The outputs must have the shape of the table after the library sets the inputs.
-- If the network gives a value that is not a finite number, the frame is an error and the stitch stops.
+- If the network gives a value that is not a number, or a value that is too large for a flow (1 000 000 or more),
+  the frame is an error and the stitch stops.
+
+The library runs the network of the file in your process. Use only a file from a source that you trust.
 
 The ONNX library is [tract](https://github.com/sonos/tract) 0.22. It supports the common operators of ONNX operator
 sets 9 to 18. If the file has an operator that tract does not have, the library gives an error when it opens the

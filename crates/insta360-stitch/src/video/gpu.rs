@@ -499,45 +499,57 @@ mod tests {
         for bytes in [&first, &v6] {
             let model =
                 LensModel::new(&crate::parse_trailer(bytes).unwrap(), size, IDENTITY).unwrap();
-            let frames = FrameStitcher::new(&model, size, width).unwrap();
-            let gpu = match frames.gpu_video_with(true) {
-                Ok(gpu) => gpu,
-                Err(Fail::Unavailable(reason)) => {
-                    eprintln!("no GPU ({reason}): the test of the GPU video stitch did not run");
-                    return;
+            let mut stitchers = vec![FrameStitcher::new(&model, size, width).unwrap()];
+            // With a seam model, the flow has a different reach: the shader must get it from the frame.
+            #[cfg(feature = "seam-model")]
+            stitchers.push(
+                FrameStitcher::new(&model, size, width)
+                    .unwrap()
+                    .with_seam_model(crate::seam_model::tests::fixture_model())
+                    .unwrap(),
+            );
+            for frames in &stitchers {
+                let gpu = match frames.gpu_video_with(true) {
+                    Ok(gpu) => gpu,
+                    Err(Fail::Unavailable(reason)) => {
+                        eprintln!(
+                            "no GPU ({reason}): the test of the GPU video stitch did not run"
+                        );
+                        return;
+                    }
+                    Err(fail) => panic!("{fail}"),
+                };
+                eprintln!("GPU: {}", gpu.name());
+                let flow = frames.frame_flow(&src).unwrap();
+                assert!(flow.is_some(), "a seam flow");
+                for (flow, fusion) in [(None, None), (flow.as_ref(), Some(&fusion))] {
+                    let mut cpu = vec![0u8; frames.output_frame_bytes()];
+                    frames
+                        .stitch_yuv420_full(&rotation, flow, fusion, &src, &mut cpu)
+                        .unwrap();
+                    // The output comes one call later: the first call gives nothing, `finish_gpu` gives the frame.
+                    let none = frames
+                        .stitch_yuv420_gpu(&gpu, &rotation, flow, fusion, &src, vec![0; cpu.len()])
+                        .unwrap();
+                    assert!(none.is_none());
+                    let on_gpu = frames.finish_gpu(&gpu).unwrap().unwrap();
+                    assert!(frames.finish_gpu(&gpu).unwrap().is_none());
+                    let diffs: Vec<u8> = cpu
+                        .iter()
+                        .zip(&on_gpu)
+                        .map(|(a, b)| a.abs_diff(*b))
+                        .collect();
+                    let max = *diffs.iter().max().unwrap();
+                    let different = diffs.iter().filter(|&&d| d > 0).count();
+                    eprintln!(
+                        "mei {}, flow {}: max {max}, {different} different bytes",
+                        model.lenses[0].mei.is_some(),
+                        flow.is_some()
+                    );
+                    assert!(max <= 2, "max difference {max}");
+                    // A real GPU rounds 0.04 % of the bytes to the other level, the software adapter on Windows 1.5 %.
+                    assert!(different * 20 < diffs.len(), "{different} different bytes");
                 }
-                Err(fail) => panic!("{fail}"),
-            };
-            eprintln!("GPU: {}", gpu.name());
-            let flow = frames.frame_flow(&src).unwrap();
-            assert!(flow.is_some(), "a seam flow");
-            for (flow, fusion) in [(None, None), (flow.as_ref(), Some(&fusion))] {
-                let mut cpu = vec![0u8; frames.output_frame_bytes()];
-                frames
-                    .stitch_yuv420_full(&rotation, flow, fusion, &src, &mut cpu)
-                    .unwrap();
-                // The output comes one call later: the first call gives nothing, `finish_gpu` gives the frame.
-                let none = frames
-                    .stitch_yuv420_gpu(&gpu, &rotation, flow, fusion, &src, vec![0; cpu.len()])
-                    .unwrap();
-                assert!(none.is_none());
-                let on_gpu = frames.finish_gpu(&gpu).unwrap().unwrap();
-                assert!(frames.finish_gpu(&gpu).unwrap().is_none());
-                let diffs: Vec<u8> = cpu
-                    .iter()
-                    .zip(&on_gpu)
-                    .map(|(a, b)| a.abs_diff(*b))
-                    .collect();
-                let max = *diffs.iter().max().unwrap();
-                let different = diffs.iter().filter(|&&d| d > 0).count();
-                eprintln!(
-                    "mei {}, flow {}: max {max}, {different} different bytes",
-                    model.lenses[0].mei.is_some(),
-                    flow.is_some()
-                );
-                assert!(max <= 2, "max difference {max}");
-                // A real GPU rounds 0.04 % of the bytes to the other level, the software adapter on Windows 1.5 %.
-                assert!(different * 20 < diffs.len(), "{different} different bytes");
             }
         }
     }

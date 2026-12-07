@@ -71,6 +71,8 @@ def network(variant: str) -> onnx.ModelProto:
         value("mask_1", 1),
     ]
     factors = {"k_fu": 0.01, "k_fv": 0.5, "k_bu": -0.02, "k_bv": 0.25, "zero": 0.0}
+    if variant == "large":
+        factors["k_fu"] = 1e30
     initializers = [helper.make_tensor(n, TensorProto.FLOAT, [], [v]) for n, v in factors.items()]
     if variant == "external-data":
         k = initializers[0]
@@ -78,6 +80,12 @@ def network(variant: str) -> onnx.ModelProto:
         k.data_location = TensorProto.EXTERNAL
         entry = k.external_data.add()
         entry.key, entry.value = "location", "weights.bin"
+    if variant == "huge-tensor":
+        # The number of elements overflows 64 bits to 4: more elements than the file has bytes.
+        k = initializers[0]
+        k.ClearField("float_data")
+        k.dims[:] = [2**62 + 1, 4]
+        k.raw_data = bytes(16)
     nodes = []
 
     def pooled(source, out, strip):
@@ -104,10 +112,15 @@ def network(variant: str) -> onnx.ModelProto:
         inputs.append(helper.make_tensor_value_info("extra", TensorProto.FLOAT, [1, 1, 136, 16]))
         nodes.append(helper.make_node("Add", ["fu", "extra"], ["fu_extra"]))
         first = "fu_extra"
+    if variant == "initializer-inputs":
+        # An old exporter also lists each initializer as an input.
+        inputs += [helper.make_tensor_value_info(n, TensorProto.FLOAT, []) for n in factors]
     nodes.append(helper.make_node("Concat", [first, "fv"], ["flow_f"], axis=1))
     nodes.append(helper.make_node("Concat", ["bu", "bv"], ["flow_b"], axis=1))
     shape = [1, 2, 544 // pool, 64 // pool]
-    outputs = [helper.make_tensor_value_info(n, TensorProto.FLOAT, shape) for n in ["flow_f", "flow_b"]]
+    # The file does not have the order of the contract: the library must find each tensor by its name.
+    inputs.reverse()
+    outputs = [helper.make_tensor_value_info(n, TensorProto.FLOAT, shape) for n in ["flow_b", "flow_f"]]
     graph = helper.make_graph(nodes, "seam-model-fixture", inputs, outputs, initializers)
     model = helper.make_model(
         graph, producer_name="insta360-stitch", opset_imports=[helper.make_opsetid("", 13)]
@@ -127,7 +140,10 @@ def main():
         "wrong-output",
         "wrong-type",
         "nan",
+        "large",
         "external-data",
+        "huge-tensor",
+        "initializer-inputs",
     ]:
         (OUT / f"{variant}.onnx").write_bytes(network(variant).SerializeToString())
     print(f"OpenCV {cv2.__version__}, onnx {onnx.__version__}: wrote {OUT}")

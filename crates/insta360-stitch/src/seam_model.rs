@@ -36,6 +36,8 @@ pub(crate) type Raw = (Vec<f32>, Vec<f32>);
 const INPUTS: [(&str, usize); 4] = [("input_0", 3), ("input_1", 3), ("mask_0", 1), ("mask_1", 1)];
 /// The outputs of the network: `[1, 2, RAW_H, RAW_W]`, float32, channel 0 is u and channel 1 is v.
 const OUTPUTS: [&str; 2] = ["flow_f", "flow_b"];
+/// An output value of the network must be smaller than this (a real flow is some cells).
+const MAX_VALUE: f32 = 1e6;
 
 /// A network for the seam flow of a video, from an ONNX file of the user. `docs/seam-model.md` has the contract of
 /// the file. Give it to [`crate::FrameStitcher::with_seam_model`].
@@ -82,14 +84,20 @@ impl SeamModel {
                 tensor(1, masks[1], 255.0)?,
             ))?;
             let flow = |t: &TValue| -> TractResult<Raw> {
-                let (u, v) = t.as_slice::<f32>()?.split_at(RAW_W * RAW_H);
+                let values = t.as_slice::<f32>()?;
+                ensure!(
+                    values.len() == 2 * RAW_W * RAW_H,
+                    "an output has a wrong size"
+                );
+                let (u, v) = values.split_at(RAW_W * RAW_H);
                 Ok((u.to_vec(), v.to_vec()))
             };
             Ok([flow(&out[0])?, flow(&out[1])?])
         })?;
-        let finite = |f: &Raw| f.0.iter().chain(&f.1).all(|v| v.is_finite());
-        if !flows.iter().all(finite) {
-            return invalid("the seam model gave a value that is not a number");
+        // A flow is some cells. A larger value becomes infinite in the steps that follow.
+        let usable = |f: &Raw| f.0.iter().chain(&f.1).all(|v| v.abs() < MAX_VALUE);
+        if !flows.iter().all(usable) {
+            return invalid("the seam model gave a value that is not a number or is too large");
         }
         Ok(flows)
     }
@@ -105,13 +113,12 @@ fn guarded<T>(f: impl FnOnce() -> TractResult<T>) -> Result<T> {
     }
 }
 
-/// True if a tensor of `graph`, or of a graph in it, has its data in a different file.
-fn has_external_data(graph: &pb::GraphProto) -> bool {
-    let external = |t: &pb::TensorProto| !t.external_data.is_empty() || t.data_location == Some(1);
-    graph.initializer.iter().any(external)
+/// True if `test` is true for a tensor of `graph`, or of a graph in it.
+fn any_tensor(graph: &pb::GraphProto, test: &dyn Fn(&pb::TensorProto) -> bool) -> bool {
+    graph.initializer.iter().any(test)
         || graph.node.iter().flat_map(|n| &n.attribute).any(|a| {
-            a.t.iter().chain(&a.tensors).any(external)
-                || a.g.iter().chain(&a.graphs).any(has_external_data)
+            a.t.iter().chain(&a.tensors).any(test)
+                || a.g.iter().chain(&a.graphs).any(|g| any_tensor(g, test))
         })
 }
 
@@ -149,14 +156,29 @@ fn check_declared(value: &pb::ValueInfoProto, shape: [usize; 4]) -> TractResult<
 
 /// Makes the network of an ONNX file, with all the checks of [`SeamModel::open`].
 fn load(mut bytes: &[u8]) -> TractResult<TypedRunnableModel<TypedModel>> {
+    let file_len = bytes.len();
     let onnx = tract_onnx::onnx();
     let proto = onnx
         .proto_model_for_read(&mut bytes)
         .context("the file is not an ONNX model")?;
     let graph = proto.graph.as_ref().context("the file has no graph")?;
+    let external = |t: &pb::TensorProto| !t.external_data.is_empty() || t.data_location == Some(1);
     ensure!(
-        !has_external_data(graph),
+        !any_tensor(graph, &external),
         "the file has external data; put all the data in the one file"
+    );
+    // The ONNX library does not compare the size of a tensor with its data. An element is one byte of the file or
+    // more.
+    let too_large = |t: &pb::TensorProto| {
+        let elements = t
+            .dims
+            .iter()
+            .try_fold(1usize, |n, &d| n.checked_mul(usize::try_from(d).ok()?));
+        elements.is_none_or(|n| n > file_len)
+    };
+    ensure!(
+        !any_tensor(graph, &too_large),
+        "a tensor of the file has more elements than the file has bytes"
     );
     // An initializer can also be in the input list: it is a constant, not an input.
     let constants: BTreeSet<&str> = graph.initializer.iter().map(|t| &*t.name).collect();
@@ -184,9 +206,6 @@ fn load(mut bytes: &[u8]) -> TractResult<TypedRunnableModel<TypedModel>> {
     for (name, channels) in INPUTS {
         let input = inputs.iter().find(|i| i.name == name).context("input")?;
         check_declared(input, [1, channels, AI_H, AI_W])?;
-    }
-    for output in &outputs {
-        check_declared(output, [1, 2, RAW_H, RAW_W])?;
     }
     let mut model = onnx.model_for_proto_model(&proto)?;
     model.set_input_names(INPUTS.map(|i| i.0))?;
@@ -497,7 +516,7 @@ pub(crate) mod tests {
         );
         let error = load_error(fixture!("wrong-output"));
         assert!(
-            error.contains("flow_f must have the shape [1, 2, 136, 16]"),
+            error.contains("flow_f must be float32 with the shape [1, 2, 136, 16]"),
             "{error}"
         );
     }
@@ -511,7 +530,27 @@ pub(crate) mod tests {
     #[test]
     fn a_file_with_external_data_is_an_error() {
         let error = load_error(fixture!("external-data"));
-        assert!(error.contains("external data"), "{error}");
+        assert!(
+            error.contains("put all the data in the one file"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_tensor_with_more_elements_than_the_file_has_bytes_is_an_error() {
+        let error = load_error(fixture!("huge-tensor"));
+        assert!(error.contains("more elements than the file"), "{error}");
+    }
+
+    #[test]
+    fn an_initializer_in_the_input_list_is_not_an_input() {
+        SeamModel::from_bytes(fixture!("initializer-inputs")).unwrap();
+    }
+
+    #[test]
+    fn a_panic_of_the_onnx_library_is_an_error() {
+        let error = guarded::<()>(|| panic!("a wrong file")).unwrap_err();
+        assert!(error.to_string().contains("the ONNX library stopped"));
     }
 
     #[test]
@@ -543,6 +582,11 @@ pub(crate) mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("a value that is not a number"), "{error}");
+        // 1e30 for each grey level: finite, but not a flow.
+        let model = SeamModel::from_bytes(fixture!("large")).unwrap();
+        let white = vec![255u8; AI_W * AI_H];
+        let error = model.run([&white, &white], [&image, &image]).unwrap_err();
+        assert!(error.to_string().contains("is too large"), "{error}");
     }
 
     /// The numbers of `scripts/seam-model-fixtures.py` from OpenCV.
