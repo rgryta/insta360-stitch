@@ -72,12 +72,10 @@ of the 8K/24 video:
 | Seam strips, mask and search as Studio, colour fusion bands as Studio (#92 to #94), and later changes | 0.43 | 3.59 | - |
 
 - Seam flow: the difference does not show all of the effect. At the seam, the share of the 96 x 96
-  tiles (at 4096 pixels width) that are more than 1 pixel from the Studio export goes from 28% to
-  1% (72 MP) and from 30% to 12% (18 MP). The 18 MP photo keeps more of the difference, because
-  Studio uses its neural flow for it, not the DIS flow (see the next point). The flow moves sharp
-  details to their Studio position. Before, the two lenses gave a soft double image there, and a
-  soft image has a smaller mean difference than a sharp image with a small offset. We think that
-  this is why the difference of the 18 MP photo goes from 0.96 to 1.00.
+  tiles (at 4096 pixels width) that are more than 1 pixel from the Studio export goes from 41% to
+  0% for the 72 MP photo. For the 18 MP photo, it does not go down (43% without the flow, 49% with
+  it), because Studio uses its neural flow for that photo, not the DIS flow (see below). This
+  agrees with the difference of the 18 MP photo, which goes from 0.96 to 1.00.
 - Colour fusion of a video: Studio calculates the colour fusion for each frame, and it starts from the solution of
   the frame before. The library does the same (#71). The library samples the video band without the seam flow,
   because Studio uses its neural flow there (#33, #94). Before #71 and #94, on 3 frames of the 8K/24 clip, the mean difference to the Studio frame within 6 degrees of the seam
@@ -94,14 +92,14 @@ of the 8K/24 video:
 - Seam flow of a small photo: by default, Studio uses its neural flow when the longer side of the
   source is less than 7681 pixels. This is the case for the 18 MP photo (5888 x 2944). The 72 MP
   photo (11904 x 5952) uses the DIS flow. The library has the DIS flow only (#33). For the 18 MP photo, the
-  share of the seam tiles that are more than 1 pixel from the Studio export is 12%, against 1% for
+  share of the seam tiles that are more than 1 pixel from the Studio export is 49%, against 0% for
   the 72 MP photo.
 - Seam flow of a video: Studio uses a neural flow for videos; the library uses the DIS flow of the
   photo export with the mean of 5 frames. On 7 clips (4K/120, 5.7K/24 and 60, 8K/24 and 30, with and
   without the lens guard, 3 s to 114 s; 20 frames each), the share of the seam tiles that are more
-  than 1 pixel from the Studio export goes from 29% to 20% with the DIS flow. The flow is better than no flow on 128 of
+  than 1 pixel from the Studio export goes from 80% to 56% with the DIS flow. The flow is better than no flow on 133 of
   the 140 frames. The remaining difference is largest on fast objects near the camera. A network that you
-  supply ([Seam model](seam-model.md)) can replace the DIS flow; there is no measurement for it yet.
+  supply ([Seam model](seam-model.md)) can replace the DIS flow; #33 has a measurement.
 - Short IMU streams: as Studio (`GyroProcessImpl::inputGyroDataBatchWithBoxGravityFilter`), a stream
   shorter than 10 s gets one gravity, the mean of all its samples.
 - Motion sensor alignment: before, the library also turned the motion sensor by the calibration
