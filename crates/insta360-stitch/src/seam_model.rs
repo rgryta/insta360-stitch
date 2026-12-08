@@ -44,7 +44,7 @@ const MAX_VALUE: f32 = 1e6;
 /// file can serve several stitchers.
 #[derive(Clone)]
 pub struct SeamModel {
-    plan: Arc<TypedRunnableModel<TypedModel>>,
+    plan: Arc<TypedRunnableModel>,
 }
 
 // The stitcher of a video makes the flows of several frames at the same time.
@@ -67,9 +67,7 @@ impl SeamModel {
     }
 
     pub(crate) fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        guarded(|| load(bytes)).map(|plan| SeamModel {
-            plan: Arc::new(plan),
-        })
+        guarded(|| load(bytes)).map(|plan| SeamModel { plan })
     }
 
     /// Runs the network on the strips and the masks of the two lenses (`AI_W` x `AI_H`, 8 bits). The result is
@@ -88,7 +86,7 @@ impl SeamModel {
                 tensor(1, masks[1], 255.0)?,
             ))?;
             let flow = |t: &TValue| -> TractResult<Raw> {
-                let values = t.as_slice::<f32>()?;
+                let values = t.try_as_plain_ram()?.as_slice::<f32>()?;
                 ensure!(
                     values.len() == 2 * RAW_W * RAW_H,
                     "an output has a wrong size"
@@ -159,7 +157,7 @@ fn check_declared(value: &pb::ValueInfoProto, shape: [usize; 4]) -> TractResult<
 }
 
 /// Makes the network of an ONNX file, with all the checks of [`SeamModel::open`].
-fn load(mut bytes: &[u8]) -> TractResult<TypedRunnableModel<TypedModel>> {
+fn load(mut bytes: &[u8]) -> TractResult<Arc<TypedRunnableModel>> {
     let file_len = bytes.len();
     let onnx = tract_onnx::onnx();
     let proto = onnx
@@ -219,7 +217,7 @@ fn load(mut bytes: &[u8]) -> TractResult<TypedRunnableModel<TypedModel>> {
     for (i, (_, channels)) in INPUTS.iter().enumerate() {
         model.set_input_fact(i, f32::fact([1, *channels, AI_H, AI_W]).into())?;
     }
-    model.set_output_names(OUTPUTS)?;
+    model.select_outputs_by_name(OUTPUTS)?;
     let model = model.into_typed()?;
     for (i, name) in OUTPUTS.iter().enumerate() {
         let fact = model.output_fact(i)?;

@@ -75,8 +75,6 @@ fn synthetic_insv(name: &str, audio: bool) -> (std::path::PathBuf, std::path::Pa
 }
 
 /// The samples of the first audio stream of `path`: interleaved stereo at 48 kHz.
-// Only the wind filter test uses it, and the CLI for Windows on ARM has no wind filter.
-#[cfg(not(all(windows, target_arch = "aarch64")))]
 fn audio(path: &Path) -> Vec<f32> {
     let out = Command::new("ffmpeg")
         .args(["-v", "error", "-i"])
@@ -124,8 +122,6 @@ fn a_video_stitches_with_ffmpeg_and_keeps_its_filters_with_a_filter_of_the_user(
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-// The CLI for Windows on ARM has no wind filter.
-#[cfg(not(all(windows, target_arch = "aarch64")))]
 #[test]
 fn the_wind_filter_gives_aac_stereo_audio_at_48_khz() {
     if !has("ffmpeg") || !has("ffprobe") {
@@ -168,14 +164,11 @@ fn the_wind_filter_gives_aac_stereo_audio_at_48_khz() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-// The CLI for Windows on ARM has no seam model.
-#[cfg(not(all(windows, target_arch = "aarch64")))]
 const SEAM_MODELS: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../tests/fixtures/seam-model/"
 );
 
-#[cfg(not(all(windows, target_arch = "aarch64")))]
 #[test]
 fn a_seam_model_makes_the_seam_flow_of_the_video() {
     if !has("ffmpeg") || !has("ffprobe") {
@@ -219,7 +212,6 @@ fn a_seam_model_makes_the_seam_flow_of_the_video() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-#[cfg(not(all(windows, target_arch = "aarch64")))]
 #[test]
 fn a_wrong_seam_model_stops_the_command_before_it_reads_the_video() {
     let dir =

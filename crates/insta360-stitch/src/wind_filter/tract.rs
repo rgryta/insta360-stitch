@@ -4,9 +4,10 @@
 // with_atten_lim, DfTract::new and process. The mask of the channels is always their mean (ReduceMask::MEAN, the
 // default of default_with_ch). Removed: the model from a path, the defaults, the post filter (off by default), the
 // unused fields, setters and getters, the DeepFilterNet2 error, the timings and the log calls. Added: keep_from_bin
-// (the output keeps the input spectrum from that bin). Ported to tract 0.22:
-// `symbols` in place of `symbol_table`, and the lsnr is the first value of its tensor (tract 0.21 to_scalar gave
-// it; tract 0.22 to_scalar refuses a tensor of 2 channels). ndarray, itertools and anyhow come from tract.
+// (the output keeps the input spectrum from that bin). Ported to tract 0.23:
+// `symbols` in place of `symbol_table`, the lsnr is the first value of its tensor (tract 0.21 to_scalar gave it;
+// tract 0.22 to_scalar refuses a tensor of 2 channels), the `plain` tensor views, outputs by name and TValue as one
+// shared tensor. ndarray, itertools and anyhow come from tract.
 // Formatted with cargo fmt.
 
 use std::collections::VecDeque;
@@ -94,7 +95,7 @@ impl RuntimeParams {
     }
 }
 
-pub type TractModel = TypedSimpleState<TypedModel, TypedSimplePlan<TypedModel>>;
+pub type TractModel = TypedSimpleState;
 
 pub struct DfTract {
     enc: TractModel,
@@ -139,9 +140,9 @@ impl DfTract {
             init_erb_decoder_from_read(&mut Cursor::new(dfp.erb_dec), model_cfg, df_cfg, ch)?;
         let df_dec =
             init_df_decoder_from_read(&mut Cursor::new(dfp.df_dec), model_cfg, df_cfg, ch)?;
-        let enc = SimpleState::new(enc.into_runnable()?)?;
-        let erb_dec = SimpleState::new(erb_dec.into_runnable()?)?;
-        let df_dec = SimpleState::new(df_dec.into_runnable()?)?;
+        let enc = enc.into_runnable()?.spawn()?;
+        let erb_dec = erb_dec.into_runnable()?.spawn()?;
+        let df_dec = df_dec.into_runnable()?.spawn()?;
 
         let sr = df_cfg.get("sr").unwrap().parse::<usize>()?;
         let hop_size = df_cfg.get("hop_size").unwrap().parse::<usize>()?;
@@ -271,7 +272,7 @@ impl DfTract {
     ///     - gains: Gain estimates of shape `[n_ch, 1, 1, n_erb]`.
     ///     - coefs: Real-valued DF coefficients estimates of shape `[n_ch, 1, 1, n_erb, 2]`.
     pub fn process_raw(&mut self) -> Result<(f32, Option<Tensor>, Option<Tensor>)> {
-        let spec = self.spec_buf.to_array_view()?;
+        let spec = self.spec_buf.to_plain_array_view()?;
         let ch = spec.len_of(Axis(0));
 
         for (nsy_ch, mut erb_ch, mut cplx_ch, state) in izip!(
@@ -299,7 +300,11 @@ impl DfTract {
             )
         ))?;
 
-        let lsnr = enc_emb.pop().unwrap().as_slice::<f32>()?[0];
+        let lsnr = enc_emb
+            .pop()
+            .unwrap()
+            .try_as_plain_ram()?
+            .as_slice::<f32>()?[0];
         let c0 = enc_emb.pop().unwrap();
         let emb = enc_emb.pop().unwrap();
 
@@ -362,7 +367,9 @@ impl DfTract {
         self.rolling_spec_buf_x.pop_front();
         for (ns_ch, mut rbuf, state) in izip!(
             noisy.axis_iter(Axis(0)),
-            self.spec_buf.to_array_view_mut()?.axis_iter_mut(Axis(0)),
+            self.spec_buf
+                .to_plain_array_view_mut()?
+                .axis_iter_mut(Axis(0)),
             self.df_states.iter_mut(),
         ) {
             let spec = as_slice_mut_complex(rbuf.as_slice_mut().unwrap());
@@ -381,9 +388,9 @@ impl DfTract {
             .rolling_spec_buf_y
             .get_mut(self.df_order - 1)
             .unwrap()
-            .to_array_view_mut()?;
+            .to_plain_array_view_mut()?;
         if let Some(gains) = gains {
-            let mut gains = gains.into_array()?;
+            let mut gains = gains.into_plain_array()?;
             if gains.shape()[0] < noisy.shape()[0] {
                 // Mask was reduced to single channel
                 let gain_slc = gains.as_slice_mut().unwrap();
@@ -429,14 +436,14 @@ impl DfTract {
             self.rolling_spec_buf_x
                 .get(self.lookahead.max(self.df_order) - self.lookahead - 1)
                 .unwrap()
-                .to_array_view::<f32>()
+                .to_plain_array_view::<f32>()
                 .unwrap(),
             &[self.ch, self.n_freqs],
         )
         .into_dimensionality::<Ix2>()
         .unwrap();
         let mut spec_enh = as_arrayview_mut_complex(
-            self.spec_buf.to_array_view_mut::<f32>().unwrap(),
+            self.spec_buf.to_plain_array_view_mut::<f32>().unwrap(),
             &[self.ch, self.n_freqs],
         )
         .into_dimensionality::<Ix2>()
@@ -523,16 +530,16 @@ fn df(
     debug_assert_eq!(ch, spec_out.shape()[0]);
     debug_assert!(spec.len() >= df_order);
     let mut o_f: ArrayViewMut2<Complex32> =
-        as_arrayview_mut_complex(spec_out.to_array_view_mut::<f32>()?, &[ch, n_freqs])
+        as_arrayview_mut_complex(spec_out.to_plain_array_view_mut::<f32>()?, &[ch, n_freqs])
             .into_dimensionality()?;
     // Zero relevant frequency bins of output
     o_f.slice_mut(s![.., ..nb_df]).fill(Complex32::default());
     let coefs_arr: ArrayView3<Complex32> =
-        as_arrayview_complex(coefs.to_array_view::<f32>()?, &[ch, nb_df, df_order])
+        as_arrayview_complex(coefs.to_plain_array_view::<f32>()?, &[ch, nb_df, df_order])
             .into_dimensionality()?;
     // Transform spec to an complex array and iterate over time frames of spec and coefs
     let spec_iter = spec.iter().map(|s| {
-        as_arrayview_complex(s.to_array_view::<f32>().unwrap(), &[ch, n_freqs])
+        as_arrayview_complex(s.to_plain_array_view::<f32>().unwrap(), &[ch, n_freqs])
             .into_dimensionality::<Ix2>()
             .unwrap()
     });
@@ -567,7 +574,7 @@ fn init_encoder_impl(
         .with_input_fact(0, feat_erb)?
         .with_input_fact(1, feat_spec)?
         .with_input_names(["feat_erb", "feat_spec"])?
-        .with_output_names(["e0", "e1", "e2", "e3", "emb", "c0", "lsnr"])?;
+        .with_outputs_by_name(["e0", "e1", "e2", "e3", "emb", "c0", "lsnr"])?;
 
     m.analyse(true)?;
     let mut m = m.into_typed()?;
@@ -648,7 +655,7 @@ fn init_erb_decoder_impl(
         tract_core::ops::math::mul(),
         &[sum, ch_i],
     )?;
-    m = m.with_output_names(&[output_name])?;
+    m = m.with_outputs_by_name(&[output_name])?;
 
     let m = m.into_optimized()?;
 
@@ -689,7 +696,7 @@ fn init_df_decoder_impl(
         .with_input_fact(0, emb)?
         .with_input_fact(1, c0)?
         .with_input_names(["emb", "c0"])?
-        .with_output_names(["coefs"])?;
+        .with_outputs_by_name(["coefs"])?;
 
     m.analyse(true)?;
     let mut m = m.into_typed()?;
@@ -762,14 +769,5 @@ pub fn as_arrayview_mut_complex<'a>(
     }
 }
 pub fn tvalue_to_array_view_mut(x: &mut TValue) -> ArrayViewMutD<'_, f32> {
-    unsafe {
-        match x {
-            TValue::Var(x) => {
-                ArrayViewMutD::from_shape_ptr(x.shape(), x.as_ptr_unchecked::<f32>() as *mut f32)
-            }
-            TValue::Const(x) => {
-                ArrayViewMutD::from_shape_ptr(x.shape(), x.as_ptr_unchecked::<f32>() as *mut f32)
-            }
-        }
-    }
+    unsafe { ArrayViewMutD::from_shape_ptr(x.shape(), x.as_ptr_unchecked::<f32>() as *mut f32) }
 }

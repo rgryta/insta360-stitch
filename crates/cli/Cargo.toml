@@ -20,14 +20,9 @@ default = ["gpu"]
 gpu = ["insta360-stitch/gpu"]
 
 [dependencies]
-insta360-stitch.workspace = true
+insta360-stitch = { workspace = true, features = ["wind-filter", "seam-model"] }
 clap = { version = "4", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["jpeg"] } # Decode only
 serde_json = "1"
 jpeg-encoder = { version = "0.7", features = ["simd"] }
 rayon = "1"
-
-# tract does not build for Windows on ARM: its assembly files need a GNU assembler. That build has no wind filter
-# and no seam model.
-[target.'cfg(not(all(windows, target_arch = "aarch64")))'.dependencies]
-insta360-stitch = { workspace = true, features = ["wind-filter", "seam-model"] }

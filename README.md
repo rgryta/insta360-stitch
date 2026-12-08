@@ -16,7 +16,7 @@ There is one Rust core. You can use it in these ways:
 | Kotlin / Java | Gradle: `eu.gryta:insta360-stitch`, Maven: `eu.gryta:insta360-stitch-jvm` | Android, JVM and iOS (Kotlin) applications |
 | Rust | `cargo add insta360-stitch` | All other applications |
 
-Requirements: Rust 1.88 or later (to build the core or the CLI), Node.js 18 or later, Python 3.11 or later, Java 21 or
+Requirements: Rust 1.91 or later (to build the core or the CLI), Node.js 18 or later, Python 3.11 or later, Java 21 or
 later, Android 16 (API level 36) or later.
 
 The CLI and the packages for Node.js, Python, Kotlin and Java stitch on the GPU when there is one (Vulkan, DirectX 12
