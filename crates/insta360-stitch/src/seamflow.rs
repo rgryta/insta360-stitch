@@ -153,10 +153,12 @@ fn strip_bilinear(f: &Plane<f32>, u: f64, r: f64) -> f64 {
     f64::from(bilinear(&f.data, COLS, ROWS, u, r, false))
 }
 
-/// The lens position of each belt pixel for one lens, and if the lens sees it.
+/// The lens position of each belt pixel for one lens, if the lens sees it, and if the lens map of Studio has a
+/// position for it.
 struct StripMap {
     pos: Vec<(f64, f64)>,
     visible: Vec<bool>,
+    mapped: Vec<bool>,
 }
 
 /// The strip maps of the two lenses, for a belt with `extra` more columns on each side of the strip.
@@ -172,6 +174,7 @@ fn strip_maps(model: &LensModel, extra: usize) -> [StripMap; 2] {
     std::array::from_fn(|l| StripMap {
         pos: samples.iter().map(|s| (s.u[l], s.v[l])).collect(),
         visible: samples.iter().map(|s| s.phi[l] <= model.half_fov).collect(),
+        mapped: samples.iter().map(|s| s.phi[l] <= TABLE_MAX_PHI).collect(),
     })
 }
 
@@ -546,13 +549,14 @@ impl SeamFlow {
                     (u + (1.0 - a) * strip_bilinear(fx, flow_u, r)).clamp(0.0, umax),
                     (r + (1.0 - a) * strip_bilinear(fy, flow_u, r)).clamp(0.0, rmax),
                 );
-                // Studio keeps the map pixel if a belt neighbour of q, or the new position, is not valid.
+                // Studio keeps the map pixel if a belt neighbour of q, or the new position, is not valid. Its line map
+                // has no angle limit of its own: a neighbour is valid up to the limit of the lens map.
                 let (u0, r0) = (q.0.floor() as usize, q.1.floor() as usize);
                 let (u1, r1) = ((u0 + 1).min(cols - 1), (r0 + 1).min(ROWS - 1));
                 let map = &maps[l];
                 if [(u0, r0), (u1, r0), (u0, r1), (u1, r1)]
                     .iter()
-                    .any(|&(x, y)| !map.visible[y * cols + x])
+                    .any(|&(x, y)| !map.mapped[y * cols + x])
                 {
                     continue;
                 }
@@ -1244,6 +1248,44 @@ mod tests {
             assert_eq!(seam.shift(d), None);
         }
         assert!(seam.du.iter().flatten().any(|&v| v != 0.0));
+    }
+
+    #[cfg(feature = "seam-model")]
+    #[test]
+    fn with_the_expanded_geometry_the_lens_on_the_other_side_of_the_seam_also_moves_beyond_its_field_of_view(
+    ) {
+        // At 14 degrees from the seam, the lens on the other side is 104 degrees from its axis: more than its
+        // field of view (100 degrees), but in its lens map. Studio moves it by the flow times (1 - its flow weight)
+        // if the new position is in the lens image.
+        let (seam, pixels) = seam_at_14_degrees(Geometry::EXPANDED, |_| 8.0);
+        let model = x5_like(1000.0);
+        let mut checked = 0;
+        for (d, side) in &pixels {
+            let l = 1 - side;
+            let exact = model.ray(d);
+            assert!(exact.phi[l] > model.half_fov, "{}", exact.phi[l]);
+            let a0 = flow_weight0(d, (74.0, 106.0));
+            let a = if l == 0 { a0 } else { 1.0 - a0 };
+            let (u, r) = strip_position(d);
+            let want = model.ray(&strip_direction(u + (1.0 - a) * 8.0, r));
+            if want.u[l] <= 0.0 || want.v[l] <= 0.0 {
+                continue;
+            }
+            checked += 1;
+            let shift = seam.shift(d).expect("in the reach")[l];
+            let got = (
+                exact.u[l] + f64::from(shift.0),
+                exact.v[l] + f64::from(shift.1),
+            );
+            assert!(shift.0.hypot(shift.1) > 0.5, "{d:?}: {shift:?}");
+            assert!(
+                (got.0 - want.u[l]).abs() < 0.05 && (got.1 - want.v[l]).abs() < 0.05,
+                "lens {l} at {d:?}: {got:?} and not ({}, {})",
+                want.u[l],
+                want.v[l]
+            );
+        }
+        assert!(checked > 100, "{checked} map pixels");
     }
 
     #[cfg(feature = "seam-model")]
