@@ -209,6 +209,9 @@ fn a_seam_model_makes_the_seam_flow_of_the_video() {
     assert!(changed > 50, "{changed} pixels");
     // The same model gives the same video.
     assert_eq!(with_model, stitch("again.mp4", &["--seam-model", &model]));
+    // With the seam mix, the DIS flow replaces the network flow where DIS moves far: a different video.
+    let mixed = stitch("mixed.mp4", &["--seam-model", &model, "--seam-mix"]);
+    assert_ne!(mixed, with_model);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

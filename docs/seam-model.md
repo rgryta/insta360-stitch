@@ -83,13 +83,15 @@ These are the steps of Insta360 Studio for a video, as far as we know them:
 A network can be weak on objects near the camera, and the DIS flow can be weak on objects farther away. The seam mix
 (`--seam-mix`, `FrameStitcher::with_seam_mix`) uses the two flows of each frame:
 
-- For each strip pixel and each direction, the library looks at the DIS u (the movement across the seam).
-- Where DIS u is less than 3 strip pixels, the flow is the network flow.
-- Where DIS u is more than 5 strip pixels (an object at less than approximately 1 m), the flow is the DIS flow.
+- For each strip pixel and each direction, the library looks at the size of DIS u (the movement across the seam,
+  without its sign).
+- Where DIS moves less than 3 strip pixels (an object farther than approximately 1.2 m), the flow is the network
+  flow.
+- Where DIS moves more than 5 strip pixels (an object nearer than approximately 0.75 m), the flow is the DIS flow.
 - Between 3 and 5 strip pixels, the flow is a mix: the share of DIS increases linearly from 0 to 1.
 
-The mix comes before the mean of the 5 frames. Each frame then also takes the time of the DIS flow (approximately
-0.1 s on a desktop computer).
+The distances are for an X5 with the lens guard, from our measurements. The mix comes before the mean of the 5
+frames. Each frame then also takes the time of the DIS flow (approximately 0.05 s on our desktop computer).
 
 ## Limits
 

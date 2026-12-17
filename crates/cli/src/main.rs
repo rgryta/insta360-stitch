@@ -172,8 +172,8 @@ struct VideoOptions {
     #[arg(long, value_name = "FILE", conflicts_with_all = ["no_seam_flow", "bullet_time_view"])]
     seam_model: Option<PathBuf>,
     /// Mix the flow of `--seam-model` with the DIS flow. Where DIS moves more than 5 strip pixels across the seam (an
-    /// object at less than approximately 1 m), the flow is the DIS flow. Where DIS moves less than 3 strip pixels,
-    /// the flow is the network flow. Between the two, the flow is a mix. Each frame then also takes the time of the
+    /// object nearer than approximately 0.75 m), the flow is the DIS flow. Where DIS moves less than 3 strip pixels
+    /// (farther than approximately 1.2 m), the flow is the network flow. Between the two, the flow is a mix. Each frame then also takes the time of the
     /// DIS flow. Only with `--seam-model`
     #[arg(long, requires = "seam_model")]
     seam_mix: bool,

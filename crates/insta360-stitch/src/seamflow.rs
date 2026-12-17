@@ -71,7 +71,8 @@ impl Geometry {
 const L2R_LIMITS: [(f32, f32); 2] = [(-60.0, 4.0), (-2.0, 2.0)];
 const R2L_LIMITS: [(f32, f32); 2] = [(-4.0, 60.0), (-2.0, 2.0)];
 /// The seam mix (`Flows::mix`): the DIS u (strip pixels) where the share of the DIS flow starts to increase from 0,
-/// and where it is 1. An object at less than approximately 1 m moves more than 3 strip pixels.
+/// and where it is 1. With the lens guard of the X5, an object at approximately 1.2 m moves 3 strip pixels, and an
+/// object at approximately 0.75 m moves 5 strip pixels.
 #[cfg(feature = "seam-model")]
 const MIX_FROM: f32 = 3.0;
 #[cfg(feature = "seam-model")]
