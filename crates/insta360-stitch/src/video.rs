@@ -295,10 +295,17 @@ impl FrameStitcher {
         let grey = |x: usize, y: usize| luma[x / size][y * size + x % size];
         #[cfg(feature = "seam-model")]
         if let Some(net) = &self.seam_model {
-            let flows = strips.model_flows(net, &self.model, grey)?;
-            return Ok(Some(FrameFlow(match self.seam_mix {
-                true => Flows::mix(&strips.flows(grey), &flows),
-                false => flows,
+            // With the seam mix, the network and the DIS flow run at the same time.
+            let net_flows = || strips.model_flows(net, &self.model, grey);
+            let dis_flows = || self.seam_mix.then(|| strips.flows(grey));
+            #[cfg(feature = "parallel")]
+            let (flows, dis) = rayon::join(net_flows, dis_flows);
+            #[cfg(not(feature = "parallel"))]
+            let (flows, dis) = (net_flows(), dis_flows());
+            let flows = flows?;
+            return Ok(Some(FrameFlow(match dis {
+                Some(dis) => Flows::mix(&dis, &flows),
+                None => flows,
             })));
         }
         Ok(Some(FrameFlow(strips.flows(grey))))
