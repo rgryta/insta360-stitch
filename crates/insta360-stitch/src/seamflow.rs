@@ -70,6 +70,12 @@ impl Geometry {
 /// The flow limits (x, y) in strip pixels: L2R and R2L (`FDSFlow` limits of camera type 0x16).
 const L2R_LIMITS: [(f32, f32); 2] = [(-60.0, 4.0), (-2.0, 2.0)];
 const R2L_LIMITS: [(f32, f32); 2] = [(-4.0, 60.0), (-2.0, 2.0)];
+/// The seam mix (`Flows::mix`): the DIS u (strip pixels) where the share of the DIS flow starts to increase from 0,
+/// and where it is 1. An object at less than approximately 1 m moves more than 3 strip pixels.
+#[cfg(feature = "seam-model")]
+const MIX_FROM: f32 = 3.0;
+#[cfg(feature = "seam-model")]
+const MIX_TO: f32 = 5.0;
 /// `erodeBeltMasksUsingFovTable`: the usable field of view (degrees from the lens axis) as a function of the angle
 /// from straight down in the lens image (degrees), for each lens of the X5.
 const BELT: [&[(f64, f64)]; 2] = [
@@ -484,6 +490,32 @@ impl Flows {
         Flows {
             l2r: (mean(|f| &f.l2r.0), mean(|f| &f.l2r.1)),
             r2l: (mean(|f| &f.r2l.0), mean(|f| &f.r2l.1)),
+        }
+    }
+
+    /// The seam mix: the DIS flow `dis` where it moves far across the seam (a near object), the network flow `net`
+    /// where it does not. For each strip pixel and direction, the share of DIS goes from 0 at `MIX_FROM` to 1 at
+    /// `MIX_TO` pixels of DIS u.
+    #[cfg(feature = "seam-model")]
+    pub(crate) fn mix(dis: &Flows, net: &Flows) -> Flows {
+        let direction = |d: &(Plane<f32>, Plane<f32>), n: &(Plane<f32>, Plane<f32>)| {
+            let share: Vec<f32> =
+                d.0.data
+                    .iter()
+                    .map(|u| ((u.abs() - MIX_FROM) / (MIX_TO - MIX_FROM)).clamp(0.0, 1.0))
+                    .collect();
+            let blend = |dp: &Plane<f32>, np: &Plane<f32>| Plane {
+                w: dp.w,
+                h: dp.h,
+                data: (dp.data.iter().zip(&np.data).zip(&share))
+                    .map(|((a, b), w)| w * a + (1.0 - w) * b)
+                    .collect(),
+            };
+            (blend(&d.0, &n.0), blend(&d.1, &n.1))
+        };
+        Flows {
+            l2r: direction(&dis.l2r, &net.l2r),
+            r2l: direction(&dis.r2l, &net.r2l),
         }
     }
 }
@@ -1085,6 +1117,49 @@ mod tests {
         let m = Flows::mean(&[&a, &b, &b]);
         for plane in [&m.l2r.0, &m.l2r.1, &m.r2l.0, &m.r2l.1] {
             assert!(plane.data.iter().all(|&v| v == 3.0));
+        }
+    }
+
+    #[cfg(feature = "seam-model")]
+    #[test]
+    fn the_mix_takes_dis_above_5_pixels_and_the_network_below_3_pixels() {
+        let plane = |data: [f32; 6]| Plane {
+            w: 6,
+            h: 1,
+            data: data.to_vec(),
+        };
+        let dis = Flows {
+            l2r: (plane([0.0, -3.0, -4.0, -5.0, -8.0, 4.0]), plane([1.0; 6])),
+            r2l: (plane([5.0, 0.0, 0.0, 0.0, 0.0, 0.0]), plane([2.0; 6])),
+        };
+        let net = Flows {
+            l2r: (plane([10.0; 6]), plane([-1.0; 6])),
+            r2l: (plane([0.0; 6]), plane([0.0; 6])),
+        };
+        let mixed = Flows::mix(&dis, &net);
+        let check = |got: &Plane<f32>, want: [f32; 6]| {
+            assert_eq!((got.w, got.h), (6, 1));
+            for (g, w) in got.data.iter().zip(want) {
+                assert!((g - w).abs() < 1e-6, "{:?} is not {want:?}", got.data);
+            }
+        };
+        check(&mixed.l2r.0, [10.0, 10.0, 3.0, -5.0, -8.0, 7.0]);
+        check(&mixed.l2r.1, [-1.0, -1.0, 0.0, 1.0, 1.0, 0.0]);
+        // Each direction has its own DIS share.
+        check(&mixed.r2l.0, [5.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        check(&mixed.r2l.1, [2.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[cfg(feature = "seam-model")]
+    #[test]
+    fn the_dis_flow_has_the_same_strip_mask_in_the_two_geometries() {
+        for guard in [true, false] {
+            let model = x5_like(1000.0).with_blend(1000.0, guard);
+            let mask = |g| Strips::new(&model, 1000.0, g).unwrap().mask.data;
+            assert!(
+                mask(Geometry::DIS) == mask(Geometry::EXPANDED),
+                "guard {guard}"
+            );
         }
     }
 
