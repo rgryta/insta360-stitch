@@ -270,7 +270,7 @@ the DIS flow. [Seam model](seam-model.md) gives the contract of the file and the
 - The CLI reads and checks the file before it reads the video. A file that does not obey the contract is an error.
 - `--seam-model` does not go with `--no-seam-flow` or `--bullet-time-view`.
 - `--seam-mix` (only with `--seam-model`) mixes the network flow with the DIS flow: the DIS flow for objects near
-  the camera, the network flow for the rest. Each frame then also takes the time of the DIS flow. See
+  the camera, the network flow for the rest. Each frame then also calculates the DIS flow, at the same time as the network. See
   [Seam model](seam-model.md#mix-with-the-dis-flow).
 
 ### Colour fusion

@@ -253,7 +253,8 @@ impl FrameStitcher {
     /// Mixes the flow of the seam model with the DIS flow of the same frame. Where DIS moves less than 3 strip
     /// pixels across the seam (an object farther than approximately 1.2 m), the flow is the network flow. Where DIS
     /// moves more than 5 strip pixels (nearer than approximately 0.75 m), the flow is the DIS flow. Between the two,
-    /// the flow is a mix. Each frame then also takes the time of the DIS flow. Call it after
+    /// the flow is a mix. Each frame then also calculates the DIS flow, at the same time as the network with the
+    /// feature `parallel`. Call it after
     /// [`FrameStitcher::with_seam_model`]: an error for a stitcher without a seam model.
     #[cfg(feature = "seam-model")]
     pub fn with_seam_mix(mut self) -> Result<Self> {

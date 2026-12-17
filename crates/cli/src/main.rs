@@ -173,8 +173,8 @@ struct VideoOptions {
     seam_model: Option<PathBuf>,
     /// Mix the flow of `--seam-model` with the DIS flow. Where DIS moves more than 5 strip pixels across the seam (an
     /// object nearer than approximately 0.75 m), the flow is the DIS flow. Where DIS moves less than 3 strip pixels
-    /// (farther than approximately 1.2 m), the flow is the network flow. Between the two, the flow is a mix. Each frame then also takes the time of the
-    /// DIS flow. Only with `--seam-model`
+    /// (farther than approximately 1.2 m), the flow is the network flow. Between the two, the flow is a mix. Each
+    /// frame then also calculates the DIS flow, at the same time as the network. Only with `--seam-model`
     #[arg(long, requires = "seam_model")]
     seam_mix: bool,
     /// Do not match the colours of the two lenses at the seam. By default, each frame gets the colour fusion of the

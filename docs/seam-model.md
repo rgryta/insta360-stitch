@@ -91,7 +91,9 @@ A network can be weak on objects near the camera, and the DIS flow can be weak o
 - Between 3 and 5 strip pixels, the flow is a mix: the share of DIS increases linearly from 0 to 1.
 
 The distances are for an X5 with the lens guard, from our measurements. The mix comes before the mean of the 5
-frames. Each frame then also takes the time of the DIS flow (approximately 0.05 s on our desktop computer).
+frames. Each frame then also calculates the DIS flow, at the same time as the network (with the feature
+`parallel`, which is on by default). On our desktop computer, the flow of a frame took 80 ms with the mix and 75 ms
+with the network only. A computer with few processor cores has less time to spare for the DIS flow.
 
 ## Limits
 
