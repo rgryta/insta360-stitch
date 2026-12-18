@@ -293,12 +293,12 @@ impl FrameStitcher {
             return Ok(None);
         };
         let luma = [&src[..size * size], &src[size * size..2 * size * size]];
-        let grey = |x: usize, y: usize| luma[x / size][y * size + x % size];
+        let render = strips.render(|x: usize, y: usize| luma[x / size][y * size + x % size]);
         #[cfg(feature = "seam-model")]
         if let Some(net) = &self.seam_model {
-            // With the seam mix, the network and the DIS flow run at the same time.
-            let net_flows = || strips.model_flows(net, &self.model, grey);
-            let dis_flows = || self.seam_mix.then(|| strips.flows(grey));
+            // With the seam mix, the network and the DIS flow use the same strips and run at the same time.
+            let net_flows = || strips.model_flows(net, &self.model, &render);
+            let dis_flows = || self.seam_mix.then(|| strips.flows(&render));
             #[cfg(feature = "parallel")]
             let (flows, dis) = rayon::join(net_flows, dis_flows);
             #[cfg(not(feature = "parallel"))]
@@ -309,7 +309,7 @@ impl FrameStitcher {
                 None => flows,
             })));
         }
-        Ok(Some(FrameFlow(strips.flows(grey))))
+        Ok(Some(FrameFlow(strips.flows(&render))))
     }
 
     /// The colour fusion of one input frame (`input_frame_bytes`, full range, BT.709, as the X5 records). As the
@@ -824,12 +824,12 @@ mod tests {
         let mixed = frames.frame_flow(&src).unwrap().unwrap();
         let size = frames.lens_size;
         let luma = [&src[..size * size], &src[size * size..2 * size * size]];
-        let grey = |x: usize, y: usize| luma[x / size][y * size + x % size];
         let strips = frames.strips().unwrap();
+        let render = strips.render(|x: usize, y: usize| luma[x / size][y * size + x % size]);
         let want = Flows::mix(
-            &strips.flows(grey),
+            &strips.flows(&render),
             &strips
-                .model_flows(&fixture_model(), &frames.model, grey)
+                .model_flows(&fixture_model(), &frames.model, &render)
                 .unwrap(),
         );
         let text = |f: &Flows| format!("{f:?}");
