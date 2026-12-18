@@ -102,6 +102,9 @@ pub struct FrameStitcher {
     /// The network of the seam flow. `None`: the DIS flow.
     #[cfg(feature = "seam-model")]
     seam_model: Option<crate::SeamModel>,
+    /// Mix the network flow with the DIS flow ([`FrameStitcher::with_seam_mix`]).
+    #[cfg(feature = "seam-model")]
+    seam_mix: bool,
     /// The lens positions and the invalid mask of the colour fusion, made at the first colour fusion.
     fusion: OnceLock<FusionGeometry>,
     /// sin and cos of the polar angle of each grid row, and of the azimuth of each grid column.
@@ -138,6 +141,8 @@ impl FrameStitcher {
             strips: OnceLock::new(),
             #[cfg(feature = "seam-model")]
             seam_model: None,
+            #[cfg(feature = "seam-model")]
+            seam_mix: false,
             fusion: OnceLock::new(),
             // One more grid point after the last pixel, thus each pixel has grid points on its two sides.
             grid_rows: (0..=height.div_ceil(step))
@@ -245,6 +250,21 @@ impl FrameStitcher {
         Ok(self)
     }
 
+    /// Mixes the flow of the seam model with the DIS flow of the same frame. Where DIS moves less than 3 strip
+    /// pixels across the seam (an object farther than approximately 1.2 m), the flow is the network flow. Where DIS
+    /// moves more than 5 strip pixels (nearer than approximately 0.75 m), the flow is the DIS flow. Between the two,
+    /// the flow is a mix. Each frame then also calculates the DIS flow, at the same time as the network with the
+    /// feature `parallel`. Call it after
+    /// [`FrameStitcher::with_seam_model`]: an error for a stitcher without a seam model.
+    #[cfg(feature = "seam-model")]
+    pub fn with_seam_mix(mut self) -> Result<Self> {
+        if self.seam_model.is_none() {
+            return invalid("the seam mix needs a seam model");
+        }
+        self.seam_mix = true;
+        Ok(self)
+    }
+
     /// The geometry of the map update of the seam flow.
     fn geometry(&self) -> Geometry {
         #[cfg(feature = "seam-model")]
@@ -264,7 +284,8 @@ impl FrameStitcher {
     /// The seam flow of one input frame (`input_frame_bytes`, see [`FrameStitcher::stitch_yuv420_flow`]).
     /// `None` for a model without the Studio blend. The DIS flow takes approximately 0.1 s, independent of the size.
     /// With a seam model ([`FrameStitcher::with_seam_model`]), the network makes the flow, and an error of the
-    /// network is an error of the frame. Studio uses the mean of the flows of 5 frames ([`FrameFlow::mean`]).
+    /// network is an error of the frame. With the seam mix ([`FrameStitcher::with_seam_mix`]), the flow is a mix of
+    /// the network flow and the DIS flow. Studio uses the mean of the flows of 5 frames ([`FrameFlow::mean`]).
     pub fn frame_flow(&self, src: &[u8]) -> Result<Option<FrameFlow>> {
         self.check_input(src)?;
         let size = self.lens_size;
@@ -275,11 +296,18 @@ impl FrameStitcher {
         let grey = |x: usize, y: usize| luma[x / size][y * size + x % size];
         #[cfg(feature = "seam-model")]
         if let Some(net) = &self.seam_model {
-            return Ok(Some(FrameFlow(strips.model_flows(
-                net,
-                &self.model,
-                grey,
-            )?)));
+            // With the seam mix, the network and the DIS flow run at the same time.
+            let net_flows = || strips.model_flows(net, &self.model, grey);
+            let dis_flows = || self.seam_mix.then(|| strips.flows(grey));
+            #[cfg(feature = "parallel")]
+            let (flows, dis) = rayon::join(net_flows, dis_flows);
+            #[cfg(not(feature = "parallel"))]
+            let (flows, dis) = (net_flows(), dis_flows());
+            let flows = flows?;
+            return Ok(Some(FrameFlow(match dis {
+                Some(dis) => Flows::mix(&dis, &flows),
+                None => flows,
+            })));
         }
         Ok(Some(FrameFlow(strips.flows(grey))))
     }
@@ -783,6 +811,43 @@ mod tests {
         assert!(!text(&flow).contains("NaN") && !text(&flow).contains("inf"));
         // The same frame gives the same flow.
         assert_eq!(text(&flow), text(&stitch(&frames).0));
+    }
+
+    #[cfg(feature = "seam-model")]
+    #[test]
+    fn a_stitcher_with_the_seam_mix_mixes_the_dis_flow_and_the_network_flow() {
+        use crate::seam_model::tests::fixture_model;
+        let (frames, src) = textured_frame();
+        let frames = frames.with_seam_model(fixture_model()).unwrap();
+        let net_only = frames.frame_flow(&src).unwrap().unwrap();
+        let frames = frames.with_seam_mix().unwrap();
+        let mixed = frames.frame_flow(&src).unwrap().unwrap();
+        let size = frames.lens_size;
+        let luma = [&src[..size * size], &src[size * size..2 * size * size]];
+        let grey = |x: usize, y: usize| luma[x / size][y * size + x % size];
+        let strips = frames.strips().unwrap();
+        let want = Flows::mix(
+            &strips.flows(grey),
+            &strips
+                .model_flows(&fixture_model(), &frames.model, grey)
+                .unwrap(),
+        );
+        let text = |f: &Flows| format!("{f:?}");
+        assert_eq!(text(&mixed.0), text(&want));
+        assert_ne!(text(&mixed.0), text(&net_only.0));
+    }
+
+    #[cfg(feature = "seam-model")]
+    #[test]
+    fn the_seam_mix_needs_a_seam_model() {
+        let (frames, _) = textured_frame();
+        let error = frames.with_seam_mix().err().unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("the seam mix needs a seam model"),
+            "{error}"
+        );
     }
 
     #[cfg(feature = "seam-model")]

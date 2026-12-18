@@ -40,7 +40,8 @@ from an ONNX file that you supply (the library has no network, see [Seam model](
 `SeamModel::open(path)` reads and checks the file; a clone is cheap and shares the network.
 `FrameStitcher::with_seam_model(model)` gives a stitcher whose `frame_flow` uses the network in place of the DIS
 flow; an error of the network is an error of `frame_flow`. As for the DIS flow, give the mean of the flows of the
-frames t - 2 to t + 2 (`FrameFlow::mean`) to the stitch of frame t. The feature uses tract, as `wind-filter`, and
+frames t - 2 to t + 2 (`FrameFlow::mean`) to the stitch of frame t. `with_seam_mix()`, after `with_seam_model`,
+mixes the network flow with the DIS flow (see [Seam model](seam-model.md#mix-with-the-dis-flow)). The feature uses tract, as `wind-filter`, and
 has the same limits: the CLI uses it for `--seam-model`, the packages for Node.js, Python, Kotlin and Java do not
 have it, and Windows on ARM needs clang.
 

@@ -36,8 +36,10 @@ mod seam_model {
     pub fn add(
         frames: insta360_stitch::FrameStitcher,
         model: SeamModel,
+        mix: bool,
     ) -> crate::Result<insta360_stitch::FrameStitcher> {
-        Ok(frames.with_seam_model(model)?)
+        let frames = frames.with_seam_model(model)?;
+        Ok(if mix { frames.with_seam_mix()? } else { frames })
     }
 }
 
@@ -169,6 +171,12 @@ struct VideoOptions {
     /// `--bullet-time-view`
     #[arg(long, value_name = "FILE", conflicts_with_all = ["no_seam_flow", "bullet_time_view"])]
     seam_model: Option<PathBuf>,
+    /// Mix the flow of `--seam-model` with the DIS flow. Where DIS moves more than 5 strip pixels across the seam (an
+    /// object nearer than approximately 0.75 m), the flow is the DIS flow. Where DIS moves less than 3 strip pixels
+    /// (farther than approximately 1.2 m), the flow is the network flow. Between the two, the flow is a mix. Each
+    /// frame then also calculates the DIS flow, at the same time as the network. Only with `--seam-model`
+    #[arg(long, requires = "seam_model")]
+    seam_mix: bool,
     /// Do not match the colours of the two lenses at the seam. By default, each frame gets the colour fusion of the
     /// Insta360 export ("Chromatic Calibration"), calculated from that frame. Without it, the stitch is faster
     #[arg(long)]
@@ -1688,7 +1696,7 @@ fn video(
     let lens_size = probe.lens_size.min(width / 2);
     let frames = stitcher.frame_stitcher(lens_size, Some(width))?;
     let frames = match seam_model {
-        Some(model) => seam_model::add(frames, model)?,
+        Some(model) => seam_model::add(frames, model, options.seam_mix)?,
         None => frames,
     };
     let band = band_offset(&stitcher.trailer, probe.lens_size, probe.lens_height)?;
@@ -2584,6 +2592,7 @@ mod tests {
             no_rolling_shutter: false,
             no_seam_flow: false,
             seam_model: None,
+            seam_mix: false,
             no_color_fusion: false,
             bullet_time_view: false,
             denoise: false,
@@ -3223,6 +3232,25 @@ mod tests {
             let error = parse(&[other]).unwrap_err();
             assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
         }
+    }
+
+    #[test]
+    fn a_seam_mix_needs_a_seam_model() {
+        let parse = |extra: &[&str]| {
+            Cli::try_parse_from([&["insta360-stitch", "video", "a", "b"][..], extra].concat()).map(
+                |cli| match cli.command {
+                    Commands::Video { options, .. } => options.seam_mix,
+                    _ => false,
+                },
+            )
+        };
+        let error = parse(&["--seam-mix"]).unwrap_err();
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
+        assert!(parse(&["--seam-model", "m.onnx", "--seam-mix"]).unwrap());
+        assert!(!parse(&["--seam-model", "m.onnx"]).unwrap());
     }
 
     #[test]
