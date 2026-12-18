@@ -404,21 +404,21 @@ impl Strips {
         self.geometry
     }
 
-    /// The strip of lens `l` at 3 times the strip size (`RENDER_COLS` x `RENDER_ROWS`), see [`Strips::flows`].
-    fn render(&self, l: usize, grey: &(impl Fn(usize, usize) -> u8 + Sync)) -> Vec<u8> {
+    /// The strips of the two lenses of one image at 3 times the strip size (`RENDER_COLS` x `RENDER_ROWS`), the
+    /// input of [`Strips::flows`] and `Strips::model_flows`. `grey(x, y)` gives the grey value of frame pixel
+    /// (x, y): the frame is the two lens images side by side (2 size x size pixels).
+    pub(crate) fn render(&self, grey: impl Fn(usize, usize) -> u8 + Sync) -> [Vec<u8>; 2] {
         let (fw, fh) = (2 * self.size as usize, self.size as usize);
-        let pixel = |&(x, y): &(f32, f32)| render_sample(grey, fw, fh, x, y);
+        let pixel = |&(x, y): &(f32, f32)| render_sample(&grey, fw, fh, x, y);
         #[cfg(feature = "parallel")]
-        let render = self.render[l].par_iter().map(pixel).collect();
+        return [0, 1].map(|l| self.render[l].par_iter().map(pixel).collect());
         #[cfg(not(feature = "parallel"))]
-        let render = self.render[l].iter().map(pixel).collect();
-        render
+        return [0, 1].map(|l| self.render[l].iter().map(pixel).collect());
     }
 
-    /// The flows of one image. `grey(x, y)` gives the grey value of frame pixel (x, y): the frame is the two lens
-    /// images side by side (2 size x size pixels).
-    pub(crate) fn flows(&self, grey: impl Fn(usize, usize) -> u8 + Sync) -> Flows {
-        let strips = [0, 1].map(|l| blur_u8(&reduce_area(&self.render(l, &grey))));
+    /// The DIS flows of one image from its strips ([`Strips::render`]).
+    pub(crate) fn flows(&self, render: &[Vec<u8>; 2]) -> Flows {
+        let strips = [0, 1].map(|l| blur_u8(&reduce_area(&render[l])));
         let params = dis_params();
         let run = |i0: &Plane<u8>, i1: &Plane<u8>, limits| {
             let fds = Fds {
@@ -437,14 +437,15 @@ impl Strips {
         Flows { l2r, r2l }
     }
 
-    /// The flows of one video frame from the network `net`, with the steps of Studio around it (see
-    /// `seam_model`). `model` is the lens model of these strips. An error if the network fails.
+    /// The flows of one video frame from the network `net` and the strips of the frame ([`Strips::render`]), with
+    /// the steps of Studio around it (see `seam_model`). `model` is the lens model of these strips. An error if the
+    /// network fails.
     #[cfg(feature = "seam-model")]
     pub(crate) fn model_flows(
         &self,
         net: &crate::seam_model::SeamModel,
         model: &LensModel,
-        grey: impl Fn(usize, usize) -> u8 + Sync,
+        render: &[Vec<u8>; 2],
     ) -> crate::error::Result<Flows> {
         use crate::seam_model::*;
         let ai = self.model_masks.get_or_init(|| {
@@ -462,8 +463,7 @@ impl Strips {
         });
         let masks = [&ai.masks[0][..], &ai.masks[1][..]];
         // Studio reduces the render directly to the size of the network input, without a blur.
-        let strips = [0, 1]
-            .map(|l| resize_area(&self.render(l, &grey), RENDER_COLS, RENDER_ROWS, AI_W, AI_H));
+        let strips = [0, 1].map(|l| resize_area(&render[l], RENDER_COLS, RENDER_ROWS, AI_W, AI_H));
         let [mut a, mut b] = net.run([&strips[0], &strips[1]], masks)?;
         process(&mut a, &mut b, masks, &ai.max);
         let plane = |raw: &[f32]| Plane {
@@ -542,7 +542,11 @@ impl SeamFlow {
         grey: impl Fn(usize, usize) -> u8 + Sync,
     ) -> Option<Self> {
         let strips = Strips::new(model, size, Geometry::DIS)?;
-        Some(Self::from_flows(model, &strips, &strips.flows(grey)))
+        Some(Self::from_flows(
+            model,
+            &strips,
+            &strips.flows(&strips.render(grey)),
+        ))
     }
 
     /// The seam flow of `flows` (of one frame, or a mean of frames).
@@ -1439,7 +1443,11 @@ mod tests {
         let strips = Strips::new(&model, size as f64, Geometry::EXPANDED).unwrap();
         let net = crate::seam_model::tests::fixture_model();
         let flows = strips
-            .model_flows(&net, &model, |x, _| if x < size { 40 } else { 200 })
+            .model_flows(
+                &net,
+                &model,
+                &strips.render(|x, _| if x < size { 40 } else { 200 }),
+            )
             .unwrap();
         let at = |p: &Plane<f32>, column: usize| p.data[540 * COLS + column];
         let v_scale = ROWS as f32 / 136.0;
@@ -1469,7 +1477,11 @@ mod tests {
         ))
         .unwrap();
         let flows = strips
-            .model_flows(&net, &model, |x, _| if x < size { 200 } else { 40 })
+            .model_flows(
+                &net,
+                &model,
+                &strips.render(|x, _| if x < size { 200 } else { 40 }),
+            )
             .unwrap();
         let ai = strips.model_masks.get().unwrap();
         // Raw row 10 (strip rows 79 to 87): the two lenses see cell (10, 8) of strip column 30, and it has a limit.
