@@ -94,7 +94,7 @@ has `cameraUtcOffsetMinutes(localTime, utcUnixSeconds)`. A `Denoiser` has `frame
 
 ### Denoise
 
-`Denoiser` is the block denoise of the CLI (`--denoise`): a temporal filter of stitched frames. A frame is planar
+`Denoiser` is the block denoise of the CLI (on by default there): a temporal filter of stitched frames. A frame is planar
 YUV 4:2:0 with 8 bit samples (`width * height * 3 / 2` bytes: Y, then U, then V). Push the frames in order. The
 filtered frame n comes out when you push the frame n + 3, and `finish` gives the last 3.
 
@@ -166,7 +166,7 @@ Other members of `Insta360File`: `preview()` and `preview_size` (the small previ
 
 ### Denoise
 
-`Denoiser` is the block denoise of the CLI (`--denoise`): a temporal filter of stitched frames. A frame is planar
+`Denoiser` is the block denoise of the CLI (on by default there): a temporal filter of stitched frames. A frame is planar
 YUV 4:2:0 with 8 bit samples (`width * height * 3 // 2` bytes: Y, then U, then V). Push the frames in order. The
 filtered frame n comes out when you push the frame n + 3, and `finish` gives the last 3.
 
@@ -271,7 +271,7 @@ heap limit of the app does not apply to them.
 
 ### Denoise
 
-`Denoiser` is the block denoise of the CLI (`--denoise`): a temporal filter of stitched frames. It is on the JVM and
+`Denoiser` is the block denoise of the CLI (on by default there): a temporal filter of stitched frames. It is on the JVM and
 Android, and not on iOS. A frame is planar YUV 4:2:0 with 8 bit samples (`width * height * 3 / 2` bytes: Y, then U,
 then V). Push the frames in order. The filtered frame n comes out when you push the frame n + 3, and `finish` gives
 the last 3.

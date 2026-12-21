@@ -320,14 +320,14 @@ CLI writes the cut on the error output. `--start`, `--end` and `--no-camera-trim
 
 ### Denoise
 
-By default, the CLI does not filter the noise. Use `--denoise` to filter it as the Studio block denoise
-does. The filter averages each frame with the 3 frames before it and the 3 frames after it. A search for each
+By default, the CLI filters the noise as the Studio block denoise does, because the Studio export does it too.
+Use `--no-denoise` to stitch without the filter: the stitch is then faster, mostly without a GPU. The filter averages each frame with the 3 frames before it and the 3 frames after it. A search for each
 block of 16 x 16 pixels finds where the block moved, and a pixel gets less weight when it differs more from
 the pixel of the frame itself. A block that does not match gets no weight. The result stays within the limit
 (see below) of the original pixel.
 
 Studio does not denoise a video that the camera chip already filtered in time (ExtraMetadata field 149
-`mctf_process_type` = 2, for example some normal videos and some night videos that are not `PUREVIDEO`). For these videos, `--denoise` does not filter,
+`mctf_process_type` = 2, for example some normal videos and some night videos that are not `PUREVIDEO`). For these videos, the CLI does not filter,
 and the CLI shows a message. The export logs of Studio 6.0.8 for 46 clips show this rule: Studio filtered all clips
 with the types 1 (off) and 4 (`PUREVIDEO`), and no clip with type 2.
 
@@ -340,7 +340,7 @@ with the types 1 (off) and 4 (`PUREVIDEO`), and no clip with type 2.
   CLI uses the values of the lowest ISO, as Studio does for an ISO of 0. The CLI shows the knee and the limit.
 - `--denoise-strength` multiplies the knee and the limit: more than 0 and at most 16, 1 by default. A larger
   factor filters more noise, and it changes the pixels more. The limit is rounded to a whole level, and it is at
-  least 1 level. `--denoise-strength` needs `--denoise`.
+  least 1 level. `--denoise-strength` does not go with `--no-denoise`.
 - We checked the filter with Studio exports of 15 clips: one still scene at automatic exposure (two clips) and at ISO
   100, 400, 1600 and 6400, four older clips at automatic exposure (8K at 24 fps, 5.7K at 24 and 60 fps, and 4K at 120
   fps), one more still scene at ISO 1600 (at 25 and at 29.97 fps), and three clips with fast camera motion (ISO 1600
