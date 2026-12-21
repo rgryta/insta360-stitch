@@ -3,3 +3,4 @@
 *.jpg binary
 *.gz binary
 *.bat text eol=crlf
+*.onnx binary

@@ -24,11 +24,18 @@ use bullet_time_cut::bullet_time_cut;
 mod wind_filter;
 use wind_filter::{CHANNELS, SAMPLE_RATE};
 
-/// The seam model of `video --seam-model`: a network from an ONNX file of the user makes the seam flow.
+/// The seam model of `video --seam-model`: a network makes the seam flow, the network of the library or one from an
+/// ONNX file of the user.
 mod seam_model {
     pub use insta360_stitch::SeamModel;
 
+    /// The value of `--seam-model` for the network of the library.
+    pub const BUILTIN: &str = "builtin";
+
     pub fn open(path: &std::path::Path) -> crate::Result<SeamModel> {
+        if path == std::path::Path::new(BUILTIN) {
+            return Ok(SeamModel::builtin());
+        }
         SeamModel::open(path)
             .map_err(|e| format!("cannot use the seam model {}: {e}", path.display()).into())
     }
@@ -165,11 +172,11 @@ struct VideoOptions {
     /// videos, see `--seam-model`). Without it, the stitch is faster and uses less memory
     #[arg(long)]
     no_seam_flow: bool,
-    /// Make the seam flow with a neural network from this ONNX file, in place of the DIS flow. The program has no
-    /// network: you supply the file. It must have the inputs and outputs of docs/seam-model.md, which are those of
-    /// the network that Insta360 Studio uses for the seam flow of a video. Not with `--no-seam-flow` or
-    /// `--bullet-time-view`
-    #[arg(long, value_name = "FILE", conflicts_with_all = ["no_seam_flow", "bullet_time_view"])]
+    /// Make the seam flow with a neural network, in place of the DIS flow. `builtin` is the network of this program
+    /// (0.8 MB, see docs/seam-model.md). A path is an ONNX file of your own: it must have the inputs and outputs of
+    /// docs/seam-model.md, which are those of the network that Insta360 Studio uses for the seam flow of a video. (For
+    /// a file with the name builtin, give ./builtin.) Not with `--no-seam-flow` or `--bullet-time-view`
+    #[arg(long, value_name = "FILE|builtin", conflicts_with_all = ["no_seam_flow", "bullet_time_view"])]
     seam_model: Option<PathBuf>,
     /// Mix the flow of `--seam-model` with the DIS flow. Where DIS moves more than 5 strip pixels across the seam (an
     /// object nearer than approximately 0.75 m), the flow is the DIS flow. Where DIS moves less than 3 strip pixels

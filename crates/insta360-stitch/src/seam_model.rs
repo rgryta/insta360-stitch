@@ -1,5 +1,6 @@
-//! The seam flow of a video from a neural network that the user supplies as an ONNX file (see `docs/seam-model.md`).
-//! The library has no network. This module has the steps that Insta360 Studio does around its network:
+//! The seam flow of a video from a neural network in an ONNX file (see `docs/seam-model.md`): the network of this
+//! project ([`SeamModel::builtin`]) or a file of the user. This module has the steps that Insta360 Studio does around
+//! its network:
 //!
 //! - The network gets the grey strip of each lens and a mask of each lens at 64 x 544 pixels (columns x rows).
 //! - It gives two flows of 16 x 136 cells: `flow_f` (lens 0 to lens 1) and `flow_b` (lens 1 to lens 0).
@@ -12,6 +13,7 @@
 use std::collections::BTreeSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
+use std::sync::OnceLock;
 
 use tract_core::internal::{ensure, TractErrorContext as Context};
 use tract_onnx::pb;
@@ -39,9 +41,10 @@ const OUTPUTS: [&str; 2] = ["flow_f", "flow_b"];
 /// An output value of the network must be smaller than this (a real flow is some cells).
 const MAX_VALUE: f32 = 1e6;
 
-/// A network for the seam flow of a video, from an ONNX file of the user. `docs/seam-model.md` has the contract of
-/// the file. Give it to [`crate::FrameStitcher::with_seam_model`]. A clone is cheap: it shares the network. Thus one
-/// file can serve several stitchers.
+/// A network for the seam flow of a video: the network of this project ([`SeamModel::builtin`]) or an ONNX file of the
+/// user ([`SeamModel::open`]). `docs/seam-model.md` has the contract of the file. Give it to
+/// [`crate::FrameStitcher::with_seam_model`]. A clone is cheap: it shares the network. Thus one file can serve several
+/// stitchers.
 #[derive(Clone)]
 pub struct SeamModel {
     plan: Arc<TypedRunnableModel>,
@@ -64,6 +67,19 @@ impl SeamModel {
     /// two outputs of the contract by name, and their sizes.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         Self::from_bytes(&std::fs::read(path)?)
+    }
+
+    /// The network of this project (0.8 MB, in the library). It was trained only on clips of an X5 of the project
+    /// owner and on synthetic pairs from them (see `docs/seam-model.md`). The first call reads it; later calls share
+    /// it.
+    pub fn builtin() -> Self {
+        static BUILTIN: OnceLock<SeamModel> = OnceLock::new();
+        BUILTIN
+            .get_or_init(|| {
+                Self::from_bytes(include_bytes!("../models/seamnet-d.onnx"))
+                    .expect("the built-in seam model is a valid file")
+            })
+            .clone()
     }
 
     pub(crate) fn from_bytes(bytes: &[u8]) -> Result<Self> {
@@ -454,6 +470,24 @@ pub(crate) mod tests {
     /// (-0.02 x strip 1, 0.25 x mask 0), each the mean of a block of 4 x 4 pixels.
     pub(crate) fn fixture_model() -> SeamModel {
         SeamModel::from_bytes(fixture!("ok")).unwrap()
+    }
+
+    #[test]
+    fn the_builtin_model_loads_one_time_and_gives_finite_flows() {
+        let model = SeamModel::builtin();
+        assert!(Arc::ptr_eq(&model.plan, &SeamModel::builtin().plan));
+        // A texture, and the same texture 3 columns to the side in the other lens.
+        let strip = |shift: usize| -> Vec<u8> {
+            (0..AI_W * AI_H)
+                .map(|k| (((k % AI_W + shift) * 37 + (k / AI_W) * 11) % 251) as u8)
+                .collect()
+        };
+        let (a, b, mask) = (strip(0), strip(3), vec![255u8; AI_W * AI_H]);
+        let flows = model.run([&a, &b], [&mask, &mask]).unwrap();
+        for (u, v) in &flows {
+            assert_eq!((u.len(), v.len()), (RAW_W * RAW_H, RAW_W * RAW_H));
+            assert!(u.iter().chain(v).all(|x| x.is_finite()));
+        }
     }
 
     #[test]
