@@ -1,12 +1,34 @@
 # Seam model
 
-Insta360 Studio makes the seam flow of a video with a small neural network. This library has no such network. It has
-a slot for one: you supply an ONNX file, and the library uses it for the seam flow of each video frame, in place of
-the DIS flow.
+Insta360 Studio makes the seam flow of a video with a small neural network. This library has a slot for such a
+network, and it has a network of its own for the slot (see [The network of this project](#the-network-of-this-project)).
+The library uses the network for the seam flow of each video frame, in place of the DIS flow. The DIS flow stays the
+default. You can also supply a network of your own as an ONNX file.
 
-- CLI: `insta360-stitch video --seam-model model.onnx in.insv out.mp4` (see [CLI](cli.md#seam-flow)).
-- Rust: the feature `seam-model`, `SeamModel::open` and `FrameStitcher::with_seam_model` (see
+- CLI: `insta360-stitch video --seam-model builtin in.insv out.mp4` for the network of this project, or
+  `--seam-model model.onnx` for your own file (see [CLI](cli.md#seam-flow)).
+- Rust: the feature `seam-model`, `SeamModel::builtin`, `SeamModel::open` and `FrameStitcher::with_seam_model` (see
   [Library](library.md)).
+
+## The network of this project
+
+The library contains one network for the slot (`crates/insta360-stitch/models/seamnet-d.onnx`, 0.8 MB, 178 000
+parameters, the same licence as the code). It obeys the contract below.
+
+- It was trained only on clips from an X5 of the project owner and on synthetic pairs made from these clips. It was
+  not trained on the network of Insta360 Studio or on its output.
+- It is not the default, because the measurements do not agree on which flow is better:
+
+| Measurement | DIS flow | This network | This network and `--seam-mix` |
+|---|---|---|---|
+| Seam tiles with more than 1 pixel of difference from the Insta360 Studio export (lower is better) | 61% | 45% | not measured |
+| Mean error from the shift that block matching finds at the seam, in strip pixels (lower is better) | 1.14 | 2.47 | 0.90 |
+| Change of the flow from frame to frame, in strip pixels (lower is better) | 0.45 | 0.09 | 0.27 |
+
+- The network flow is near the Studio export and it is stable from frame to frame. On objects near the camera (less
+  than approximately 1 m), the DIS flow is better. `--seam-mix` uses the DIS flow there.
+- The block matching works similarly to the DIS flow. Thus, the second row possibly favours the DIS flow.
+- In side-by-side videos, the difference between the three flows is small.
 
 ## What file fits the slot
 
@@ -18,7 +40,7 @@ file fit:
   work and your own responsibility. This project does not supply that network, and it does not supply the steps or
   the tools to get it.
 
-The repository, the releases and the packages contain no network for the slot.
+The network of this project is also a file of the first type.
 
 ## The contract of the file
 

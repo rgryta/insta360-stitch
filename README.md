@@ -111,9 +111,9 @@ stitched = file.stitch_photo(rgb, width, height)  # decoded pixels in, stitched 
    98 degrees from the axis of lens 0, each lens then moves its samples toward the other lens, so
    that the two lenses agree at the centre of the seam. A video uses the same flow for each frame,
    with the mean of the flows of the frames t - 2 to t + 2 for frame t. Studio does the same with a
-   neural flow for videos and for photos smaller than 7681 pixels (the 18 MP mode). The library has
-   no neural network; the DIS flow aligns less well on fast objects near the camera. For a video,
-   you can supply a network as an ONNX file (`--seam-model`, see
+   neural flow for videos and for photos smaller than 7681 pixels (the 18 MP mode). For a video, the
+   library has a neural network of its own (`--seam-model builtin`), and you can supply your own as an
+   ONNX file (`--seam-model model.onnx`, see
    [Seam model](https://github.com/rgryta/insta360-stitch/blob/main/docs/seam-model.md)). Use `--no-seam-flow` to stitch a video without this step.
 
 8. **Denoise.** By default (`--no-denoise` turns it off), the library filters the noise of a video as the Studio block
@@ -230,8 +230,8 @@ of 85 to 97 s on the N355 (VAAPI and QSV, other services running). See [the CLI 
 
 - [CLI](https://github.com/rgryta/insta360-stitch/blob/main/docs/cli.md): the commands, the GPX track, the HDR
   bracket, the video options, the denoise and the output.
-- [Seam model](https://github.com/rgryta/insta360-stitch/blob/main/docs/seam-model.md): the ONNX file
-  that you can supply for the seam flow of a video.
+- [Seam model](https://github.com/rgryta/insta360-stitch/blob/main/docs/seam-model.md): the neural network
+  of this project for the seam flow of a video, and the ONNX file that you can supply in its place.
 - [Hardware encoding](https://github.com/rgryta/insta360-stitch/blob/main/docs/hardware-encoding.md):
   commands for Intel VAAPI and NVIDIA NVENC, memory and threads.
 - [Library](https://github.com/rgryta/insta360-stitch/blob/main/docs/library.md): the Rust, Node.js,

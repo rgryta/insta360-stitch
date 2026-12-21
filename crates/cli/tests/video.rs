@@ -212,6 +212,10 @@ fn a_seam_model_makes_the_seam_flow_of_the_video() {
     // With the seam mix, the DIS flow replaces the network flow where DIS moves far: a different video.
     let mixed = stitch("mixed.mp4", &["--seam-model", &model, "--seam-mix"]);
     assert_ne!(mixed, with_model);
+    // The network of the program: another flow than that of the test network.
+    let builtin = stitch("builtin.mp4", &["--seam-model", "builtin"]);
+    assert_eq!(builtin.len(), plain.len());
+    assert_ne!(builtin, with_model);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
