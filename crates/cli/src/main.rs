@@ -196,17 +196,20 @@ struct VideoOptions {
     /// in which the camera turns, and this option also keeps all frames of it
     #[arg(long)]
     no_camera_trim: bool,
-    /// Filter the noise of the stitched video with the block denoise (the temporal filter of Insta360 Studio for
-    /// videos of the cameras that do not filter in time). Each frame is averaged with the 3 frames before and after
-    /// it, along the motion. It runs on the GPU when there is one, else on the processor, where it is slow at 8K. It
-    /// needs approximately 7 frames of memory. As Studio, it does not filter a video that the camera chip already filtered
-    /// in time (`mctf_process_type` 2)
+    /// Do not filter the noise of the stitched video. By default, the CLI filters it with the block denoise, as the
+    /// Insta360 Studio export does: each frame is averaged with the 3 frames before and after it, along the motion. The
+    /// filter runs on the GPU when there is one, else on the processor, where it is slow at 8K. It needs approximately
+    /// 7 frames of memory. As Studio, it does not filter a video that the camera chip already filtered in time
+    /// (`mctf_process_type` 2)
     #[arg(long)]
+    no_denoise: bool,
+    /// The default. Older command lines can still give it
+    #[arg(long, hide = true, conflicts_with = "no_denoise")]
     denoise: bool,
-    /// The strength of `--denoise`, as a factor of the default (1.0). A larger factor filters more noise and changes
+    /// The strength of the denoise, as a factor of the default (1.0). A larger factor filters more noise and changes
     /// the pixels more. Insta360 Studio filters a video with a high ISO more strongly: if you set the ISO by hand,
-    /// the default grows with it (see docs/cli.md). From more than 0 up to 16
-    #[arg(long, requires = "denoise", value_parser = parse_strength)]
+    /// the default grows with it (see docs/cli.md). From more than 0 up to 16. Not with `--no-denoise`
+    #[arg(long, conflicts_with = "no_denoise", value_parser = parse_strength)]
     denoise_strength: Option<f32>,
     /// Filter the wind noise of the audio with the public DeepFilterNet3 model, and encode the audio as AAC 256
     /// kbit/s, 48 kHz. The filter is not the same as the filter of Studio (it has different model weights). Not with `--bullet-time-view` (that view has no audio)
@@ -1776,8 +1779,8 @@ fn video(
         probe.fps,
     );
     // As Studio: no block denoise when the camera chip filtered the video in time.
-    let denoise_on = options.denoise && stitcher.trailer.studio_denoises();
-    if options.denoise && !denoise_on {
+    let denoise_on = !options.no_denoise && stitcher.trailer.studio_denoises();
+    if !options.no_denoise && !denoise_on {
         eprintln!("insta360-stitch: no denoise: the camera already filtered this video in time (mctf_process_type 2), and Studio does not denoise it");
     }
     if denoise_on {
@@ -2595,6 +2598,7 @@ mod tests {
             seam_mix: false,
             no_color_fusion: false,
             bullet_time_view: false,
+            no_denoise: false,
             denoise: false,
             denoise_strength: None,
             wind_filter: false,
@@ -2888,21 +2892,18 @@ mod tests {
     }
 
     #[test]
-    fn the_denoise_strength_needs_the_denoise_and_is_more_than_0_and_at_most_16() {
+    fn the_denoise_strength_is_not_with_no_denoise_and_is_more_than_0_and_at_most_16() {
         use clap::Parser;
         let parse = |extra: &[&str]| {
             let mut args = vec!["insta360-stitch", "video", "in.insv", "out.mp4"];
             args.extend(extra);
             Cli::try_parse_from(args)
         };
-        assert!(parse(&["--denoise", "--denoise-strength", "1.5"]).is_ok());
-        assert!(parse(&["--denoise", "--denoise-strength", "16"]).is_ok());
-        assert!(parse(&["--denoise-strength", "1.5"]).is_err());
+        assert!(parse(&["--denoise-strength", "1.5"]).is_ok());
+        assert!(parse(&["--denoise-strength", "16"]).is_ok());
+        assert!(parse(&["--no-denoise", "--denoise-strength", "1.5"]).is_err());
         for bad in ["0", "-1", "16.5", "nan", "inf", "much"] {
-            assert!(
-                parse(&["--denoise", "--denoise-strength", bad]).is_err(),
-                "{bad}"
-            );
+            assert!(parse(&["--denoise-strength", bad]).is_err(), "{bad}");
         }
     }
 

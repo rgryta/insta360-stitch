@@ -80,12 +80,12 @@ of the 8K/24 video:
   the frame before. The library does the same (#71). The library samples the video band without the seam flow,
   because Studio uses its neural flow there (#33, #94). Before #71 and #94, on 3 frames of the 8K/24 clip, the mean difference to the Studio frame within 6 degrees of the seam
   goes from 6.66, 7.51 and 7.25 to 6.34, 7.23 and 7.12 levels, and it does not change away from the seam.
-- Block denoise of a video (`--denoise`): the noise in flat areas against the Studio export, as a ratio of
+- Block denoise of a video (on by default, `--no-denoise` turns it off): the noise in flat areas against the Studio export, as a ratio of
   the same measure. Both files were encoded with `hevc_nvenc` at the Studio bit rate. On the four clips A
   to D (4K/120, 5.7K/60, 5.7K/24, 8K/24) the ratio goes from 1.19 to 1.35 without the filter to 1.00 to 1.08
   with it, the luma PSNR to the Studio frame goes up by 0.1 to 0.5 dB, and the chroma PSNR by 1 to 2 dB. A
   night clip (8K/30, a normal video) went from 1.07 to 0.81 (0.93 with a window of 3 frames instead of 7). The camera
-  chip filtered this clip in time (`mctf_process_type` 2), and Studio does not denoise such a clip. Now `--denoise`
+  chip filtered this clip in time (`mctf_process_type` 2), and Studio does not denoise such a clip. Now the CLI
   does not filter it, as Studio (#126): without the filter, the ratio is 1.005. Since then, the CLI also uses the
   Studio settings for each recording mode and ISO: on two `PUREVIDEO` clips the ratio is 0.98 and 1.10 (1.1 is the
   effect of the encoder alone). We measured the clips A to D before these changes.

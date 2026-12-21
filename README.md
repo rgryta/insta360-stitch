@@ -48,7 +48,7 @@ The `video` command needs `ffmpeg` and `ffprobe`. Put them on the `PATH`, or giv
 - It removes the start and the end that the camera marks for a cut (the camera trim). Use `--no-camera-trim` to keep
   all frames.
 
-The CLI also merges HDR brackets, writes the flat view of a Bullet Time clip, filters the noise (`--denoise`),
+The CLI also merges HDR brackets, writes the flat view of a Bullet Time clip, filters the noise as Studio (by default; `--no-denoise` turns it off),
 filters the wind noise of the audio (`--wind-filter`) and stitches a part of a video (`--start`, `--end`). See [CLI](https://github.com/rgryta/insta360-stitch/blob/main/docs/cli.md).
 
 ```js
@@ -116,7 +116,7 @@ stitched = file.stitch_photo(rgb, width, height)  # decoded pixels in, stitched 
    you can supply a network as an ONNX file (`--seam-model`, see
    [Seam model](https://github.com/rgryta/insta360-stitch/blob/main/docs/seam-model.md)). Use `--no-seam-flow` to stitch a video without this step.
 
-8. **Denoise (option).** With `--denoise`, the library filters the noise of a video as the Studio block
+8. **Denoise.** By default (`--no-denoise` turns it off), the library filters the noise of a video as the Studio block
    denoise does: it averages each frame with the 3 frames before and after it, along the motion of each
    block of 16 x 16 pixels, with a weight that is lower for pixels that differ more. The setting comes from the
    ISO and the recording mode, as in Studio. The CLI and the packages (except iOS) do it on the GPU when there is
