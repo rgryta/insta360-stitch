@@ -153,10 +153,11 @@ The command stitches the frames on the GPU when there is one (with Vulkan, Direc
 the GPU. The seam flow and the colour fusion solve stay on the processor. On two test clips, 99.96 % of the output
 bytes were the same as the stitch on the processor, and almost all other bytes were different by 1 (3 bytes of 265
 million were different by 3 to 10). On the same GPU, each run gives the same bytes. 120 frames of 8K
-(`--hwaccel auto --encoder hevc_nvenc`) take 13 s in place of 18 s on a desktop with an RTX 4070 Ti, and 32 to 36 s
-in place of 85 to 97 s on an Intel N355 with its integrated GPU (`--hwaccel vaapi --encoder hevc_qsv`, on a
-server with other work). The process uses more memory: 450 MB in place of 370 MB on the N355, 575 MB in place of 390 MB
-on the desktop. The GPU needs an output
+(`--hwaccel auto --encoder hevc_nvenc`) take 13 s in place of 46 s on a desktop with an RTX 4070 Ti, and 157 s in
+place of 247 to 302 s on an Intel N355 with its integrated GPU (`--hwaccel vaapi --encoder hevc_qsv`, on a server
+with other work). These times include the denoise (the default). With `--no-denoise`, they are 11 s in place of 18 s
+and 31 s in place of 104 s. The process uses 520 MB in place of 850 MB on the N355, and 780 MB in place of 790 MB on
+the desktop (with `--no-denoise`: 455 MB in place of 375 MB, and 580 MB in place of 390 MB). The GPU needs an output
 width that is a multiple of 8. Without a GPU, the processor does the stitch, and the command shows the reason. To use
 the processor when there is a GPU, use `--gpu off` or set the environment variable `INSTA360_STITCH_NO_GPU` (to any
 value).
@@ -321,7 +322,9 @@ CLI writes the cut on the error output. `--start`, `--end` and `--no-camera-trim
 ### Denoise
 
 By default, the CLI filters the noise as the Studio block denoise does, because the Studio export does it too.
-Use `--no-denoise` to stitch without the filter: the stitch is then faster, mostly without a GPU. The filter averages each frame with the 3 frames before it and the 3 frames after it. A search for each
+Use `--no-denoise` to stitch without the filter: the stitch is then faster. On a desktop with an RTX 4070 Ti, 120
+frames of 8K take 13 s with the filter and 11 s without it (46 s and 18 s without the GPU). On an Intel N355 with its
+integrated GPU, they take 157 s and 31 s (247 to 302 s and 104 s without the GPU). The filter averages each frame with the 3 frames before it and the 3 frames after it. A search for each
 block of 16 x 16 pixels finds where the block moved, and a pixel gets less weight when it differs more from
 the pixel of the frame itself. A block that does not match gets no weight. The result stays within the limit
 (see below) of the original pixel.
