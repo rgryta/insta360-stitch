@@ -88,7 +88,9 @@ The sensor reads its rows one after the other: the time from the first to the la
 rolling shutter time of the metadata (field 25: 21.2 ms at 8K, 9.2 ms at 5.7K/60, 5.5 ms at
 4K/120). If the camera turns, each row sees the scene from a different direction. As Insta360
 Studio (`FlowstateRender2::backMapPoint`), the library gives each row of each lens its own time,
-`t - sweep / 2 + sweep * v / size`, with v the row in that lens image (the top row is the first).
+`t - sweep / 2 + sweep * v / size`, with v the row in that lens image (the top row is the first)
+and size its number of rows. A Bullet Time stream has only the lower half of the rows of each lens,
+and the sweep (4.6 ms at 120 fps) is for these rows only.
 For each grid point, the rotation at the frame time gives the row in each lens. Then the rotation
 at the time of that row gives the position in that lens. The view correction of the frame (Lock,
 Follow or Off) stays the same for all its rows. On the test clips, this makes the output nearer
