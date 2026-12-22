@@ -2,7 +2,7 @@
 
 The library stitches only the cameras and the accessories in this document. For all other cameras and accessories,
 it gives an "unsupported" error. The library does not refuse a recording mode. The tables give the modes that we
-compared with Insta360 Studio. To add a camera or an accessory, see
+compared with Insta360 Studio. [Comparison](comparison.md) shows pictures. To add a camera or an accessory, see
 [Contributing](development.md#contributing).
 
 ## Cameras and accessories

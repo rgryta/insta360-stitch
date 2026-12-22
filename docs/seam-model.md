@@ -97,7 +97,7 @@ These are the steps of Insta360 Studio for a video, as far as we know them:
 5. In the first and the last 17 % of the rows (near the nadir), it limits the flow to 0.45 of the width that the two
    masks share.
 6. It scales the flows to the 60 x 1080 strip of the DIS flow (bilinear).
-7. From there, the steps are those of the DIS flow (see [Seam flow](../README.md#how-it-works)), with one
+7. From there, the steps are those of the DIS flow (see [Seam flow](how-it-works.md)), with one
    difference: the band where the lenses move is 32 degrees wide (74 to 106 degrees from the axis of lens 0), not
    16 degrees. A sample position outside the centre 24 columns of the strip uses the flow of the nearest of these
    columns.
