@@ -431,6 +431,12 @@ make sure that the output folder has space for approximately two times the size 
 
 ### Errors
 
+If a part of the recording is damaged (for example, a copy that did not finish), the output has only the frames that
+ffmpeg can decode. The CLI then ends with an error that gives the number of these frames.
+
+If the CLI cannot move the finished video to the output (for example, another program has the output file open), the
+video stays in the temporary folder next to the output. The error gives its path.
+
 If the ffmpeg encoder or decoder stops, the CLI stops with an error that gives its exit status.
 A process that the system stopped because of too little memory gives a signal (for example
 `signal: 9 (SIGKILL)`). Then use fewer decoder threads or a hardware encoder (see
