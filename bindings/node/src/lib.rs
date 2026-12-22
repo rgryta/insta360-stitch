@@ -426,7 +426,8 @@ impl Task for BuildVideoMaps {
 /// The filtered frame n is ready when the frame n + 3 has been pushed, and the last 3 frames come out of `finish`.
 #[napi]
 pub struct Denoiser {
-    inner: Arc<Mutex<core::Denoiser>>,
+    /// `None` after `close`.
+    inner: Arc<Mutex<Option<core::Denoiser>>>,
     /// Is `true` while a call runs. The calls must be one after the other, because the frames have an order.
     busy: Arc<AtomicBool>,
     frame_bytes: u32,
@@ -490,7 +491,7 @@ impl Denoiser {
             frame_bytes: denoiser.frame_bytes() as u32,
             gpu: denoiser.gpu().map(str::to_string),
             gpu_reason: denoiser.gpu_reason().map(str::to_string),
-            inner: Arc::new(Mutex::new(denoiser)),
+            inner: Arc::new(Mutex::new(Some(denoiser))),
             busy: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -535,10 +536,19 @@ impl Denoiser {
             _busy: Busy::acquire(&self.busy)?,
         }))
     }
+
+    /// Frees the frames and the GPU memory now (hundreds of MB for an 8K video), not when the garbage collector runs:
+    /// it does not know the size of this memory. A later `push` or `finish` is an error. A second `close` does nothing.
+    #[napi]
+    pub fn close(&self) -> Result<()> {
+        let _busy = Busy::acquire(&self.busy)?;
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).take();
+        Ok(())
+    }
 }
 
 pub struct DenoiseStep {
-    denoiser: Arc<Mutex<core::Denoiser>>,
+    denoiser: Arc<Mutex<Option<core::Denoiser>>>,
     /// The frame to push, or `None` for `finish`.
     frame: Option<Buffer>,
     _busy: Busy,
@@ -553,7 +563,11 @@ impl Task for DenoiseStep {
             let mut denoiser = self.denoiser.lock().map_err(|_| {
                 Error::from_reason("internal error: the denoiser stopped after a panic")
             })?;
-            denoiser.step(self.frame.as_deref()).map_err(to_js)
+            denoiser
+                .as_mut()
+                .ok_or_else(|| Error::from_reason("invalid argument: the denoiser is closed"))?
+                .step(self.frame.as_deref())
+                .map_err(to_js)
         })
     }
 

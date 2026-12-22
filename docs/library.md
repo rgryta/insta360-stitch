@@ -107,7 +107,11 @@ for (const frame of frames) {
   if (filtered) encode(filtered);
 }
 for (let last; (last = await denoiser.finish()); ) encode(last);
+denoiser.close();
 ```
+
+A `Denoiser` holds native memory and GPU memory (hundreds of MB for an 8K video), and the garbage collector does not
+know its size: call `close()` after the last frame. After an error in the loop, close it too (`try`/`finally`).
 
 Await each call before the next call: a call during another call is an error, because the frames have an order. Each
 call uses a thread of the libuv pool. The optional third argument is the strength (1 by default). `Denoiser.create`
