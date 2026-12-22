@@ -52,8 +52,8 @@ A view of 95 degrees to the side, with the seam at the mirror. The video is stab
 
 ## Where Studio is better
 
-A shoe near the camera, on the seam. With this library, the toe of the shoe on the right has a double edge. With Studio, it is
-cleaner:
+A shoe near the camera, on the seam. With this library, the toe of the shoe on the right has a double edge. With
+Studio, it is cleaner:
 
 ![Two shoes: no seam correction, insta360-stitch, Insta360 Studio](images/seam-shoe.jpg)
 

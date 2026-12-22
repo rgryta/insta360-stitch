@@ -10,16 +10,45 @@ uses the motion sensor data to make the horizon level and, for videos, to stabil
 
 ## Compared with Insta360 Studio
 
-The seam between the two lenses is the difficult part. This is a branch on the seam, at the full size of the photo:
+The same photo from this library and from Insta360 Studio 6.0.8:
 
-![A pine branch on the seam: blurred without the seam correction, sharp with insta360-stitch and with Insta360 Studio](https://raw.githubusercontent.com/rgryta/insta360-stitch/main/docs/images/seam-pine.jpg)
+![Mist between mountains and pine trees, from insta360-stitch and from Insta360 Studio](https://raw.githubusercontent.com/rgryta/insta360-stitch/main/docs/images/panorama-mist.jpg)
+
+### At the seam
+
+The seam between the two lenses is the difficult part. These crops have the full size of the photo or the video. The left
+picture has no seam correction.
+
+A pine branch near the camera:
+
+![Pine needles: no seam correction, insta360-stitch, Insta360 Studio](https://raw.githubusercontent.com/rgryta/insta360-stitch/main/docs/images/seam-pine.jpg)
+
+The brake lever of a motorcycle, from an 8K video:
+
+![A brake lever: no seam correction, insta360-stitch, Insta360 Studio](https://raw.githubusercontent.com/rgryta/insta360-stitch/main/docs/images/seam-lever.jpg)
+
+A shoe on the seam. Here Studio is better: with this library, the toe of the shoe on the right has a double edge.
+
+![Two shoes: no seam correction, insta360-stitch, Insta360 Studio](https://raw.githubusercontent.com/rgryta/insta360-stitch/main/docs/images/seam-shoe.jpg)
+
+### Video
 
 A stabilized 8K video from a motorcycle, with the seam at the mirror:
 
 ![A view to the side of a motorcycle ride: insta360-stitch on the left, Insta360 Studio on the right](https://raw.githubusercontent.com/rgryta/insta360-stitch/main/docs/images/ride.webp)
 
-On the three photos of the [comparison](https://github.com/rgryta/insta360-stitch/blob/main/docs/comparison.md), the mean difference to Insta360 Studio is
-0.7 to 2.1 of 255 levels. That page has more pictures, also of a place where Studio is better.
+### Measured difference
+
+The mean difference to the Studio export, in levels (0 to 255; lower is nearer). "At the seam" is the area that the seam
+correction changes.
+
+| Photo | Full image | At the seam, no correction | At the seam, this library |
+|---|---|---|---|
+| Terrace (the first picture) | 0.80 | 7.78 | 1.68 |
+| Mist | 0.72 | 6.83 | 1.44 |
+| Shoes | 2.06 | 11.09 | 2.17 |
+
+[Comparison](https://github.com/rgryta/insta360-stitch/blob/main/docs/comparison.md) gives the settings, the value for the video and more pictures.
 
 ## Packages
 
