@@ -50,6 +50,14 @@ A view of 95 degrees to the side, with the seam at the mirror. The video is stab
 
 ![A motorcycle ride through a forest: insta360-stitch and Insta360 Studio](images/ride.webp)
 
+The brake lever:
+
+![A brake lever: no seam correction, insta360-stitch, Insta360 Studio](images/clip-lever.webp)
+
+The edge of the mirror and the paving behind it, at half speed:
+
+![A mirror and paving: no seam correction, insta360-stitch, Insta360 Studio](images/clip-paving.webp)
+
 ## Where Studio is better
 
 A shoe near the camera, on the seam. With this library, the toe of the shoe on the right has a double edge. With

@@ -23,9 +23,9 @@ A pine branch near the camera:
 
 ![Pine needles: no seam correction, insta360-stitch, Insta360 Studio](https://raw.githubusercontent.com/rgryta/insta360-stitch/main/docs/images/seam-pine.jpg)
 
-The brake lever of a motorcycle, from an 8K video:
+The brake lever of a motorcycle, from an 8K video. Without the correction, the lever has a gap:
 
-![A brake lever: no seam correction, insta360-stitch, Insta360 Studio](https://raw.githubusercontent.com/rgryta/insta360-stitch/main/docs/images/seam-lever.jpg)
+![A brake lever: no seam correction, insta360-stitch, Insta360 Studio](https://raw.githubusercontent.com/rgryta/insta360-stitch/main/docs/images/clip-lever.webp)
 
 A shoe on the seam. Here Studio is better: with this library, the toe of the shoe on the right has a double edge.
 
@@ -36,6 +36,10 @@ A shoe on the seam. Here Studio is better: with this library, the toe of the sho
 A stabilized 8K video from a motorcycle, with the seam at the mirror:
 
 ![A view to the side of a motorcycle ride: insta360-stitch on the left, Insta360 Studio on the right](https://raw.githubusercontent.com/rgryta/insta360-stitch/main/docs/images/ride.webp)
+
+The edge of the mirror and the paving behind it, at half speed:
+
+![A mirror and paving: no seam correction, insta360-stitch, Insta360 Studio](https://raw.githubusercontent.com/rgryta/insta360-stitch/main/docs/images/clip-paving.webp)
 
 ### Measured difference
 
