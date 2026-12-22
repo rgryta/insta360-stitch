@@ -33,6 +33,8 @@ jobs:
           for f in bindings/node/package.json bindings/node/npm/*/package.json; do
             check "$f" "$(node -p "require('./$f').version")" "$version"
           done
+          # publish-crates uses --locked: an old Cargo.lock would stop it after the other registries have the release.
+          cargo metadata --locked --format-version 1 >/dev/null || { echo "::error::Cargo.lock is not up to date"; fail=1; }
           exit $fail
 
   native:

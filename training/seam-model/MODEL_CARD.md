@@ -1,8 +1,7 @@
 # Model card: seamnet
 
-Status: the selected network (run D of M3) is in insta360-stitch since 2026-12-21, on the branch `main`
-(#152). No release has it yet: the last release is 0.0.4. This file states the data and the
-method of the network, and its measures.
+Status: the selected network (run D of M3) is in insta360-stitch in each version after 0.0.4 (#152). This file states
+the data and the method of the network, and its measures.
 
 - File: `crates/insta360-stitch/models/seamnet-d.onnx`, 804,480 bytes, SHA-256
   `f96e4fbbb8da99c14273da6f67179a09ab1bac4d456066d008cc67ce702ebb2e`.
@@ -216,7 +215,7 @@ GT1 and R1 do not agree: a higher weight of the real strips gives a lower R1 and
   lenses is narrow: R1 sees little of an object near the camera, because its correct flow leaves the overlap.
   Thus R1 can not show the gain of S1 "near" on real clips.
 - S1 is a measure on synthetic pairs. Run A shows that a low S1 does not make a network good on real strips.
-- S1 "thin" is 3.4 pixels: thin objects near the camera are not solved.
+- S1 "thin" is 3.61 pixels: thin objects near the camera are not solved.
 - The M2 baseline was selected with data that included the part `report`. Its row in that table is not a clean
   comparison.
 - GT1 has 11 clips of one day with two objects, all with the lens guards on. Between runs, a difference of less than

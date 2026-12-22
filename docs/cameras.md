@@ -91,15 +91,15 @@ of the 8K/24 video:
   effect of the encoder alone). We measured the clips A to D before these changes.
 - Seam flow of a small photo: by default, Studio uses its neural flow when the longer side of the
   source is less than 7681 pixels. This is the case for the 18 MP photo (5888 x 2944). The 72 MP
-  photo (11904 x 5952) uses the DIS flow. The library has the DIS flow only (#33). For the 18 MP photo, the
+  photo (11904 x 5952) uses the DIS flow. For photos, the library has the DIS flow only (#33). For the 18 MP photo, the
   share of the seam tiles that are more than 1 pixel from the Studio export is 49%, against 0% for
   the 72 MP photo.
-- Seam flow of a video: Studio uses a neural flow for videos; the library uses the DIS flow of the
+- Seam flow of a video: Studio uses a neural flow for videos; by default, the library uses the DIS flow of the
   photo export with the mean of 5 frames. On 7 clips (4K/120, 5.7K/24 and 60, 8K/24 and 30, with and
   without the lens guard, 3 s to 114 s; 20 frames each), the share of the seam tiles that are more
   than 1 pixel from the Studio export goes from 80% to 56% with the DIS flow. The flow is better than no flow on 133 of
-  the 140 frames. The remaining difference is largest on fast objects near the camera. A network that you
-  supply ([Seam model](seam-model.md)) can replace the DIS flow; #33 has a measurement.
+  the 140 frames. The remaining difference is largest on fast objects near the camera. The built-in
+  network or a network that you supply ([Seam model](seam-model.md)) can replace the DIS flow; #33 has a measurement.
 - Short IMU streams: as Studio (`GyroProcessImpl::inputGyroDataBatchWithBoxGravityFilter`), a stream
   shorter than 10 s gets one gravity, the mean of all its samples.
 - Motion sensor alignment: before, the library also turned the motion sensor by the calibration

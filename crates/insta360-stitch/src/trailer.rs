@@ -1128,7 +1128,7 @@ mod tests {
 
     #[test]
     fn the_flicker_spans_start_5_s_before_the_first_flag_and_end_at_the_first_entry_without_it() {
-        // The flags of clip VID_20181009_004734_00_002 (times in ms from the first frame), and the spans that the
+        // The flags of a clip (times in ms from the first frame), and the spans that the
         // Studio export log gives for them (cut to its range of 3000 to 10320 ms).
         let first = 248_799_756u64;
         let entries = [

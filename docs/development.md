@@ -48,7 +48,7 @@ the small files in the repository.
 
 1. Change the version in the root `Cargo.toml` (`version`, and the version of the `insta360-stitch` dependency),
    in `bindings/python/pyproject.toml`, in `bindings/node/package.json` and in `bindings/node/npm/*/package.json`.
-   All must be the same.
+   All must be the same. Then run `cargo check`, which changes the versions in `Cargo.lock`, and commit that file too.
 2. Merge the change to `main`. The `Tag` workflow then makes the tag `v<version>` and starts the `Release` workflow.
 3. The `Release` workflow stops if a version is different from the tag. Otherwise it publishes to PyPI, npm,
    crates.io and Maven Central, and makes a GitHub release.
