@@ -70,6 +70,59 @@ fn a_video_stitches_with_ffmpeg_and_keeps_its_filters_with_a_filter_of_the_user(
 }
 
 #[test]
+fn a_finished_video_that_cannot_move_to_the_output_is_not_deleted() {
+    if !has("ffmpeg") || !has("ffprobe") {
+        eprintln!("no ffmpeg: the test did not run");
+        return;
+    }
+    let (dir, input) = synthetic_insv("move", false);
+    // No file system takes a name of 300 characters: the move after the encode fails.
+    let out = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+        .args(["video", "--gpu", "off"])
+        .arg(&input)
+        .arg(dir.join("a".repeat(300)))
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let kept = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("stitched.mp4"))
+        .find(|path| path.exists())
+        .expect("the video is deleted");
+    assert_eq!(frames(&kept), 7);
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(error.contains(&*kept.to_string_lossy()), "{error}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_damaged_recording_gives_the_good_frames_and_an_error() {
+    if !has("ffmpeg") || !has("ffprobe") {
+        eprintln!("no ffmpeg: the test did not run");
+        return;
+    }
+    let (dir, input) = synthetic_insv("damaged", false);
+    // Zeros in the second half of the frame data, as a part of a file that was not copied.
+    let mut bytes = std::fs::read(&input).unwrap();
+    let find = |name: &[u8]| bytes.windows(4).position(|w| w == name).unwrap();
+    let (start, end) = (find(b"mdat") + 4, find(b"moov") - 4);
+    bytes[(start + end) / 2..end].fill(0);
+    std::fs::write(&input, bytes).unwrap();
+    let output = dir.join("out.mp4");
+    let out = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+        .args(["video", "--gpu", "off"])
+        .arg(&input)
+        .arg(&output)
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{error}");
+    assert!(error.contains("of 6 frames"), "{error}");
+    assert!((1..6).contains(&frames(&output)), "{error}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn the_wind_filter_gives_aac_stereo_audio_at_48_khz() {
     if !has("ffmpeg") || !has("ffprobe") {
         eprintln!("no ffmpeg: the test did not run");

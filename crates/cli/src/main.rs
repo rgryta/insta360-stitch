@@ -671,9 +671,16 @@ fn decode_photo(path: &Path) -> Result<image::RgbImage> {
 }
 
 /// Refuses an output that is the input, or that has the extension of a camera file: a slip of the keyboard must not
-/// replace a recording.
+/// replace a recording. It also refuses a folder: the output cannot replace it.
 fn check_output(input: &Path, output: &Path) -> Result<()> {
     check_different_files(input, output)?;
+    if output.is_dir() {
+        return Err(format!(
+            "the output {} is a folder; give an output file",
+            output.display()
+        )
+        .into());
+    }
     let extension = output.extension().and_then(|e| e.to_str()).unwrap_or("");
     if ["insv", "insp", "lrv"]
         .iter()
@@ -1202,11 +1209,12 @@ fn parse_probe(text: &str) -> Result<Probe> {
 
 /// The ffmpeg arguments of the encoder: the codec, then the quality options for libx264 and libx265,
 /// then the options of the user. `--studio-encode` replaces the codec and the quality options.
-fn encoder_args(options: &VideoOptions, probe: &Probe) -> Vec<String> {
+/// `fps` is the frame rate of the output.
+fn encoder_args(options: &VideoOptions, probe: &Probe, fps: f64) -> Vec<String> {
     let mut args = Vec::new();
     // One key frame each second (a GOP of the rounded frame rate) and no B-frames, as the Studio export.
     // hvc1 is the sample tag that Apple players need.
-    let gop = probe.fps.round().max(1.0);
+    let gop = fps.round().max(1.0);
     if options.studio_encode == Some(StudioEncoder::HevcNvenc) {
         // Studio sets only the bitrate, the B-frames and the GOP. The other settings are the ffmpeg defaults.
         args.extend([
@@ -1391,18 +1399,25 @@ fn pipeline<P: Send>(
         free_out_tx.send(vec![0u8; out_bytes])?;
     }
     let started = std::time::Instant::now();
-    std::thread::scope(|scope| -> Result<usize> {
+    let write_error = std::sync::OnceLock::new();
+    let result = std::thread::scope(|scope| -> Result<usize> {
         // Moved into the scope: an early return drops it, thus a reader that waits for a free buffer stops.
         let free_in_tx = free_in_tx;
         let reader = scope.spawn(move || read_frames(decoded, in_bytes, limit, free_in, full_tx));
-        let writer = scope.spawn(move || -> std::io::Result<()> {
-            for buffer in done {
-                encoded.write_all(&buffer)?;
-                if free_out_tx.send(buffer).is_err() {
-                    break;
+        let write_error = &write_error;
+        let writer = scope.spawn(move || {
+            let write = || -> std::io::Result<()> {
+                for buffer in done {
+                    encoded.write_all(&buffer)?;
+                    if free_out_tx.send(buffer).is_err() {
+                        break;
+                    }
                 }
+                encoded.flush()
+            };
+            if let Err(error) = write() {
+                write_error.set(error).ok();
             }
-            encoded.flush()
         });
         // The frames from `index` (the next frame to stitch), and the data of the frames from `first`.
         let mut held = std::collections::VecDeque::new();
@@ -1471,9 +1486,20 @@ fn pipeline<P: Send>(
         }
         drop(done_tx);
         let read = reader.join().map_err(|_| "the decoder thread panicked")??;
-        writer.join().map_err(|_| "the encoder thread panicked")??;
+        writer.join().map_err(|_| "the encoder thread panicked")?;
         Ok(read.min(index))
-    })
+    });
+    // The loop sees only the closed channel of a writer that failed: the error of the writer is the cause.
+    match write_error.into_inner() {
+        Some(cause)
+            if result
+                .as_ref()
+                .map_or_else(|e| encoder_stopped(&**e), |_| true) =>
+        {
+            Err(cause.into())
+        }
+        _ => result,
+    }
 }
 
 /// The item of frame `index` in its window `near` (from [`pipeline`]): the window has the `radius` frames before the
@@ -1610,10 +1636,10 @@ fn encoder_command(
     audio: Option<&Path>,
 ) -> Command {
     // A flat Bullet Time view shows each frame at 29.97 fps, as the Studio export (slow motion).
-    let rate = if flat.is_some() {
-        BULLET_TIME_RATE
+    let (rate, fps) = if flat.is_some() {
+        (BULLET_TIME_RATE, 30000.0 / 1001.0)
     } else {
-        &probe.rate
+        (&*probe.rate, probe.fps)
     };
     let mut command = Command::new(&options.ffmpeg);
     command
@@ -1652,7 +1678,7 @@ fn encoder_command(
     }
     // ffmpeg uses only the last video filter of a stream: the last one of the user (for example -vf hwupload) gets
     // our filters first. A -filter_complex of the user is not changed.
-    let mut args = encoder_args(options, probe);
+    let mut args = encoder_args(options, probe, fps);
     let user = args
         .iter()
         .rposition(|a| is_video_filter(a))
@@ -1828,7 +1854,7 @@ fn video(
         .unwrap_or(Path::new("."));
     let folder = new_temp_folder(parent)?;
     let stitched = folder.join("stitched.mp4");
-    let result = (|| -> Result<()> {
+    let encoded = (|| -> Result<usize> {
         // All the steps that can fail on the arguments run before ffmpeg starts: an error after the start leaves
         // the two processes running.
         let denoiser = denoise_on
@@ -2028,19 +2054,25 @@ fn video(
         if count == 0 {
             return Err("the decoder gave no frames".into());
         }
-        if count < range.count {
-            eprintln!(
-                "insta360-stitch: the decoder gave {count} of {} frames",
-                range.count
-            );
-        }
-        match flat {
-            Some(_) => Ok(std::fs::rename(&stitched, output)?),
-            None => finish_video(&stitched, output),
-        }
+        Ok(count)
     })();
+    if encoded.is_ok() {
+        // After an error here, the folder stays: it has the finished video.
+        match flat {
+            Some(_) => move_video(&stitched, output)?,
+            None => finish_video(&stitched, output)?,
+        }
+    }
     std::fs::remove_dir_all(&folder).ok();
-    result
+    let count = encoded?;
+    if count < range.count {
+        return Err(format!(
+            "the decoder gave {count} of {} frames: the recording is damaged or not complete. The output has only these frames",
+            range.count
+        )
+        .into());
+    }
+    Ok(())
 }
 
 /// The output direction -> camera rotation of the Bullet Time view when the world up is camera -z: the centre of the
@@ -2138,9 +2170,21 @@ fn bullet_time_rotations(rotations: &mut [FrameRotation], levels: &[Mat3], fps: 
 fn finish_video(stitched: &Path, output: &Path) -> Result<()> {
     if let Err(error) = write_spherical_mp4_file(stitched, output) {
         eprintln!("insta360-stitch: the output has no 360 video metadata: {error}");
-        std::fs::rename(stitched, output)?;
+        move_video(stitched, output)?;
     }
     Ok(())
+}
+
+/// Moves the finished video to `output`. The error tells where the video is.
+fn move_video(stitched: &Path, output: &Path) -> Result<()> {
+    std::fs::rename(stitched, output).map_err(|error| {
+        format!(
+            "cannot move the finished video to {}: {error}. The video is in {}",
+            output.display(),
+            stitched.display()
+        )
+        .into()
+    })
 }
 
 #[cfg(test)]
@@ -2592,6 +2636,32 @@ mod tests {
     }
 
     #[test]
+    fn studio_encode_has_a_key_frame_each_second_of_the_bullet_time_view() {
+        // The camera records 120 fps, and the view plays at 29.97 fps: 30 frames are one second, not 120.
+        let probe = probe_of("120000/1001");
+        let mut options = test_video_options();
+        options.studio_encode = Some(StudioEncoder::Libx265);
+        let args: Vec<String> = encoder_command(
+            &options,
+            &probe,
+            (128, 64),
+            Some((1920, 1080)),
+            Path::new("in.insv"),
+            Path::new("out.mp4"),
+            FrameRange::whole(&probe),
+            None,
+        )
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+        assert!(
+            args.iter()
+                .any(|a| a.starts_with("keyint=30:min-keyint=30:")),
+            "{args:?}"
+        );
+    }
+
+    #[test]
     fn each_command_refuses_to_write_over_its_input() {
         let folder = test_folder("same");
         let file = folder.join("VID_1.insv");
@@ -2740,7 +2810,7 @@ mod tests {
         let probe = probe_of("24/1");
         let mut options = test_video_options();
         assert_eq!(
-            encoder_args(&options, &probe),
+            encoder_args(&options, &probe, probe.fps),
             [
                 "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p",
                 "-tune", "film"
@@ -2749,7 +2819,7 @@ mod tests {
         options.encoder = "hevc_vaapi".into();
         options.encoder_args = vec!["-vf".into(), "format=nv12,hwupload".into()];
         assert_eq!(
-            encoder_args(&options, &probe),
+            encoder_args(&options, &probe, probe.fps),
             ["-c:v", "hevc_vaapi", "-vf", "format=nv12,hwupload"]
         );
     }
@@ -2762,7 +2832,7 @@ mod tests {
         options.studio_encode = Some(StudioEncoder::Libx265);
         options.encoder_args = vec!["-threads".into(), "4".into()];
         assert_eq!(
-            encoder_args(&options, &probe),
+            encoder_args(&options, &probe, probe.fps),
             [
                 "-c:v",
                 "libx265",
@@ -2812,7 +2882,7 @@ mod tests {
         let mut options = test_video_options();
         options.studio_encode = Some(StudioEncoder::HevcNvenc);
         assert_eq!(
-            encoder_args(&options, &probe),
+            encoder_args(&options, &probe, probe.fps),
             [
                 "-c:v",
                 "hevc_nvenc",
@@ -3022,6 +3092,9 @@ mod tests {
         for other in ["VID_2_00_002.insv", "IMG_1.INSP", "LRV_1_01_001.lrv"] {
             assert!(check_output(&input, &dir.join(other)).is_err(), "{other}");
         }
+        // A folder: the rename at the end of a long encode would fail.
+        let error = check_output(&input, &dir).unwrap_err().to_string();
+        assert!(error.contains("is a folder"), "{error}");
     }
 
     #[test]
@@ -3518,6 +3591,29 @@ mod tests {
         };
         assert!(matches!(stops(3, usize::MAX), Err((true, _))));
         assert_eq!(stops(usize::MAX, 5), Err((false, "stitch error".into())));
+        // An error of the writer that is not a closed pipe (the denoise on the GPU) is not a problem of ffmpeg.
+        let failed = in_time(|| {
+            struct LostGpu;
+            impl Write for LostGpu {
+                fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                    Err(std::io::Error::other("the GPU stopped"))
+                }
+                fn flush(&mut self) -> std::io::Result<()> {
+                    Ok(())
+                }
+            }
+            pipeline_at_once(
+                std::io::repeat(1),
+                LostGpu,
+                (16, 16),
+                1000,
+                0,
+                |_| Ok(()),
+                |_, _, _, _| Ok(()),
+            )
+            .map_err(|e| (encoder_stopped(&*e), e.to_string()))
+        });
+        assert_eq!(failed, Err((false, "the GPU stopped".into())));
         // The encoder stops at the last frame, after the stitch of all frames: the writer gives the error.
         let at_end = in_time(|| {
             let input = [7u8; 5 * 16];
