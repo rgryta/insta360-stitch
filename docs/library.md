@@ -57,7 +57,7 @@ have: the merge of an HDR bracket (`merge_bracket`), the GPS track (`gps_track`,
 import sharp from 'sharp';
 import { Insta360File } from '@cradgear/insta360-stitch';
 
-const path = 'IMG_20261023_053237_00_253.insp';
+const path = 'IMG_20260101_100000_00_002.insp';
 const file = await Insta360File.open(path); // Does not stop the event loop
 if (file.stitchable) {
   const { data, info } = await sharp(path).raw().toBuffer({ resolveWithObject: true });
@@ -134,8 +134,8 @@ const denoiser = await Denoiser.create(7680, 3840, 1, settings);
 from PIL import Image
 from insta360_stitch import Insta360File, UnsupportedError
 
-file = Insta360File("IMG_20261023_053237_00_253.insp")
-source = Image.open("IMG_20261023_053237_00_253.insp").convert("RGB")
+file = Insta360File("IMG_20260101_100000_00_002.insp")
+source = Image.open("IMG_20260101_100000_00_002.insp").convert("RGB")
 stitched = file.stitch_photo(source.tobytes(), *source.size)  # Releases the GIL
 Image.frombytes("RGB", source.size, stitched).save("out.jpg", quality=95)
 ```
@@ -217,7 +217,7 @@ dependencies { implementation("eu.gryta:insta360-stitch:<version>") }
 ```kotlin
 import eu.gryta.insta360stitch.Insta360File
 
-Insta360File.open("IMG_20261023_053237_00_253.insp").use { file ->
+Insta360File.open("IMG_20260101_100000_00_002.insp").use { file ->
     if (file.stitchable) {
         val stitched = file.stitchPhoto(rgb, width, height, 3) // Decoded pixels in, stitched pixels out
     } else {
@@ -332,7 +332,7 @@ Java forms also include `previewAsync` and `Insta360Stitch.addSphericalMetadataA
 import eu.gryta.insta360stitch.Insta360File;
 import eu.gryta.insta360stitch.Insta360Stitch;
 
-try (Insta360File file = Insta360File.open("IMG_20261023_053237_00_253.insp")) { // throws IOException
+try (Insta360File file = Insta360File.open("IMG_20260101_100000_00_002.insp")) { // throws IOException
     if (file.isStitchable()) {
         byte[] stitched = file.stitchPhoto(rgb, width, height, 3);
         CompletableFuture<byte[]> later = file.stitchPhotoAsync(rgb, width, height, 3);

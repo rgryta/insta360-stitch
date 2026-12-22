@@ -9,7 +9,7 @@
 //! ```no_run
 //! use insta360_stitch::{read_trailer, orientation, LensModel, stitch_photo, Image};
 //!
-//! let mut file = std::fs::File::open("IMG_20260821_101803_00_013.insp")?;
+//! let mut file = std::fs::File::open("IMG_20260101_100000_00_002.insp")?;
 //! let trailer = read_trailer(&mut file)?;
 //! let (width, height, pixels) = (11904, 5952, vec![0u8; 11904 * 5952 * 3]); // The decoded JPEG
 //! let model = LensModel::new(&trailer, height, orientation(&trailer)?)?;

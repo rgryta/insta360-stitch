@@ -83,11 +83,11 @@ gives the tested modes and the measured difference to Insta360 Studio.
 ## Quick start
 
 ```sh
-insta360-stitch gpx VID_20261023_053255_00_254.insv track.gpx   # Writes the GPS track as a GPX file
-insta360-stitch info VID_20261023_053255_00_254.insv      # Shows the trailer data as JSON
-insta360-stitch photo IMG_20261023_053237_00_253.insp out.jpg
-insta360-stitch preview VID_20261023_053255_00_254.insv poster.jpg   # Writes the small preview from the camera
-insta360-stitch video VID_20261023_053255_00_254.insv out.mp4 --preset veryfast
+insta360-stitch gpx VID_20260101_100000_00_001.insv track.gpx   # Writes the GPS track as a GPX file
+insta360-stitch info VID_20260101_100000_00_001.insv      # Shows the trailer data as JSON
+insta360-stitch photo IMG_20260101_100000_00_002.insp out.jpg
+insta360-stitch preview VID_20260101_100000_00_001.insv poster.jpg   # Writes the small preview from the camera
+insta360-stitch video VID_20260101_100000_00_001.insv out.mp4 --preset veryfast
 ```
 
 The `video` command needs `ffmpeg` and `ffprobe`. Put them on the `PATH`, or give their paths with `--ffmpeg` and
@@ -103,13 +103,13 @@ filters the wind noise of the audio (`--wind-filter`) and stitches a part of a v
 
 ```js
 import { Insta360File } from '@cradgear/insta360-stitch';
-const file = await Insta360File.open('IMG_20261023_053237_00_253.insp');
+const file = await Insta360File.open('IMG_20260101_100000_00_002.insp');
 const stitched = await file.stitchPhoto(rgb, width, height, 3); // decoded pixels in, stitched pixels out
 ```
 
 ```python
 from insta360_stitch import Insta360File
-file = Insta360File("IMG_20261023_053237_00_253.insp")
+file = Insta360File("IMG_20260101_100000_00_002.insp")
 stitched = file.stitch_photo(rgb, width, height)  # decoded pixels in, stitched pixels out
 ```
 

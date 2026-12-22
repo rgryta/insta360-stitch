@@ -32,4 +32,6 @@ for dir in npm/*/; do
   (cd "$dir" && npm pack --pack-destination "$out")
 done
 add_notices .
+# The page of the package on npm shows this file.
+cp ../../README.md .
 npm pack --pack-destination "$out"
