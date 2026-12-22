@@ -3,12 +3,8 @@
 use std::path::Path;
 use std::process::Command;
 
-fn has(tool: &str) -> bool {
-    Command::new(tool)
-        .arg("-version")
-        .output()
-        .is_ok_and(|o| o.status.success())
-}
+mod common;
+use common::{has, synthetic_insv};
 
 /// The frame count of the first video stream of `path`.
 fn frames(path: &Path) -> usize {
@@ -23,55 +19,6 @@ fn frames(path: &Path) -> usize {
         .trim_end_matches(',')
         .parse()
         .unwrap()
-}
-
-/// A synthetic .insv in a new folder `name`: two lens streams of 64x64, 6 frames, the trailer of the synthetic photo,
-/// and with `audio` an audio stream: silence for the first half, then a tone.
-fn synthetic_insv(name: &str, audio: bool) -> (std::path::PathBuf, std::path::PathBuf) {
-    let dir = std::env::temp_dir().join(format!("insta360-stitch-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let lenses = dir.join("lenses.mp4");
-    let mut ffmpeg = Command::new("ffmpeg");
-    ffmpeg
-        .args(["-v", "error", "-y"])
-        .args([
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc=size=64x64:rate=30:duration=0.2",
-        ])
-        .args([
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc2=size=64x64:rate=30:duration=0.2",
-        ]);
-    if audio {
-        ffmpeg
-            .args(["-f", "lavfi", "-i"])
-            .arg("sine=sample_rate=48000:duration=0.2,volume=volume=0:enable='lt(t,0.1)'")
-            .args(["-map", "2", "-c:a", "aac"]);
-    }
-    let status = ffmpeg
-        .args([
-            "-map", "0", "-map", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p",
-        ])
-        .arg(&lenses)
-        .status()
-        .unwrap();
-    assert!(status.success());
-    let photo = std::fs::read(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fixtures/synthetic_x5.insp"
-    ))
-    .unwrap();
-    let tail = &photo[photo.len() - insta360_stitch::TAIL_LENGTH..];
-    let length = insta360_stitch::trailer_length(tail, photo.len() as u64).unwrap() as usize;
-    let mut insv = std::fs::read(&lenses).unwrap();
-    insv.extend_from_slice(&photo[photo.len() - length..]);
-    let input = dir.join("in.insv");
-    std::fs::write(&input, insv).unwrap();
-    (dir, input)
 }
 
 /// The samples of the first audio stream of `path`: interleaved stereo at 48 kHz.

@@ -21,6 +21,8 @@ wind-filter = ["dep:tract-core", "dep:tract-onnx", "dep:tract-pulse", "dep:realf
 # The video seam flow from a neural network (see the module `seam_model`): tract, the network of this project
 # (models/seamnet-d.onnx) and ONNX files of the user.
 seam-model = ["dep:tract-core", "dep:tract-onnx"]
+# For the training of a seam model: gives the data that the seam-model feature gives a network. Not a stable interface.
+seam-dump = ["seam-model"]
 
 [dependencies]
 rayon = { version = "1", optional = true }

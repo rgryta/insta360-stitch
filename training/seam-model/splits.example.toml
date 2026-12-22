@@ -1,0 +1,16 @@
+# Copy this file to splits.toml (git ignores it) and write your clips in it.
+# The recording occasion of each clip (the same day and place), and its part.
+# train: for the training. select: for the selection of checkpoints, runs and constants. report: for the reported
+# numbers only. All clips of one occasion are in the same part. The names are file names, with no path.
+
+[occasion.garden]
+part = "train"
+clips = ["VID_20260101_100000_00_001.insv", "VID_20260101_101500_00_002.insv"]
+
+[occasion.street]
+part = "select"
+clips = ["VID_20260102_100000_00_003.insv"]
+
+[occasion.kitchen]
+part = "report"
+clips = ["VID_20260103_100000_00_004.insv"]

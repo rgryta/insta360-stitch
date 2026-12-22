@@ -87,6 +87,36 @@ impl FrameFlow {
     }
 }
 
+/// For the training of a seam model: what the seam-model feature gives a network for one frame, and the source of
+/// it. From [`FrameStitcher::seam_dump`]. Not a stable interface.
+#[cfg(feature = "seam-dump")]
+#[doc(hidden)]
+#[derive(Debug, Clone)]
+pub struct SeamDump {
+    /// The network inputs: the grey strip of each lens, 64 x 544, row by row.
+    pub inputs: [Vec<u8>; 2],
+    /// The belt of each lens before the reduction to the network input, 180 x 3240, row by row.
+    pub belts: [Vec<u8>; 2],
+    /// The flows of this frame after the rules of the library, 60 x 1080 each, in belt pixels: L2R u, L2R v, R2L
+    /// u, R2L v. They come from the seam model of the stitcher, or from the DIS flow without one. There is no
+    /// mean of 5 frames.
+    pub flows: Option<[Vec<f32>; 4]>,
+    /// The time that the flows took.
+    pub flow_seconds: Option<f64>,
+}
+
+/// For the training of a seam model: the masks of the two lenses, from [`FrameStitcher::seam_dump_masks`]. Not a
+/// stable interface.
+#[cfg(feature = "seam-dump")]
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq)]
+pub struct SeamDumpMasks {
+    /// The masks that a seam model gets, 64 x 544, 0 to 255.
+    pub network: [Vec<u8>; 2],
+    /// Their source at the belt size, 60 x 1080, 0 or 255.
+    pub belt: [Vec<u8>; 2],
+}
+
 /// The colour fusion of one video frame, from [`FrameStitcher::frame_fusion`].
 #[derive(Debug, Clone)]
 pub struct FrameFusion(FusionMaps);
@@ -310,6 +340,42 @@ impl FrameStitcher {
             })));
         }
         Ok(Some(FrameFlow(strips.flows(&render))))
+    }
+
+    /// For the training of a seam model: the data of one input frame (as [`FrameStitcher::frame_flow`]), with its
+    /// flows if `flows`. The inputs are those of a seam model, also for a stitcher without one. `None` for a model
+    /// without the Studio blend.
+    #[cfg(feature = "seam-dump")]
+    #[doc(hidden)]
+    pub fn seam_dump(&self, src: &[u8], flows: bool) -> Result<Option<SeamDump>> {
+        self.check_input(src)?;
+        let size = self.lens_size;
+        let Some(strips) = self.strips() else {
+            return Ok(None);
+        };
+        let luma = [&src[..size * size], &src[size * size..2 * size * size]];
+        let [(belt0, input0), (belt1, input1)] =
+            strips.dump(|x: usize, y: usize| luma[x / size][y * size + x % size]);
+        let start = std::time::Instant::now();
+        let flow = match flows {
+            true => self.frame_flow(src)?,
+            false => None,
+        };
+        Ok(Some(SeamDump {
+            inputs: [input0, input1],
+            belts: [belt0, belt1],
+            flow_seconds: flow.as_ref().map(|_| start.elapsed().as_secs_f64()),
+            flows: flow.map(|f| f.0.planes().map(<[f32]>::to_vec)),
+        }))
+    }
+
+    /// For the training of a seam model: the masks of the lenses. They are the same for each frame. `None` for a
+    /// model without the Studio blend.
+    #[cfg(feature = "seam-dump")]
+    #[doc(hidden)]
+    pub fn seam_dump_masks(&self) -> Option<SeamDumpMasks> {
+        let (network, belt) = self.strips()?.dump_masks(&self.model);
+        Some(SeamDumpMasks { network, belt })
     }
 
     /// The colour fusion of one input frame (`input_frame_bytes`, full range, BT.709, as the X5 records). As the
@@ -769,8 +835,14 @@ mod tests {
     /// A stitcher for the `x5_like` model with the Studio blend, and one input frame with a texture.
     #[cfg(feature = "seam-model")]
     fn textured_frame() -> (FrameStitcher, Vec<u8>) {
+        textured_frame_with(false)
+    }
+
+    /// As `textured_frame`, with or without the lens guard.
+    #[cfg(feature = "seam-model")]
+    fn textured_frame_with(guard: bool) -> (FrameStitcher, Vec<u8>) {
         let size = 256;
-        let model = x5_like(size as f64).with_blend(size as f64, false);
+        let model = x5_like(size as f64).with_blend(size as f64, guard);
         let frames = FrameStitcher::new(&model, size, 2 * size).unwrap();
         let mut src: Vec<u8> = (0..2 * size * size)
             .map(|k| {
@@ -872,6 +944,124 @@ mod tests {
             .err()
             .unwrap();
         assert!(error.to_string().contains("the Studio blend"), "{error}");
+    }
+
+    #[cfg(feature = "seam-dump")]
+    #[test]
+    fn the_dump_gives_what_the_network_gets() {
+        use crate::seam_model::{max_flow, process, resize_linear, tests::fixture_model};
+        use crate::seam_model::{RAW_H, RAW_W};
+        for guard in [false, true] {
+            // A stitcher without a seam model also dumps the inputs and the masks of the network.
+            let (frames, src) = textured_frame_with(guard);
+            let dump = frames.seam_dump(&src, false).unwrap().unwrap();
+            let masks = frames.seam_dump_masks().unwrap().network;
+            assert_eq!(dump.inputs[0].len(), 64 * 544);
+            assert_eq!(masks[1].len(), 64 * 544);
+            assert!(dump.flows.is_none() && dump.flow_seconds.is_none());
+            // The network of the test on the dumped data, then the rules of the library: the flow of the frame.
+            // That network uses each strip and each mask.
+            let net = fixture_model();
+            let m = [&masks[0][..], &masks[1][..]];
+            let [mut a, mut b] = net.run([&dump.inputs[0], &dump.inputs[1]], m).unwrap();
+            process(&mut a, &mut b, m, &max_flow(m));
+            let expected = [a.0, a.1, b.0, b.1].map(|f| resize_linear(&f, RAW_W, RAW_H, 60, 1080));
+            let frames = frames.with_seam_model(net).unwrap();
+            let with_net = frames.seam_dump(&src, true).unwrap().unwrap();
+            assert_eq!(with_net.flows.unwrap(), expected, "guard {guard}");
+            assert!(with_net.flow_seconds.is_some());
+            assert_eq!(with_net.inputs, dump.inputs);
+            assert_eq!(frames.seam_dump_masks().unwrap().network, masks);
+        }
+    }
+
+    #[cfg(feature = "seam-dump")]
+    #[test]
+    fn the_dumped_flows_are_the_flows_of_the_frame() {
+        let (frames, src) = textured_frame();
+        let planes = |frames: &FrameStitcher| {
+            let dump = frames.seam_dump(&src, true).unwrap().unwrap();
+            let flow = frames.frame_flow(&src).unwrap().unwrap();
+            let flows = dump.flows.unwrap();
+            // One frame: no mean of 5 frames, and the order is L2R u, L2R v, R2L u, R2L v.
+            assert_eq!(flows.each_ref().map(|f| &f[..]), flow.0.planes());
+            assert!(flows.iter().all(|f| f.len() == 60 * 1080));
+            flows
+        };
+        let dis = planes(&frames);
+        let frames = frames
+            .with_seam_model(crate::seam_model::tests::fixture_model())
+            .unwrap();
+        let net = planes(&frames);
+        assert_ne!(dis, net);
+        // The network of the test: the v of flow_f is 0.5 x mask 1 and the v of flow_b is 0.25 x mask 0 (cells).
+        let max = |f: &[f32]| f.iter().fold(0f32, |m, v| m.max(*v));
+        let cell = 1080.0 / 136.0;
+        assert!((max(&net[1]) - 0.5 * cell).abs() < 1e-3, "{}", max(&net[1]));
+        assert!(
+            (max(&net[3]) - 0.25 * cell).abs() < 1e-3,
+            "{}",
+            max(&net[3])
+        );
+    }
+
+    #[cfg(feature = "seam-dump")]
+    #[test]
+    fn the_dumped_belts_are_the_source_of_the_inputs() {
+        use crate::seam_model::resize_area;
+        let (frames, src) = textured_frame();
+        let dump = frames.seam_dump(&src, false).unwrap().unwrap();
+        for l in 0..2 {
+            assert_eq!(dump.belts[l].len(), 180 * 3240);
+            assert_eq!(
+                resize_area(&dump.belts[l], 180, 3240, 64, 544),
+                dump.inputs[l]
+            );
+        }
+        // The two lenses see different parts of the texture.
+        assert_ne!(dump.belts[0], dump.belts[1]);
+    }
+
+    #[cfg(feature = "seam-dump")]
+    #[test]
+    fn the_dumped_masks_have_the_column_margin_only_with_the_lens_guard() {
+        use crate::seam_model::resize_linear_u8;
+        let masks = |guard| {
+            let SeamDumpMasks { network: ai, belt } =
+                textured_frame_with(guard).0.seam_dump_masks().unwrap();
+            for l in 0..2 {
+                assert_eq!(belt[l].len(), 60 * 1080);
+                assert!(belt[l].iter().all(|&v| v == 0 || v == 255));
+                assert_eq!(ai[l], resize_linear_u8(&belt[l], 60, 1080, 64, 544));
+            }
+            (ai, belt)
+        };
+        let (ai, belt) = masks(true);
+        let (ai_open, belt_open) = masks(false);
+        // At the horizon (belt row 540, network row 272), the guard removes the 16 belt columns of each lens on
+        // the side of the other lens: belt columns 44 to 59 of lens 0 and 0 to 15 of lens 1.
+        assert_eq!(
+            (belt[0][540 * 60 + 48], belt_open[0][540 * 60 + 48]),
+            (0, 255)
+        );
+        assert_eq!(
+            (belt[1][540 * 60 + 11], belt_open[1][540 * 60 + 11]),
+            (0, 255)
+        );
+        assert_eq!((ai[0][272 * 64 + 52], ai_open[0][272 * 64 + 52]), (0, 255));
+        assert_eq!((ai[1][272 * 64 + 11], ai_open[1][272 * 64 + 11]), (0, 255));
+    }
+
+    #[cfg(feature = "seam-dump")]
+    #[test]
+    fn a_model_without_the_studio_blend_has_no_dump() {
+        let frames = FrameStitcher::new(&x5_like(256.0), 256, 512).unwrap();
+        let src = vec![128u8; frames.input_frame_bytes()];
+        assert!(frames.seam_dump(&src, true).unwrap().is_none());
+        assert!(frames.seam_dump_masks().is_none());
+        // A frame of a wrong size is an error, as for the flow.
+        let (frames, src) = textured_frame();
+        assert!(frames.seam_dump(&src[1..], false).is_err());
     }
 
     #[test]

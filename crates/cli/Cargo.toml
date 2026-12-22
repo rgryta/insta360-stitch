@@ -18,6 +18,8 @@ path = "src/main.rs"
 default = ["gpu"]
 # The block denoise on the GPU, with the processor as the fallback.
 gpu = ["insta360-stitch/gpu"]
+# The hidden command `seam-dump`, for the training of a seam model. Not in a release.
+seam-dump = ["insta360-stitch/seam-dump"]
 
 [dependencies]
 insta360-stitch = { workspace = true, features = ["wind-filter", "seam-model"] }

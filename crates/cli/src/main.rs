@@ -21,6 +21,8 @@ use jpeg_encoder::{rgb_to_ycbcr, Encoder, ImageBuffer, JpegColorType};
 
 mod bullet_time_cut;
 use bullet_time_cut::bullet_time_cut;
+#[cfg(feature = "seam-dump")]
+mod seam_dump;
 mod wind_filter;
 use wind_filter::{CHANNELS, SAMPLE_RATE};
 
@@ -107,6 +109,19 @@ enum Commands {
     Video {
         input: PathBuf,
         output: PathBuf,
+        #[command(flatten)]
+        options: VideoOptions,
+    },
+    /// For the training of a seam model: writes the data that `--seam-model` gives a network, for frames of a
+    /// video, into a new folder. Of the video options, it uses the time range, the seam model and mix, the decoder and the
+    /// ffmpeg programs
+    #[cfg(feature = "seam-dump")]
+    #[command(hide = true)]
+    SeamDump {
+        input: PathBuf,
+        output: PathBuf,
+        #[command(flatten)]
+        dump: seam_dump::DumpOptions,
         #[command(flatten)]
         options: VideoOptions,
     },
@@ -321,6 +336,13 @@ fn main() -> ExitCode {
             output,
             options,
         } => video(&input, &output, &options, flow_threads, gpu),
+        #[cfg(feature = "seam-dump")]
+        Commands::SeamDump {
+            input,
+            output,
+            dump,
+            options,
+        } => seam_dump::seam_dump(&input, &output, &dump, &options),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

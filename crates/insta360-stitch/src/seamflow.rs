@@ -437,6 +437,40 @@ impl Strips {
         Flows { l2r, r2l }
     }
 
+    /// The masks of the neural flow at the strip size (see `model_masks`). `model` is the lens model of these strips.
+    #[cfg(feature = "seam-model")]
+    fn belt_masks(&self, model: &LensModel) -> [Vec<u8>; 2] {
+        model_masks(
+            model,
+            &self.maps,
+            self.geometry.extra,
+            &self.strip_map,
+            &self.table,
+            self.size,
+        )
+    }
+
+    /// The masks of the neural flow at the size of the network input, and the flow limits.
+    #[cfg(feature = "seam-model")]
+    fn ai(&self, model: &LensModel) -> &ModelMasks {
+        use crate::seam_model::*;
+        self.model_masks.get_or_init(|| {
+            let masks = self
+                .belt_masks(model)
+                .map(|m| resize_linear_u8(&m, COLS, ROWS, AI_W, AI_H));
+            let max = max_flow([&masks[0], &masks[1]]);
+            ModelMasks { masks, max }
+        })
+    }
+
+    /// The strip of one lens at the size of the network input, from its render.
+    /// Studio reduces the render directly to this size, without a blur.
+    #[cfg(feature = "seam-model")]
+    fn ai_strip(render: &[u8]) -> Vec<u8> {
+        use crate::seam_model::*;
+        resize_area(render, RENDER_COLS, RENDER_ROWS, AI_W, AI_H)
+    }
+
     /// The flows of one video frame from the network `net` and the strips of the frame ([`Strips::render`]), with
     /// the steps of Studio around it (see `seam_model`). `model` is the lens model of these strips. An error if the
     /// network fails.
@@ -448,22 +482,9 @@ impl Strips {
         render: &[Vec<u8>; 2],
     ) -> crate::error::Result<Flows> {
         use crate::seam_model::*;
-        let ai = self.model_masks.get_or_init(|| {
-            let masks = model_masks(
-                model,
-                &self.maps,
-                self.geometry.extra,
-                &self.strip_map,
-                &self.table,
-                self.size,
-            )
-            .map(|m| resize_linear_u8(&m, COLS, ROWS, AI_W, AI_H));
-            let max = max_flow([&masks[0], &masks[1]]);
-            ModelMasks { masks, max }
-        });
+        let ai = self.ai(model);
         let masks = [&ai.masks[0][..], &ai.masks[1][..]];
-        // Studio reduces the render directly to the size of the network input, without a blur.
-        let strips = [0, 1].map(|l| resize_area(&render[l], RENDER_COLS, RENDER_ROWS, AI_W, AI_H));
+        let strips = [0, 1].map(|l| Self::ai_strip(&render[l]));
         let [mut a, mut b] = net.run([&strips[0], &strips[1]], masks)?;
         process(&mut a, &mut b, masks, &ai.max);
         let plane = |raw: &[f32]| Plane {
@@ -476,9 +497,32 @@ impl Strips {
             r2l: (plane(&b.0), plane(&b.1)),
         })
     }
+
+    /// For the training of a seam model: the render of each lens (`RENDER_COLS` x `RENDER_ROWS`) and the strip
+    /// that a network gets from it. They do not depend on the geometry of the strips.
+    #[cfg(feature = "seam-dump")]
+    pub(crate) fn dump(&self, grey: impl Fn(usize, usize) -> u8 + Sync) -> [(Vec<u8>, Vec<u8>); 2] {
+        self.render(grey).map(|render| {
+            let strip = Self::ai_strip(&render);
+            (render, strip)
+        })
+    }
+
+    /// For the training of a seam model: the masks that a network gets, and their source at the strip size. They
+    /// do not depend on the geometry of the strips.
+    #[cfg(feature = "seam-dump")]
+    pub(crate) fn dump_masks(&self, model: &LensModel) -> ([Vec<u8>; 2], [Vec<u8>; 2]) {
+        (self.ai(model).masks.clone(), self.belt_masks(model))
+    }
 }
 
 impl Flows {
+    /// The planes in the order L2R x, L2R y, R2L x, R2L y, each `COLS` x `ROWS`.
+    #[cfg(feature = "seam-dump")]
+    pub(crate) fn planes(&self) -> [&[f32]; 4] {
+        [&self.l2r.0, &self.l2r.1, &self.r2l.0, &self.r2l.1].map(|p| &p.data[..])
+    }
+
     /// The mean of the flows of several frames (Insta360 uses the frames t - 2 to t + 2 for frame t).
     pub(crate) fn mean(all: &[&Flows]) -> Flows {
         let mean = |pick: fn(&Flows) -> &Plane<f32>| Plane {

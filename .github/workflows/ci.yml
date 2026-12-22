@@ -6,7 +6,8 @@ on:
   # Actions > General > "Require approval for all external contributors").
   pull_request:
     branches: [main]
-    paths-ignore: ["**/*.md", "docs/**"]
+    # training.yml has the tests of training/.
+    paths-ignore: ["**/*.md", "docs/**", "training/**"]
   # A manual start runs the full matrix, for example on main after a change to Cargo.lock or the toolchain. Thus,
   # main has caches that all pull requests can restore.
   workflow_dispatch:
@@ -36,6 +37,11 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
         if: runner.os == 'Linux'
       - run: cargo test -p insta360-stitch -p insta360-stitch-cli -p insta360-stitch-jni --locked
+      # The feature of training/seam-model. No release has it, thus one system is sufficient.
+      - run: |
+          cargo clippy -p insta360-stitch -p insta360-stitch-cli --features seam-dump --all-targets --locked -- -D warnings
+          cargo test -p insta360-stitch -p insta360-stitch-cli --features seam-dump --locked dump
+        if: runner.os == 'Linux'
 
   msrv:
     # The core and the CLI declare rust-version. This job makes sure that they build with it.
