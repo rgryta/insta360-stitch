@@ -81,6 +81,9 @@ pub use trailer::{
 #[cfg(feature = "gpu")]
 pub use video::GpuVideo;
 pub use video::{FrameFlow, FrameFusion, FrameRotation, FrameStitcher};
+#[cfg(feature = "seam-dump")]
+#[doc(hidden)]
+pub use video::{SeamDump, SeamDumpMasks};
 
 /// The use of the GPU, as the "Image Processing Acceleration" setting of Insta360 Studio. `Auto` (the default) uses
 /// the GPU when there is one, and the processor when there is no GPU or the GPU cannot do the work. `Off` always uses
