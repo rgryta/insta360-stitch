@@ -813,6 +813,25 @@ fn lock_also_stabilizes_a_short_clip() {
 }
 
 #[test]
+fn the_sweep_covers_only_the_band_of_a_bullet_time_stream() {
+    let mut t = trailer_for(20.0);
+    // The crop of a Bullet Time recording: the lower half of the square.
+    t.window_crop = Some([5376.0, 5376.0, 5312.0, 2656.0, 0.0, 1328.0]);
+    let imu = turning_imu(20.0, |_| 15.0);
+    let times = frame_times();
+    let frames = frame_orientations(&t, &imu, &times, Stabilization::Lock).unwrap();
+    let lenses = [times.clone(), times];
+    let rows = rolling_rotations(&t, &imu, &frames, &lenses, 100_000.0, 5).unwrap();
+    for (frame, [lens0, _]) in frames.iter().zip(&rows).step_by(20) {
+        // The band is from the middle row to the last row: the full turn of 1.5 degrees.
+        let sweep = angle_between(&lens0[4], &lens0[2]);
+        assert!((sweep - 1.5).abs() < 0.05, "{sweep:.3} degrees");
+        // The centre of the band is at the frame time.
+        assert!(angle_between(&lens0[3], frame) < 1e-4);
+    }
+}
+
+#[test]
 fn rolling_rotations_span_the_sweep_around_the_frame_time() {
     let t = trailer_for(20.0);
     // 15 degrees per second: a sweep of 100 ms turns the camera by 1.5 degrees.

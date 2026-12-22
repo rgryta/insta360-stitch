@@ -504,10 +504,11 @@ pub fn frame_orientations(
 
 /// The row rotations of each frame for the rolling shutter correction (see [`crate::FrameRotation`]): for each
 /// lens, `samples` rotations at evenly spaced times from `t - sweep / 2` (top row) to `t + sweep / 2` (bottom
-/// row), with `t` the frame time of that lens. As Insta360 (`R = qB * q(t_row) * qA`), the view correction of
-/// the frame stays and the camera attitude changes: `R(t_row) = L(t_row) * L(t)^T * frame`, with `L` the levelled
-/// attitude. `frames` are the rotations of [`frame_orientations`] at the lens 0 times. Gives empty rows if the
-/// IMU stream gives no attitude.
+/// row), with `t` the frame time of that lens. A Bullet Time stream has only the lower rows of the square (see
+/// [`crate::band_offset`]), and the sweep is for these rows: the rows above them continue at the same speed.
+/// As Insta360 (`R = qB * q(t_row) * qA`), the view correction of the frame stays and the camera attitude
+/// changes: `R(t_row) = L(t_row) * L(t)^T * frame`, with `L` the levelled attitude. `frames` are the rotations of
+/// [`frame_orientations`] at the lens 0 times. Gives empty rows if the IMU stream gives no attitude.
 pub fn rolling_rotations(
     trailer: &Trailer,
     imu: &Imu,
@@ -527,6 +528,11 @@ pub fn rolling_rotations(
     let Some(sequence) = &levelled.sequence else {
         return Ok(none());
     };
+    // The part of the rows of the square that the stream has.
+    let band = match trailer.window_crop {
+        Some([_, _, w, h, _, _]) if h < w => h / w,
+        _ => 1.0,
+    };
     frames
         .iter()
         .enumerate()
@@ -538,7 +544,7 @@ pub fn rolling_rotations(
                 let mut rows = Vec::with_capacity(samples);
                 for k in 0..samples {
                     let f = k as f64 / (samples - 1) as f64;
-                    let t = lens_times_us[l][i] + sweep_us * (f - 0.5);
+                    let t = lens_times_us[l][i] + sweep_us * ((f - 1.0) / band + 0.5);
                     rows.push(mul(&level_at(sequence, t)?, &view));
                 }
                 Ok(rows)
