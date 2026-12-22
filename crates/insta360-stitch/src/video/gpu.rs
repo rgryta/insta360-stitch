@@ -102,6 +102,7 @@ impl FrameStitcher {
             ..Default::default()
         }))
         .map_err(|e| Fail::Failed(e.to_string()))?;
+        let lost = crate::gpu::lost_flag(&device);
         let scope = crate::gpu::Scopes::push(&device);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("video"),
@@ -267,9 +268,7 @@ impl FrameStitcher {
             layout: &layout,
             entries: &entries,
         });
-        if let Some(e) = scope.pop() {
-            return Err(Fail::Failed(e.to_string()));
-        }
+        scope.finish(&lost)?;
         Ok(GpuVideo {
             device,
             queue,

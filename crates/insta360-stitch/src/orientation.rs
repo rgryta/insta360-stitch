@@ -733,8 +733,11 @@ fn smooth_headings(headings: &[f64], times: &[f64]) -> Vec<f64> {
             .collect();
     }
     // Unwrap, then the passes of the 3-tap mean (Jacobi).
+    const TURN: f64 = std::f64::consts::TAU;
     for i in 1..n {
-        out[i] = out[i - 1] + wrap(out[i] - out[i - 1]);
+        // Not `wrap`: it takes off one turn at most, and `out[i - 1]` can be many turns away.
+        let step = out[i] - out[i - 1];
+        out[i] = out[i - 1] + step - TURN * (step / TURN).round();
     }
     if n >= 3 {
         for _ in 0..300 {

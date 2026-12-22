@@ -220,20 +220,34 @@ fn on_gpu(
     // shortcut: each lost device stays in memory (leaked for the 'static photos), one per GPU reset.
     static GPU: std::sync::Mutex<Option<std::result::Result<&'static GpuStitcher, String>>> =
         std::sync::Mutex::new(None);
-    let gpu = {
-        let mut slot = GPU.lock().unwrap_or_else(|e| e.into_inner());
-        if matches!(*slot, Some(Ok(gpu)) if gpu.is_lost()) {
-            *slot = None;
-        }
-        slot.get_or_insert_with(|| {
+    let gpu = usable_gpu(
+        &mut GPU.lock().unwrap_or_else(|e| e.into_inner()),
+        |gpu| gpu.is_lost(),
+        || {
             GpuStitcher::new()
                 .map(|gpu| &*Box::leak(Box::new(gpu)))
                 .map_err(reason)
-        })
-        .clone()?
-    };
+        },
+    )?;
     let photo = gpu.upload(source, model, seam).map_err(reason)?;
     Ok((gpu.name(), photo))
+}
+
+/// The GPU in `slot`, or a new one from `start` for an empty slot or a lost GPU. A lost GPU stays in the slot until
+/// the start is good: a driver that restarts can refuse the first photos, and the next photo then tries again.
+#[cfg(feature = "gpu")]
+fn usable_gpu<G: Copy>(
+    slot: &mut Option<std::result::Result<G, String>>,
+    lost: impl Fn(G) -> bool,
+    start: impl FnOnce() -> std::result::Result<G, String>,
+) -> std::result::Result<G, String> {
+    match slot {
+        Some(Ok(gpu)) if lost(*gpu) => {
+            *gpu = start()?;
+            Ok(*gpu)
+        }
+        slot => slot.get_or_insert_with(start).clone(),
+    }
 }
 
 #[cfg(not(feature = "gpu"))]
@@ -460,5 +474,34 @@ impl Stitcher {
     ) -> Result<VideoMaps> {
         let width = width.unwrap_or(lens_width.saturating_mul(2));
         video_maps(&self.model(lens_width)?, width, lens_width, lens_height)
+    }
+}
+
+#[cfg(all(test, feature = "gpu"))]
+mod gpu_slot_tests {
+    use super::usable_gpu;
+
+    #[test]
+    fn a_lost_gpu_is_tried_again_until_it_starts() {
+        let lost = |gpu: u32| gpu == 1;
+        let no_gpu = || Err("the driver restarts".to_string());
+        let mut slot = None;
+        assert_eq!(usable_gpu(&mut slot, |_| false, || Ok(1)), Ok(1));
+        // The driver is not ready at the next photos: these photos use the processor.
+        assert!(usable_gpu(&mut slot, lost, no_gpu).is_err());
+        assert!(usable_gpu(&mut slot, lost, no_gpu).is_err());
+        assert_eq!(usable_gpu(&mut slot, lost, || Ok(2)), Ok(2));
+        assert_eq!(
+            usable_gpu(&mut slot, lost, || panic!("a second start")),
+            Ok(2)
+        );
+    }
+
+    #[test]
+    fn a_computer_without_a_gpu_is_asked_one_time() {
+        let mut slot = None;
+        let no_gpu = || Err::<u32, _>("no GPU adapter".to_string());
+        assert!(usable_gpu(&mut slot, |_| false, no_gpu).is_err());
+        assert!(usable_gpu(&mut slot, |_| false, || panic!("a second start")).is_err());
     }
 }
