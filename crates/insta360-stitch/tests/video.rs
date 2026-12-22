@@ -365,6 +365,24 @@ fn follow_keeps_a_slow_turn_and_removes_a_fast_shake() {
 }
 
 #[test]
+fn follow_goes_through_more_than_one_full_turn() {
+    // Two turns in one direction: 60 degrees per second for 12 s. The smoothing keeps a constant rate, thus the view
+    // must not turn relative to the camera at any frame. (From 120 degrees per second, the mean over 3 s goes around
+    // the full circle and has no direction.)
+    let t = trailer_for(26.0);
+    let turns = turning_imu(26.0, |_| 60.0);
+    let times: Vec<f64> = (0..289)
+        .map(|i| 13_000_000.0 + i as f64 * 1e6 / 24.0)
+        .collect();
+    let follow = frame_orientations(&t, &turns, &times, Stabilization::Follow).unwrap();
+    let worst = follow
+        .iter()
+        .map(|frame| angle_between(frame, &follow[144]))
+        .fold(0.0, f64::max);
+    assert!(worst < 3.0, "follow turned {worst:.1} degrees");
+}
+
+#[test]
 fn follow_averages_the_heading_over_3_s() {
     // A slow swing: +-5 degrees with a period of 3 s. The centred box filter of 3 s (one period) removes it; the
     // 3-tap passes alone keep approximately 2 degrees.

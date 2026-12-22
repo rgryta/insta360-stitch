@@ -151,4 +151,9 @@ export declare class Denoiser {
    * Call it until it gives null. Await each call before the next.
    */
   finish(): Promise<Buffer | null>
+  /**
+   * Frees the frames and the GPU memory now (hundreds of MB for an 8K video), not when the garbage collector runs:
+   * it does not know the size of this memory. A later `push` or `finish` is an error. A second `close` does nothing.
+   */
+  close(): void
 }

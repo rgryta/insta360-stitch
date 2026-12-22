@@ -80,11 +80,7 @@ impl GpuStitcher {
             ..Default::default()
         }))
         .map_err(|e| Fail::Failed(e.to_string()))?;
-        let lost = std::sync::Arc::<std::sync::atomic::AtomicBool>::default();
-        let flag = lost.clone();
-        device.set_device_lost_callback(move |_, _| {
-            flag.store(true, std::sync::atomic::Ordering::Relaxed)
-        });
+        let lost = crate::gpu::lost_flag(&device);
         let scope = crate::gpu::Scopes::push(&device);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("photo"),
@@ -100,9 +96,7 @@ impl GpuStitcher {
             compilation_options: Default::default(),
             cache: None,
         });
-        if let Some(e) = scope.pop() {
-            return Err(Fail::Failed(e.to_string()));
-        }
+        scope.finish(&lost)?;
         Ok(GpuStitcher {
             device,
             queue,
@@ -573,6 +567,19 @@ mod tests {
         // wgpu calls the callback at the next poll.
         let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
         assert!(gpu.is_lost());
+    }
+
+    #[test]
+    fn a_device_that_is_lost_in_its_setup_is_an_error_of_the_setup() {
+        let Ok(gpu) = GpuStitcher::with(true) else {
+            return;
+        };
+        let scope = crate::gpu::Scopes::push(&gpu.device);
+        assert!(scope.finish(&gpu.lost).is_ok());
+        let scope = crate::gpu::Scopes::push(&gpu.device);
+        gpu.device.destroy();
+        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        assert!(scope.finish(&gpu.lost).is_err());
     }
 
     #[test]

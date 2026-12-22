@@ -224,6 +224,7 @@ impl Gpu {
         }))
         .map_err(|e| Fail::Failed(e.to_string()))?;
 
+        let lost = crate::gpu::lost_flag(&device);
         let scope = crate::gpu::Scopes::push(&device);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("denoise"),
@@ -319,9 +320,7 @@ impl Gpu {
         });
         let table: Vec<u8> = table.iter().flat_map(|v| v.to_le_bytes()).collect();
         queue.write_buffer(&work, 4 * TABLE_AT as u64, &table);
-        if let Some(e) = scope.pop() {
-            return Err(Fail::Failed(e.to_string()));
-        }
+        scope.finish(&lost)?;
         Ok(Gpu {
             device,
             queue,

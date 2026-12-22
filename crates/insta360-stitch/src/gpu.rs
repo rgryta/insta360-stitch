@@ -1,5 +1,8 @@
 //! The GPU code that the denoise and the photo stitch share (feature `gpu`).
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
 /// Why there is no GPU.
 #[derive(Debug)]
 pub(crate) enum Fail {
@@ -39,27 +42,55 @@ pub(crate) fn adapter(software: bool) -> Result<(wgpu::Adapter, wgpu::AdapterInf
     Ok((adapter, info))
 }
 
-/// The error scopes of a GPU setup. wgpu panics for an error that no scope catches, and a failed allocation is an
-/// out-of-memory error, not a validation error: the setup catches both and then uses the processor.
+/// The error scopes of a GPU setup. wgpu panics for an error that no scope catches. A failed allocation is an
+/// out-of-memory error, and a driver that cannot compile a shader gives an internal error: the setup catches all of
+/// them and then uses the processor.
 pub(crate) struct Scopes {
     // The fields drop in this order, the reverse of the push order: wgpu panics for another order.
     validation: wgpu::ErrorScopeGuard,
+    internal: wgpu::ErrorScopeGuard,
     memory: wgpu::ErrorScopeGuard,
 }
 
 impl Scopes {
     pub(crate) fn push(device: &wgpu::Device) -> Scopes {
         let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        Scopes { memory, validation }
+        Scopes {
+            validation,
+            internal,
+            memory,
+        }
     }
 
-    /// The first error of the setup, if any.
+    /// The error of the setup, if any. The use of an object that was not made is a validation error: the cause comes
+    /// first.
     pub(crate) fn pop(self) -> Option<wgpu::Error> {
         let validation = pollster::block_on(self.validation.pop());
+        let internal = pollster::block_on(self.internal.pop());
         let memory = pollster::block_on(self.memory.pop());
-        validation.or(memory)
+        memory.or(internal).or(validation)
     }
+
+    /// The end of the setup of a device with the flag `lost` (from [`lost_flag`]).
+    pub(crate) fn finish(self, lost: &AtomicBool) -> Result<(), Fail> {
+        match self.pop() {
+            Some(e) => Err(Fail::Failed(e.to_string())),
+            None if lost.load(Ordering::Relaxed) => {
+                Err(Fail::Failed("the device is lost".to_string()))
+            }
+            None => Ok(()),
+        }
+    }
+}
+
+/// A flag that is `true` when the device is lost. wgpu tells it only to this callback, not to an error scope.
+pub(crate) fn lost_flag(device: &wgpu::Device) -> Arc<AtomicBool> {
+    let lost = Arc::<AtomicBool>::default();
+    let flag = lost.clone();
+    device.set_device_lost_callback(move |_, _| flag.store(true, Ordering::Relaxed));
+    lost
 }
 
 /// Waits for the GPU. wgpu 30 gives an error only for a timeout: for a lost device (a driver reset on Vulkan) it

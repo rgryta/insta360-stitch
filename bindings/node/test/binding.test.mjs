@@ -86,6 +86,18 @@ test('the denoiser refuses a wrong size, a wrong strength and overlapping calls'
   assert.equal(await denoiser.push(yuvFrame(102)), null);
 });
 
+test('close frees the denoiser, and a later call is an error', async () => {
+  const denoiser = new Denoiser(WIDTH, HEIGHT);
+  const running = denoiser.push(yuvFrame(100));
+  assert.throws(() => denoiser.close(), /previous call/);
+  assert.equal(await running, null);
+  denoiser.close();
+  denoiser.close(); // Does nothing.
+  await assert.rejects(denoiser.push(yuvFrame(101)), /invalid argument: the denoiser is closed/);
+  await assert.rejects(denoiser.finish(), /invalid argument: the denoiser is closed/);
+  assert.equal(denoiser.frameBytes, (WIDTH * HEIGHT * 3) / 2);
+});
+
 test('creates a denoiser off the event loop', async () => {
   const creating = Denoiser.create(WIDTH, HEIGHT, 2);
   assert.ok(creating instanceof Promise);
