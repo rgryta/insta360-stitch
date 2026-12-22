@@ -1,0 +1,22 @@
+[project]
+name = "seamnet"
+version = "0.0.0"
+description = "Training of a seam-flow network for the --seam-model slot of insta360-stitch"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "numpy",
+    "torch",
+    "onnx",
+    "onnxruntime",
+    "opencv-python-headless>=5.1",
+]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

@@ -1,0 +1,19 @@
+/data
+/runs
+# The names of the clips give the time of personal recordings.
+/splits.toml
+*.onnx
+*.pt
+*.npy
+.venv
+__pycache__
+.pytest_cache
+.superpowers
+# Images and video can have frames of personal footage.
+*.png
+*.jpg
+*.jpeg
+*.insv
+*.insp
+*.mp4
+*.npz

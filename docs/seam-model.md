@@ -14,6 +14,8 @@ default. You can also supply a network of your own as an ONNX file.
 
 The library contains one network for the slot (`crates/insta360-stitch/models/seamnet-d.onnx`, 0.8 MB, 178 000
 parameters, the same licence as the code). It obeys the contract below.
+The [training code](../training/seam-model/README.md) and the [model card](../training/seam-model/MODEL_CARD.md) are
+in this repository. The clips are not.
 
 - It was trained only on clips from an X5 of the project owner and on synthetic pairs made from these clips. It was
   not trained on the network of Insta360 Studio or on its output.

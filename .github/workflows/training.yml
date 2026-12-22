@@ -1,0 +1,30 @@
+name: Training
+
+on:
+  pull_request:
+    branches: [main]
+    paths: ["training/**", "!**/*.md", ".github/workflows/training.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: training-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  seam-model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: training/seam-model
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      # Not `uv sync`: the lock file has the CUDA build of torch, and the runner has no graphics processor.
+      - run: |
+          uv venv --python 3.13
+          uv pip install --torch-backend cpu -r pyproject.toml --group dev
+      - run: uv run --no-sync pytest -q
