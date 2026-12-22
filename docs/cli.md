@@ -206,7 +206,7 @@ PSNR stays low. `--width` sets the width of the flat video.
 If the IMU stream is too short for stabilization, the CLI shows a warning and uses
 `--stabilization off`. If the exposure table does not have all frames, the CLI shows a warning,
 and the frame times come from the frame rate. See
-[Video orientation](../README.md#video-orientation).
+[Video orientation](how-it-works.md#video-orientation).
 
 ### Encoder and decoder
 
@@ -254,14 +254,14 @@ of 4 s ended 4% under). The file is large: approximately 150 Mbit/s for an X5 cl
 
 By default, the CLI corrects the rolling shutter of the camera, as Insta360 Studio does: each
 sensor row gets the rotation at its own time. Use `--no-rolling-shutter` to stitch without this
-correction. See [Rolling shutter](../README.md#rolling-shutter).
+correction. See [Rolling shutter](how-it-works.md#rolling-shutter).
 
 ### Seam flow
 
 By default, the CLI aligns the two lenses at the seam with the seam flow of the photo export: each
 frame gets the mean of the flows of the frames t - 2 to t + 2. Objects near the camera then do not
 show two times at the seam. Use `--no-seam-flow` to stitch without it: the stitch is faster and
-uses less memory. See [Seam flow](../README.md#how-it-works). With `--threads`, the seam flow and the
+uses less memory. See [Seam flow](how-it-works.md). With `--threads`, the seam flow and the
 colour fusion use 1 or 2 of those threads (with `--threads 1`, the video uses 2 threads).
 
 Insta360 Studio uses a neural network for the seam flow of a video. Use `--seam-model builtin` for the network of
