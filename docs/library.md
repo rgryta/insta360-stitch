@@ -373,8 +373,8 @@ class loader that the applications share.
 ## Bands and memory
 
 To keep less of the output in memory, stitch a photo in bands of rows: `stitch_photo_band` or
-`Stitcher::photo_bands` in Rust, `stitchPhotoBand` in Node.js, Kotlin and Java, or `stitch_photo_band` in Python. Each
-band call also lets you show progress. The CLI stitches 64 rows at a time on the processor (256 rows on the GPU) and
+`Stitcher::photo_bands` in Rust, `stitchPhotoBands` in Kotlin and Java, `stitchPhotoBand` in Node.js, or
+`stitch_photo_band` in Python. Each band also lets you show progress. The CLI stitches 64 rows at a time on the processor (256 rows on the GPU) and
 gives them directly to the JPEG encoder.
 
 The colour fusion and the seam flow use the full photo, thus they are calculated one time for each
@@ -383,16 +383,27 @@ photo. In Rust, make a `PhotoSeam` one time and give it to `stitch_photo_band_wi
 keeps the seam of the last photo that it stitched in bands, for the next band of the same photo. A call for the
 full photo calculates its own seam and does not keep it.
 
-In Java, and in Kotlin on the JVM and Android, each band call copies the full input photo (approximately 200 MB for
-72 MP). Use bands of 512 rows or more, and do not make the band calls in parallel: each call holds its own copy.
+In Kotlin and Java, `stitchPhotoBands` stitches the full photo and gives each band to a handler, from the top to the
+bottom:
+
+```kotlin
+file.stitchPhotoBands(rgb, width, height, 3, rowsPerBand = 64) { firstRow, band -> output.write(band) }
+```
+
+It is as fast as `stitchPhoto` on the processor, and it also uses the GPU (not on iOS). An exception of the handler
+stops the stitch and goes to the caller. The handler must not close the file.
+
+To get only some rows of a photo, use `stitchPhotoBand`. In Java, and in Kotlin on the JVM and Android, each call of
+`stitchPhotoBand` copies the full input photo (approximately 200 MB for 72 MP). Do not make these calls in parallel:
+each call holds its own copy.
 
 The stitch uses all processor cores. To use fewer cores, set the `RAYON_NUM_THREADS` environment
 variable before the process starts (the CLI has `--threads`).
 
 ## Photo stitch on the GPU
 
-In Node.js, Python, Kotlin and Java (not iOS), a call for the full photo (`stitchPhoto`, Python `stitch_photo`, the
-Android `Bitmap` form) stitches it on the GPU when there is one. The first full photo of the process starts the GPU,
+In Node.js, Python, Kotlin and Java (not iOS), a call for the full photo (`stitchPhoto`, `stitchPhotoBands`, Python
+`stitch_photo`, the Android `Bitmap` form) stitches it on the GPU when there is one. The first full photo of the process starts the GPU,
 which can take up to half a second; the next photos use the same GPU. A band call (`stitchPhotoBand`) uses the
 processor, except a band of all rows, which is a full photo. After a full photo, the property `photoGpu` (Python: `photo_gpu`) of the file gives the name of the GPU, or
 null when the processor stitched the photo. Then `photoGpuReason` (Python: `photo_gpu_reason`) gives the reason. To

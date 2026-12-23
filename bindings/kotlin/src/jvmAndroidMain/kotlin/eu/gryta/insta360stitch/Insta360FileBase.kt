@@ -117,6 +117,43 @@ abstract class Insta360FileBase internal constructor(value: Long) : AutoCloseabl
         CompletableFuture.supplyAsync({ stitchPhotoBandBlocking(raw, width, height, channels, firstRow, rows) }, executor)
 
     @JvmSynthetic
+    suspend fun stitchPhotoBands(
+        raw: ByteArray,
+        width: Int,
+        height: Int,
+        channels: Int,
+        rowsPerBand: Int,
+        onBand: PhotoBandHandler,
+    ): Unit = withContext(Dispatchers.IO) { stitchPhotoBandsBlocking(raw, width, height, channels, rowsPerBand, onBand) }
+
+    /** See the `suspend` form. The handler runs on the thread of this call. */
+    @JvmName("stitchPhotoBands")
+    @Throws(IOException::class)
+    fun stitchPhotoBandsBlocking(
+        raw: ByteArray,
+        width: Int,
+        height: Int,
+        channels: Int,
+        rowsPerBand: Int,
+        onBand: PhotoBandHandler,
+    ) {
+        requireRowsPerBand(rowsPerBand)
+        handle.use { Native.stitchBands(it, raw, width, height, channels, rowsPerBand, onBand) }
+    }
+
+    @JvmOverloads
+    fun stitchPhotoBandsAsync(
+        raw: ByteArray,
+        width: Int,
+        height: Int,
+        channels: Int,
+        rowsPerBand: Int,
+        onBand: PhotoBandHandler,
+        executor: Executor = defaultExecutor,
+    ): CompletableFuture<Void?> =
+        CompletableFuture.runAsync({ stitchPhotoBandsBlocking(raw, width, height, channels, rowsPerBand, onBand) }, executor)
+
+    @JvmSynthetic
     suspend fun videoMaps(lensWidth: Int, lensHeight: Int): VideoMaps = videoMaps(lensWidth, lensHeight, null)
 
     @JvmSynthetic
@@ -146,5 +183,8 @@ abstract class Insta360FileBase internal constructor(value: Long) : AutoCloseabl
         CompletableFuture.supplyAsync({ videoMapsBlocking(lensWidth, lensHeight, width) }, executor)
 
     /** Frees the native memory. It waits for the calls that run. A second `close()` does nothing. */
-    override fun close() = cleanable.clean()
+    override fun close() {
+        handle.checkNotInACall()
+        cleanable.clean()
+    }
 }

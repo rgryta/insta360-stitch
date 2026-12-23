@@ -49,6 +49,17 @@ internal object Native {
         rows: Int,
     ): ByteArray
 
+    /** Stitches the full photo and calls [onBand] for each band of [rowsPerBand] rows. */
+    @JvmStatic external fun stitchBands(
+        handle: Long,
+        raw: ByteArray,
+        width: Int,
+        height: Int,
+        channels: Int,
+        rowsPerBand: Int,
+        onBand: PhotoBandHandler,
+    )
+
     /** Writes `[width, height]` into [size] and gives x0, y0, x1, y1 and the mask. [width] -1 is the default. */
     @JvmStatic external fun videoMaps(handle: Long, lensWidth: Int, lensHeight: Int, width: Int, size: IntArray): Array<ByteArray>
 

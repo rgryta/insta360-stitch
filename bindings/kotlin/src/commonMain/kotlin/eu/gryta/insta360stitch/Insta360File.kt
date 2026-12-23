@@ -1,5 +1,18 @@
 package eu.gryta.insta360stitch
 
+/** Gets the bands of [Insta360File.stitchPhotoBands]. */
+fun interface PhotoBandHandler {
+    /**
+     * [band] has the output rows from [firstRow]. The handler can keep the array. An exception stops the stitch and
+     * goes to the caller of `stitchPhotoBands`.
+     */
+    @Throws(IOException::class)
+    fun onBand(firstRow: Int, band: ByteArray)
+}
+
+/** Checks the band size here, thus the message is the same on all platforms. */
+internal fun requireRowsPerBand(rows: Int) = require(rows > 0) { "invalid argument: rowsPerBand must be 1 or more, it is $rows" }
+
 /**
  * An Insta360 .insp or .insv file. The open operation reads its trailer and calculates the level rotation one time.
  * The file holds native memory: close it after use (`use {}` in Kotlin, try-with-resources in Java).
@@ -47,8 +60,17 @@ expect class Insta360File : AutoCloseable {
      * Stitches only the output rows [firstRow] to `firstRow + rows - 1` of the photo.
      * Use it to stitch a photo in parts, for example to show progress or to limit memory.
      * The other arguments are the same as for [stitchPhoto].
+     * To stitch all the rows of a photo in parts, use [stitchPhotoBands]: it is faster.
      */
     suspend fun stitchPhotoBand(raw: ByteArray, width: Int, height: Int, channels: Int, firstRow: Int, rows: Int): ByteArray
+
+    /**
+     * Stitches the full photo and gives it to [onBand] in bands of [rowsPerBand] rows, from the top to the bottom. The
+     * last band can be shorter. Use it to write a photo without the full output in memory, or to show progress.
+     * The handler runs on a background thread, one band at a time. It must not close the file.
+     * The other arguments are the same as for [stitchPhoto].
+     */
+    suspend fun stitchPhotoBands(raw: ByteArray, width: Int, height: Int, channels: Int, rowsPerBand: Int, onBand: PhotoBandHandler)
 
     /**
      * Makes the remap planes for a .insv file with lens streams of [lensWidth] x [lensHeight].
