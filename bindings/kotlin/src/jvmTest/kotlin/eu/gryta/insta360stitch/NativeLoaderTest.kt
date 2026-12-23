@@ -114,6 +114,8 @@ internal object TwoClassLoaders {
         for (file in File(System.getProperty("java.io.tmpdir")).listFiles()!!) {
             check(!file.delete()) { "$file is not in memory" }
         }
+        // The applications start again and load the same files.
+        useTwo(args[0], args[1])
     }
 
     private fun useTwo(good: String, bad: String): List<WeakReference<ClassLoader>> {
