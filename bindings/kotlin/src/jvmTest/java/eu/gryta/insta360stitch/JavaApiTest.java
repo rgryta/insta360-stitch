@@ -36,6 +36,20 @@ class JavaApiTest {
     }
 
     @Test
+    void aBandHandlerCanWriteToAStream() throws Exception {
+        byte[] pattern = new byte[64 * 32 * 3];
+        try (Insta360File file = Insta360File.open(syntheticX5())) {
+            var out = new java.io.ByteArrayOutputStream();
+            // write(byte[]) has a checked exception: the handler must permit it.
+            file.stitchPhotoBands(pattern, 64, 32, 3, 10, (firstRow, band) -> out.write(band));
+            assertArrayEquals(file.stitchPhoto(pattern, 64, 32, 3), out.toByteArray());
+            out.reset();
+            file.stitchPhotoBandsAsync(pattern, 64, 32, 3, 10, (firstRow, band) -> out.write(band)).get();
+            assertEquals(pattern.length, out.size());
+        }
+    }
+
+    @Test
     void isoIsANullableIntegerAndGivesTheDenoiseStrength() throws Exception {
         String manual = TestSupport_jvmAndroidKt.tempFile("VID_1.insv", FixturesKt.getSYNTHETIC_ISO_400());
         try (Insta360File file = Insta360File.open(manual)) {

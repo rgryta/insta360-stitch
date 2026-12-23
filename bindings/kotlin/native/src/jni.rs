@@ -2,10 +2,12 @@
 //! Each function maps a failure to a Java exception, the same way: see `ThrowJava`.
 
 use jni::errors::ErrorPolicy;
-use jni::objects::{JByteArray, JClass, JFloatArray, JIntArray, JObject, JObjectArray, JString};
+use jni::objects::{
+    JByteArray, JClass, JFloatArray, JIntArray, JObject, JObjectArray, JString, JValue,
+};
 use jni::strings::JNIString;
 use jni::sys::{jboolean, jdouble, jfloat, jint, jlong, jsize};
-use jni::{jni_str, Env, EnvUnowned};
+use jni::{jni_sig, jni_str, Env, EnvUnowned};
 
 /// The `gpuOff` argument of the open and denoiser functions.
 fn gpu_mode(off: jboolean) -> core::GpuMode {
@@ -16,7 +18,9 @@ fn gpu_mode(off: jboolean) -> core::GpuMode {
     }
 }
 
-use crate::{add_spherical_metadata, core, guarded, photo_band, DenoiseHandle, Failure, Handle};
+use crate::{
+    add_spherical_metadata, core, guarded, photo_band, size, DenoiseHandle, Failure, Handle,
+};
 
 /// The rows of one band in `stitch`.
 const BAND_ROWS: usize = 64;
@@ -374,6 +378,40 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_stitch<'local>(
             row += band.len() / row_len;
         }
         Ok(out)
+    })
+    .resolve::<ThrowJava>()
+}
+
+/// Stitches the full photo and calls `onBand(firstRow, band)` for each band of `rowsPerBand` rows.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_stitchBands<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    file: jlong,
+    raw: JByteArray<'local>,
+    width: jint,
+    height: jint,
+    channels: jint,
+    rows_per_band: jint,
+    on_band: JObject<'local>,
+) {
+    env.with_env(|env| -> JniResult<()> {
+        // One copy into Rust for the full photo, see `stitch`.
+        let raw = env.convert_byte_array(&raw)?;
+        let (source, _) = photo_band(&raw, width, height, channels, 0, height)?;
+        let rows = size(rows_per_band, "rowsPerBand")?;
+        handle(file)
+            .stitcher
+            .photo_bands(&source, rows, |first_row, band| {
+                // The frame releases each band after its call. Else all the bands stay in memory until the return.
+                env.with_local_frame(4, |env| -> JniResult<()> {
+                    let band = env.byte_array_from_slice(band)?;
+                    let args = [JValue::Int(first_row as jint), JValue::Object(&band)];
+                    env.call_method(&on_band, jni_str!("onBand"), jni_sig!("(I[B)V"), &args)?;
+                    Ok(())
+                })
+            })
     })
     .resolve::<ThrowJava>()
 }

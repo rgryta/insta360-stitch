@@ -156,6 +156,27 @@ actual class Insta360File private constructor(file: CPointer<I360File>) : AutoCl
         }
     }
 
+    // The C API reads the pinned photo without a copy, thus a band call for each band costs nothing extra.
+    // shortcut: the bands use the seam cache of the file, which tells photos apart by a sample of their bytes. Add
+    // a C function with a callback if two photos ever differ only between the samples.
+    actual suspend fun stitchPhotoBands(
+        raw: ByteArray,
+        width: Int,
+        height: Int,
+        channels: Int,
+        rowsPerBand: Int,
+        onBand: PhotoBandHandler,
+    ) = withContext(Dispatchers.IO) {
+        requireRowsPerBand(rowsPerBand)
+        var row = 0
+        // One call also for a height of 0 or less: the bridge then reports the error.
+        do {
+            val rows = minOf(rowsPerBand, height - row)
+            onBand.onBand(row, stitchPhotoBand(raw, width, height, channels, row, rows))
+            row += rows
+        } while (row < height)
+    }
+
     actual suspend fun videoMaps(lensWidth: Int, lensHeight: Int): VideoMaps = videoMaps(lensWidth, lensHeight, null)
 
     actual suspend fun videoMaps(lensWidth: Int, lensHeight: Int, width: Int?): VideoMaps = withContext(Dispatchers.IO) {

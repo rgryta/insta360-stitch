@@ -25,6 +25,9 @@ internal class NativeHandle(
         block(value)
     }
 
+    /** For `close()`: in a band handler, the write lock would wait for the call that runs the handler, thus forever. */
+    fun checkNotInACall() = check(lock.readHoldCount == 0) { "a band handler cannot close the $name" }
+
     override fun run() = lock.write {
         if (value != 0L) {
             release(value)

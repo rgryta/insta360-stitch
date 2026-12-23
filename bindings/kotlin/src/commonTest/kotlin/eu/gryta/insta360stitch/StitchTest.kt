@@ -59,6 +59,57 @@ class StitchTest {
     }
 
     @Test
+    fun givesTheBandsOfAPhotoToAHandler() = runTest {
+        val (width, height) = 300 to 150
+        val raw = ByteArray(width * height * 3) { ((it * 13) % 251).toByte() }
+        val row = width * 3
+        Insta360File.open(tempFile("IMG_1.insp", SYNTHETIC_X5)).use { file ->
+            val whole = file.stitchPhoto(raw, width, height, 3)
+            // The bands come in the order of the rows. The last band is short. The handler can keep a band.
+            val bands = mutableListOf<Pair<Int, ByteArray>>()
+            file.stitchPhotoBands(raw, width, height, 3, rowsPerBand = 64) { firstRow, band -> bands += firstRow to band }
+            assertEquals(listOf(0 to 64 * row, 64 to 64 * row, 128 to 22 * row), bands.map { it.first to it.second.size })
+            val joined = ByteArray(whole.size)
+            for ((firstRow, band) in bands) band.copyInto(joined, firstRow * row)
+            assertNear(whole, joined)
+            // A band larger than the photo is the full photo.
+            val sizes = mutableListOf<Int>()
+            file.stitchPhotoBands(raw, width, height, 3, Int.MAX_VALUE) { _, band -> sizes += band.size }
+            assertEquals(listOf(whole.size), sizes)
+        }
+    }
+
+    @Test
+    fun anExceptionOfTheBandHandlerStopsTheStitch() = runTest {
+        Insta360File.open(tempFile("IMG_1.insp", SYNTHETIC_X5)).use { file ->
+            var calls = 0
+            val e = assertFailsWith<IOException> {
+                file.stitchPhotoBands(pattern, 64, 32, 3, 8) { _, _ ->
+                    calls++
+                    throw IOException("the disk is full")
+                }
+            }
+            assertEquals("the disk is full" to 1, e.message to calls)
+            // The file is still good.
+            assertEquals(pattern.size, file.stitchPhoto(pattern, 64, 32, 3).size)
+        }
+    }
+
+    @Test
+    fun refusesWrongArgumentsBeforeTheFirstBand() = runTest {
+        Insta360File.open(tempFile("IMG_1.insp", SYNTHETIC_X5)).use { file ->
+            val never = PhotoBandHandler { _, _ -> throw AssertionError("a band for wrong arguments") }
+            for (rows in listOf(0, -1)) {
+                val e = assertFailsWith<IllegalArgumentException> { file.stitchPhotoBands(pattern, 64, 32, 3, rows, never) }
+                assertEquals("invalid argument: rowsPerBand must be 1 or more, it is $rows", e.message)
+            }
+            assertFailsWith<IllegalArgumentException> { file.stitchPhotoBands(pattern, 64, -32, 3, 8, never) }
+            assertFailsWith<IllegalArgumentException> { file.stitchPhotoBands(ByteArray(10), 64, 32, 3, 8, never) }
+            assertFailsWith<Insta360UnsupportedException> { file.stitchPhotoBands(ByteArray(27), 3, 3, 3, 8, never) }
+        }
+    }
+
+    @Test
     fun aFullPhotoDoesNotUseTheSeamOfAnEarlierBand() = runTest {
         // The seam cache reads one byte in 24 of a 1024 x 512 photo. Photo c has the bytes of a there and other
         // bytes elsewhere: the cache cannot tell c from a.
