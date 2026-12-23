@@ -12,7 +12,8 @@ internal actual fun loadNativeLibrary() = NativeLoader.load()
 /** Loads the JNI library on the JVM, from the jar resources. */
 internal object NativeLoader {
     fun load() {
-        // The tests give the library that cargo built for the host.
+        // The tests give the library that cargo built for the host. A user can give the file too: then only one class
+        // loader of the process can load it (see docs/library.md).
         System.getProperty("insta360stitch.library")?.let {
             System.load(it)
             return
@@ -22,7 +23,20 @@ internal object NativeLoader {
         val bytes = NativeLoader::class.java.getResourceAsStream("/eu/gryta/insta360stitch/native/$platform/$name")
             ?.use { it.readBytes() }
             ?: throw UnsatisfiedLinkError("no native library for $platform in the insta360-stitch jar")
-        System.load(extract(bytes, File(System.getProperty("java.io.tmpdir")), name).absolutePath)
+        val folder = File(System.getProperty("java.io.tmpdir"))
+        // The JVM lets only one class loader load a file. A second class loader of the process (a second web application
+        // in a server, a plugin) takes the next copy. The names are stable: the next start uses the same files again.
+        var copy = 0
+        while (true) {
+            val file = extract(bytes, folder, if (copy == 0) name else "$copy-$name")
+            try {
+                return System.load(file.absolutePath)
+            } catch (e: UnsatisfiedLinkError) {
+                // The JVM has no other sign for this error. Another error (for example `noexec`) goes to the caller.
+                if (e.message?.contains("already loaded in another") != true) throw e
+            }
+            copy++
+        }
     }
 
     /**
@@ -37,9 +51,13 @@ internal object NativeLoader {
         val fresh = Files.createTempFile(folder.toPath(), "insta360_stitch_jni-", "-$name")
         val owner = Files.getOwner(fresh)
         // NOFOLLOW_LINKS: another user can point a link at a good file and change it after the check.
-        fun usable() = Files.isRegularFile(target.toPath(), LinkOption.NOFOLLOW_LINKS) &&
-            Files.getOwner(target.toPath(), LinkOption.NOFOLLOW_LINKS) == owner &&
-            sha256(target.readBytes()) == hash
+        fun usable() = try {
+            Files.isRegularFile(target.toPath(), LinkOption.NOFOLLOW_LINKS) &&
+                Files.getOwner(target.toPath(), LinkOption.NOFOLLOW_LINKS) == owner &&
+                sha256(target.readBytes()) == hash
+        } catch (_: IOException) {
+            false // Windows locks the file while another class loader or process moves its file there.
+        }
         if (usable()) {
             Files.delete(fresh)
             return target

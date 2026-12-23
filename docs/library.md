@@ -365,6 +365,11 @@ start Java with `--enable-native-access=ALL-UNNAMED`. If the temporary folder is
 (`noexec`), put the library in a different folder and start Java with
 `-Dinsta360stitch.library=<path to the library file>`.
 
+Java lets only one class loader load a library file. If more than one class loader in the process has the jar (web
+applications in one server, plugins), each one after the first loads its own copy from the temporary folder. The files
+stay there, and the next start uses them again. With `insta360stitch.library` there is no second copy: put the jar in a
+class loader that the applications share.
+
 ## Bands and memory
 
 To keep less of the output in memory, stitch a photo in bands of rows: `stitch_photo_band` or
@@ -377,6 +382,9 @@ photo. In Rust, make a `PhotoSeam` one time and give it to `stitch_photo_band_wi
 (`stitch_photo_band` calculates it again in each call). In Node.js, Python and Kotlin, the file object
 keeps the seam of the last photo that it stitched in bands, for the next band of the same photo. A call for the
 full photo calculates its own seam and does not keep it.
+
+In Java, and in Kotlin on the JVM and Android, each band call copies the full input photo (approximately 200 MB for
+72 MP). Use bands of 512 rows or more, and do not make the band calls in parallel: each call holds its own copy.
 
 The stitch uses all processor cores. To use fewer cores, set the `RAYON_NUM_THREADS` environment
 variable before the process starts (the CLI has `--threads`).
