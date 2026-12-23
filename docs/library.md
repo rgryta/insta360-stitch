@@ -365,6 +365,11 @@ start Java with `--enable-native-access=ALL-UNNAMED`. If the temporary folder is
 (`noexec`), put the library in a different folder and start Java with
 `-Dinsta360stitch.library=<path to the library file>`.
 
+Java lets only one class loader load a library file. If more than one class loader in the process has the jar (web
+applications in one server, plugins), each one after the first loads its own copy from the temporary folder. The files
+stay there, and the next start uses them again. With `insta360stitch.library` there is no second copy: put the jar in a
+class loader that the applications share.
+
 ## Bands and memory
 
 To keep less of the output in memory, stitch a photo in bands of rows: `stitch_photo_band` or

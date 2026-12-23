@@ -55,6 +55,9 @@ struct ThrowJava;
 
 fn throw(env: &mut Env, class: &jni::strings::JNIStr, message: String) -> jni::errors::Result<()> {
     if !env.exception_check() {
+        // `find_class` uses the class loader of `Native`. `throw_new` with a name uses the context class loader of the
+        // thread first: that can give the class of another copy of the library, which the caller cannot catch.
+        let class = env.find_class(class)?;
         // throw_new gives Err(JavaException) after it throws. The exception then goes to Java, as necessary.
         let _ = env.throw_new(class, JNIString::from(message));
     }
@@ -132,6 +135,28 @@ fn optional_string<'local>(
         Some(value) => env.new_string(value)?,
         None => JString::default(),
     })
+}
+
+/// Keeps the library in memory until the process ends. The JVM releases the library after the garbage collector finds
+/// its class loader (a hot reload in a server). But the worker threads of the stitch run until the process ends: Windows
+/// then removes the code that they run, and the process crashes.
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+pub extern "system" fn JNI_OnLoad(
+    _vm: *mut jni::sys::JavaVM,
+    _reserved: *mut std::ffi::c_void,
+) -> jint {
+    use std::ffi::c_void;
+    const PIN: u32 = 1;
+    const FROM_ADDRESS: u32 = 4;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetModuleHandleExW(flags: u32, address: *const c_void, module: *mut *mut c_void) -> i32;
+    }
+    let mut module = std::ptr::null_mut();
+    // SAFETY: the address is in this library, and `module` is a valid output.
+    unsafe { GetModuleHandleExW(PIN | FROM_ADDRESS, JNI_OnLoad as *const c_void, &mut module) };
+    jni::sys::JNI_VERSION_1_8
 }
 
 #[unsafe(no_mangle)]
