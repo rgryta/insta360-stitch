@@ -255,6 +255,28 @@ fn on_gpu(_: &Image, _: &LensModel, _: &PhotoSeam) -> std::result::Result<OnGpu,
     Err("the library is built without the feature gpu".to_string())
 }
 
+/// Runs `work`, which uses rayon, while the caller holds a lock. A rayon worker that waits for rayon work takes other
+/// jobs of its pool, and such a job can wait for the same lock: a hang. Thus `work` gets its own pool, and a plain
+/// thread waits for that pool (a worker that calls `install` of a different pool also takes other jobs).
+#[cfg(feature = "parallel")]
+fn on_own_threads<T: Send>(work: impl FnOnce() -> T + Send) -> Result<T> {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(rayon::current_num_threads())
+        .build()
+        .map_err(std::io::Error::other)?;
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new().spawn_scoped(scope, || pool.install(work))?;
+        Ok(thread
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+    })
+}
+
+#[cfg(not(feature = "parallel"))]
+fn on_own_threads<T>(work: impl FnOnce() -> T) -> Result<T> {
+    Ok(work())
+}
+
 /// The number of bytes of the stitched photo, or of the band `(first_row, rows)`. It checks the arguments.
 pub fn photo_len(source: &Image, band: Option<(usize, usize)>) -> Result<usize> {
     stitch::check_source(source)?;
@@ -354,7 +376,7 @@ impl Stitcher {
                 Some((_, plan)) => plan.clone(),
                 None => {
                     let model = self.model(source.height)?;
-                    let seam = PhotoSeam::new(source, &model)?;
+                    let seam = on_own_threads(|| PhotoSeam::new(source, &model))??;
                     let plan = std::sync::Arc::new((model, seam));
                     *cache = Some((key, plan.clone()));
                     plan

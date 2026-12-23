@@ -433,6 +433,61 @@ fn the_stitcher_keeps_the_seam_of_a_photo_only_for_that_photo() {
     );
 }
 
+/// A rayon worker that waits for rayon work takes other jobs of its pool, thus also the next band of the photo. This
+/// band must not wait for a seam that the same worker calculates.
+#[cfg(feature = "parallel")]
+#[test]
+fn bands_in_a_rayon_pool_do_not_hang() {
+    // Only a photo with the v6 calibration has a seam flow, which uses rayon.
+    let bytes = trailer(&[
+        record(0x300, &imu_samples(2, 1000, [0, 0, -1024], 1_000_000)),
+        metadata(&[
+            field_bytes(5, OFFSET.as_bytes()),
+            field_bytes(111, OFFSET_V6.as_bytes()),
+        ]),
+    ]);
+    let (width, height) = (64, 32);
+    let data: Vec<u8> = (0..width * height * 3)
+        .map(|i| ((i * 13) % 251) as u8)
+        .collect();
+    let (done, wait) = std::sync::mpsc::channel();
+    // On its own thread: a hang is then a failure, not a test that does not end.
+    std::thread::spawn(move || {
+        let image = Image {
+            width,
+            height,
+            channels: 3,
+            data: &data,
+        };
+        let new = || Stitcher::new(parse_trailer(&bytes).unwrap());
+        let start = std::time::Instant::now();
+        let whole = stitch_photo(&image, &new().model(height).unwrap()).unwrap();
+        let time = start.elapsed();
+        // The hang needs a second worker that becomes free during the rayon work of the seam (the second half), while
+        // bands wait in the queue of the pool.
+        for tenths in [6, 7, 8, 9] {
+            let stitcher = new();
+            let mut out = vec![0; data.len()];
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(2)
+                .build()
+                .unwrap();
+            pool.in_place_scope(|scope| {
+                scope.spawn(|_| std::thread::sleep(time * tenths / 10));
+                for (i, band) in out.chunks_mut(8 * width * 3).enumerate() {
+                    let (stitcher, image) = (&stitcher, &image);
+                    scope.spawn(move |_| stitcher.photo_into(image, i * 8, band).unwrap());
+                }
+            });
+            done.send(out == whole).unwrap();
+        }
+    });
+    for n in 0..4 {
+        let same = wait.recv_timeout(std::time::Duration::from_secs(60));
+        assert_eq!(same, Ok(true), "try {n}");
+    }
+}
+
 #[test]
 fn a_full_photo_does_not_use_the_seam_of_an_earlier_band() {
     let bytes = trailer(&[
