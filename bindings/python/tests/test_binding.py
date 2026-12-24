@@ -28,7 +28,7 @@ def test_exposes_the_ffmpeg_filter_and_the_camera_clock_helper():
 
 
 def test_tells_an_unreadable_file_from_an_unsupported_one():
-    with pytest.raises(OSError):
+    with pytest.raises(FileNotFoundError):
         Insta360File("/nonexistent/IMG_1.insp")
     with pytest.raises(UnsupportedError, match="no Insta360 trailer"):
         Insta360File(Path(__file__))
@@ -38,7 +38,7 @@ def test_opens_a_file_with_the_async_form(synthetic_x5):
     async def main():
         file = await Insta360File.open_async(synthetic_x5)
         assert file.stitchable and file.local_time == Insta360File(synthetic_x5).local_time
-        with pytest.raises(OSError):
+        with pytest.raises(FileNotFoundError):
             await Insta360File.open_async("/nonexistent/IMG_1.insp")
         with pytest.raises(UnsupportedError, match="no Insta360 trailer"):
             await Insta360File.open_async(Path(__file__))

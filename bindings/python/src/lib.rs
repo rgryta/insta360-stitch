@@ -25,7 +25,8 @@ create_exception!(
 fn to_py(error: core::Error) -> PyErr {
     match error {
         core::Error::Unsupported(reason) => UnsupportedError::new_err(reason),
-        core::Error::Io(error) => PyOSError::new_err(error.to_string()),
+        // The subclass for the cause, for example FileNotFoundError.
+        core::Error::Io(error) => error.into(),
         core::Error::InvalidArgument(reason) => PyValueError::new_err(reason),
     }
 }
@@ -78,7 +79,16 @@ async fn photo_async(
     let len =
         core::photo_len(&source(bytes_of(&raw), width, height, channels), band).map_err(to_py)?;
     let out = Python::attach(|py| -> PyResult<Output> {
-        let bytes = PyBytes::new_with(py, len, |_| Ok(()))?;
+        let size = pyo3::ffi::Py_ssize_t::try_from(len)?;
+        // SAFETY: a null pointer gives a new object with data that is not set (or null and an exception). The worker
+        // thread sets the data: `PyBytes::new_with` would do it here, on the event loop.
+        let bytes = unsafe {
+            Bound::from_owned_ptr_or_err(
+                py,
+                pyo3::ffi::PyBytes_FromStringAndSize(std::ptr::null(), size),
+            )?
+            .cast_into_unchecked::<PyBytes>()
+        };
         // SAFETY: `bytes` is a `bytes` object. The address stays valid while the object exists.
         let data = unsafe { pyo3::ffi::PyBytes_AsString(bytes.as_ptr()) }.cast::<u8>();
         Ok(Output {
@@ -88,8 +98,12 @@ async fn photo_async(
         })
     })?;
     let out = on_worker(move || {
-        // SAFETY: see `Output`. No other code reads or writes the data while the worker thread writes it.
-        let data = unsafe { std::slice::from_raw_parts_mut(out.data, out.len) };
+        // SAFETY: see `Output`. No other code reads or writes the data while the worker thread writes it. The zeros
+        // come first: a slice needs data that is set.
+        let data = unsafe {
+            out.data.write_bytes(0, out.len);
+            std::slice::from_raw_parts_mut(out.data, out.len)
+        };
         let raw = bytes_of(&raw);
         stitcher.photo_into(
             &source(raw, width, height, channels),
@@ -442,7 +456,8 @@ impl Insta360File {
         maps_dict(py, maps)
     }
 
-    /// The async form of ``video_maps``.
+    /// The async form of ``video_maps``. At the end, the copy of the planes into Python stops the event loop
+    /// (approximately 0.1 s for a width of 7680).
     #[pyo3(signature = (lens_width, lens_height, width = None))]
     async fn video_maps_async(
         &self,
@@ -561,7 +576,8 @@ impl Denoiser {
         Ok(out.map(|out| PyBytes::new(py, &out)))
     }
 
-    /// The async form of ``push``. The event loop does not wait while the frame is filtered.
+    /// The async form of ``push``. The event loop does not wait while the frame is filtered. At the end, the copy of
+    /// the frame into Python stops it (approximately 17 ms for a frame of 7680 x 3840).
     /// Await each call before the next: a call during another call raises ``ValueError``.
     async fn push_async(&self, frame: PyBuffer<u8>) -> PyResult<Option<Py<PyBytes>>> {
         check_contiguous(&frame)?;
@@ -585,7 +601,7 @@ impl Denoiser {
         Ok(out.map(|out| PyBytes::new(py, &out)))
     }
 
-    /// The async form of ``finish``.
+    /// The async form of ``finish``. See ``push_async`` for the copy at the end.
     async fn finish_async(&self) -> PyResult<Option<Py<PyBytes>>> {
         let busy = Busy::acquire(&self.busy)?;
         let inner = Arc::clone(&self.inner);

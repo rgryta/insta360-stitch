@@ -37,7 +37,8 @@ data class DenoiseSettings(val knee: Float, val limit: Int)
  * @param settings the setting of Insta360 Studio ([Insta360File.denoiseSettings]); without it, a fixed setting near
  *   Studio for a normal 8K video.
  * @param gpu the use of the GPU ([GpuMode]); the default is [GpuMode.AUTO].
- * @throws IllegalArgumentException if the size, the strength or the setting is wrong.
+ * @throws IllegalArgumentException if the size, the strength or the setting is wrong. `push` and `finish` throw
+ *   [IOException] if the GPU stops during the filter.
  */
 class Denoiser @JvmOverloads constructor(
     val width: Int,
@@ -75,6 +76,7 @@ class Denoiser @JvmOverloads constructor(
 
     /** See the `suspend` form. */
     @JvmName("push")
+    @Throws(IOException::class)
     fun pushBlocking(frame: ByteArray): ByteArray? = step { Native.denoiserPush(it, frame) }
 
     @JvmOverloads
@@ -87,6 +89,7 @@ class Denoiser @JvmOverloads constructor(
 
     /** See the `suspend` form. */
     @JvmName("finish")
+    @Throws(IOException::class)
     fun finishBlocking(): ByteArray? = step { Native.denoiserFinish(it) }
 
     @JvmOverloads

@@ -250,19 +250,20 @@ impl Handle {
         channels: usize,
         out: &mut [u8],
     ) -> Result<(), Failure> {
-        if out.len() != raw.len() {
-            return Err(invalid(format!(
-                "the output has {} bytes, the photo has {}",
-                out.len(),
-                raw.len()
-            )));
-        }
         let source = core::Image {
             width,
             height,
             channels,
             data: raw,
         };
+        // A photo with a wrong size is the first error, as in the other forms.
+        let len = core::photo_len(&source, None)?;
+        if out.len() != len {
+            return Err(invalid(format!(
+                "the output has {} bytes, the photo has {len}",
+                out.len()
+            )));
+        }
         Ok(self.stitcher.photo_into(&source, 0, out)?)
     }
 
