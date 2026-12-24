@@ -37,6 +37,9 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
         if: runner.os == 'Linux'
       - run: cargo test -p insta360-stitch -p insta360-stitch-cli -p insta360-stitch-jni --locked
+      # A new crate can have a licence that the release does not know.
+      - run: python3 scripts/third-party-licenses.py
+        if: runner.os == 'Linux'
       # The feature of training/seam-model. No release has it, thus one system is sufficient.
       - run: |
           cargo clippy -p insta360-stitch -p insta360-stitch-cli --features seam-dump --all-targets --locked -- -D warnings

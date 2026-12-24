@@ -1,4 +1,4 @@
-"""GT1: the error of a seam flow on an object at a measured distance (spec, section 7).
+"""GT1: the error of a seam flow on an object at a measured distance.
 
 The camera is on a tripod. For each setup there is a clip of the empty scene, and clips with one object at the
 seam: a flat board with fine detail, or a thin pole, at measured distances. The object mask is where a clip
@@ -123,7 +123,7 @@ def flow_error(flows: np.ndarray, mask: np.ndarray, u_reference: float) -> float
 assert (RENDER_W, RENDER_H) == (3 * BELT_W, 3 * BELT_H)
 
 
-def _dump(binary: str, clip, out, model) -> "Dump":
+def _dump(binary: str, clip, out, model, mix: bool) -> "Dump":
     import shutil
     import subprocess
 
@@ -133,6 +133,7 @@ def _dump(binary: str, clip, out, model) -> "Dump":
     command = [binary, "seam-dump", str(clip), str(out), "--start", "1.0", "--every", "2", "--limit", "30",
                "--belts-every", "2", "--flows", "--gpu", "off"]
     command += ["--seam-model", str(model)] if model else []
+    command += ["--seam-mix"] if model and mix else []
     subprocess.run(command, check=True, capture_output=True, text=True)
     return load_dump(out)
 
@@ -156,12 +157,13 @@ def main() -> None:
     parser.add_argument("--bin", default="insta360-stitch")
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--model", action="append", default=[], help="NAME=ONNX; the DIS flow is always measured")
+    parser.add_argument("--seam-mix", action="store_true", help="mix the flow of each model with the DIS flow")
     args = parser.parse_args()
     clips = tomllib.loads(args.manifest.read_text())["clip"]
     models = {"dis": None} | dict(m.split("=", 1) for m in args.model)
     args.work.mkdir(parents=True, exist_ok=True)
     try:
-        measure(clips, models, lambda file, model: _dump(args.bin, args.clips / file, args.work / "dump", model),
+        measure(clips, models, lambda file, model: _dump(args.bin, args.clips / file, args.work / "dump", model, args.seam_mix),
                 lambda line: print(json.dumps(line), flush=True))
     finally:
         shutil.rmtree(args.work / "dump", ignore_errors=True)

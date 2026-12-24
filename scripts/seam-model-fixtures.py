@@ -85,7 +85,7 @@ def network(variant: str) -> onnx.ModelProto:
         entry = k.external_data.add()
         entry.key, entry.value = "location", "weights.bin"
     if variant == "huge-tensor":
-        # The number of elements overflows 64 bits to 4: more elements than the file has bytes.
+        # The number of elements overflows 64 bits to 4.
         k = initializers[0]
         k.ClearField("float_data")
         k.dims[:] = [2**62 + 1, 4]

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Makes the npm packages from the Node.js modules that the release workflow built. It does not publish them.
 # Usage (from the repository root): scripts/pack-npm.sh <artifacts folder> <output folder>
-# The artifacts folder contains the node-* folders. The script changes bindings/node, thus use it in CI only.
+# The artifacts folder contains the node-* folders. Run scripts/third-party-licenses.py before: the packages
+# have its file. This script changes bindings/node, thus use it in CI only.
 set -euo pipefail
 
 # Node gives the full paths, also on Windows, where the paths of Git Bash (/c/...) do not work for Node.
@@ -15,7 +16,7 @@ cd bindings/node
 npx napi artifacts -d "$(node -p 'require("path").relative(process.cwd(), process.argv[1])' "$artifacts")"
 version=$(node -p "require('./package.json').version")
 # Each package has the licenses and the third-party notices (the OpenCV license asks for them).
-notices=(LICENSE-MIT LICENSE-APACHE NOTICE)
+notices=(LICENSE-MIT LICENSE-APACHE LICENSE-THIRD-PARTY.txt NOTICE)
 add_notices() {
   for f in "${notices[@]}"; do
     cp "../../$f" "$1"

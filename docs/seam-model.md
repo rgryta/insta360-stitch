@@ -78,8 +78,8 @@ The library checks the file when it opens it:
 - If the network gives a value that is not a number, or a value that is too large for a flow (1 000 000 or more),
   the frame is an error and the stitch stops.
 
-The library runs the network of the file in your process. A wrong file can use all the memory of the computer when
-the library loads or runs it. Use only a file from a source that you trust.
+The library runs the network of the file in your process. A wrong file can use all the memory of the computer, or
+run for a very long time, when the library loads or runs it. Use only a file from a source that you trust.
 
 The ONNX library is [tract](https://github.com/sonos/tract) 0.23. It supports the common operators of ONNX operator
 sets 9 to 18. If the file has an operator that tract does not have, the library gives an error when it opens the

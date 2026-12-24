@@ -14,6 +14,9 @@ public class VerifyJvm {
             byte[] stitched = file.stitchPhoto(new byte[64 * 32 * 3], 64, 32, 3);
             check(stitched.length == 64 * 32 * 3, "the stitch gave " + stitched.length + " bytes");
         }
+        check(
+            Insta360File.class.getResource("/META-INF/insta360-stitch/LICENSE-THIRD-PARTY.txt") != null,
+            "the jar has no licences of the crates");
         check(Insta360Stitch.FFMPEG_FILTER.contains("maskedmerge"), "FFMPEG_FILTER");
         try {
             Insta360File.open(args[0] + ".missing");

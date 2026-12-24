@@ -50,7 +50,9 @@ the small files in the repository.
    in `bindings/python/pyproject.toml`, in `bindings/node/package.json` and in `bindings/node/npm/*/package.json`.
    All must be the same. Then run `cargo check`, which changes the versions in `Cargo.lock`, and commit that file too.
 2. Merge the change to `main`. The `Tag` workflow then makes the tag `v<version>` and starts the `Release` workflow.
-3. The `Release` workflow stops if a version is different from the tag. Otherwise it publishes to PyPI, npm,
+   It makes no tag if a version is different (`scripts/check-version.sh`).
+3. The `Release` workflow puts the licences of all the Rust crates into the binary packages
+   (`scripts/third-party-licenses.py`, which stops for a licence that it does not know). Then it publishes to PyPI, npm,
    crates.io and Maven Central, and makes a GitHub release.
 
 The documentation and the code comments use Simplified Technical English (ASD-STE100).

@@ -72,6 +72,16 @@ npm_main=$(find "$artifacts/npm-packages" -name 'cradgear-insta360-stitch-[0-9]*
 npm_platform=$(find "$artifacts/npm-packages" -name "cradgear-insta360-stitch-$platform-[0-9]*.tgz" | head -n 1)
 [ -f "$npm_main" ] && [ -f "$npm_platform" ] || { echo "no npm packages for $platform"; exit 1; }
 
+step "Licences of the crates in the npm packages and the wheels"
+for package in "$npm_main" "$npm_platform" $(find "$artifacts" -name '*.whl'); do
+  case $package in
+    *.whl) files=$(unzip -l "$package") ;;
+    *) files=$(tar -tzf "$package") ;;
+  esac
+  [[ $files == *LICENSE-THIRD-PARTY.txt* ]] || { echo "$package has no LICENSE-THIRD-PARTY.txt"; exit 1; }
+done
+done_step
+
 case $target in
   *-linux-gnu)
     arch=${target%%-*}
