@@ -357,7 +357,11 @@ test('a worker that ends during a call does not keep the output', () => {
       await stitched;
     })();`;
   const photo = syntheticX5();
-  const { stdout, stderr } = spawnSync(process.execPath, ['-e', script, script, module, photo], { encoding: 'utf8' });
+  const { stdout, stderr } = spawnSync(process.execPath, ['-e', script, script, module, photo], {
+    encoding: 'utf8',
+    // Without this, glibc keeps released memory for each thread, and the test cannot see the difference.
+    env: { ...process.env, MALLOC_ARENA_MAX: '1' },
+  });
   const outputs = Number(stdout.trim() || NaN);
   assert.ok(outputs < 3, `${outputs} of 6 outputs are left ${stderr}`);
 });
