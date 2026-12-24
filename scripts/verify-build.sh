@@ -75,7 +75,8 @@ npm_platform=$(find "$artifacts/npm-packages" -name "cradgear-insta360-stitch-$p
 step "Licences of the crates in the npm packages and the wheels"
 for package in "$npm_main" "$npm_platform" $(find "$artifacts" -name '*.whl'); do
   case $package in
-    *.whl) files=$(unzip -l "$package") ;;
+    # Git Bash of the Windows runners has no unzip.
+    *.whl) files=$(uv run --no-project python -m zipfile -l "$package") ;;
     *) files=$(tar -tzf "$package") ;;
   esac
   [[ $files == *LICENSE-THIRD-PARTY.txt* ]] || { echo "$package has no LICENSE-THIRD-PARTY.txt"; exit 1; }
