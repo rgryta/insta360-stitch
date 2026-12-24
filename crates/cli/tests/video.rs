@@ -95,6 +95,28 @@ fn a_finished_video_that_cannot_move_to_the_output_is_not_deleted() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn a_video_to_a_link_goes_to_the_file_of_the_link() {
+    if !has("ffmpeg") || !has("ffprobe") {
+        eprintln!("no ffmpeg: the test did not run");
+        return;
+    }
+    let (dir, input) = synthetic_insv("link", false);
+    let (file, link) = (dir.join("file.mp4"), dir.join("link.mp4"));
+    std::fs::write(&file, b"old").unwrap();
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+        .args(["video", "--gpu", "off"])
+        .args([&input, &link])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(link.is_symlink());
+    assert_eq!(frames(&file), 7);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn a_damaged_recording_gives_the_good_frames_and_an_error() {
     if !has("ffmpeg") || !has("ffprobe") {

@@ -95,7 +95,9 @@ fn filter_stream(
         }
         noisy.fill(0.0);
         for (i, &sample) in bytes.as_chunks().0.iter().enumerate() {
-            noisy[[i % CHANNELS, i / CHANNELS]] = f32::from_le_bytes(sample);
+            // A value that is not finite stays in the state of the model: all the samples after it would be NaN.
+            let sample = f32::from_le_bytes(sample);
+            noisy[[i % CHANNELS, i / CHANNELS]] = if sample.is_finite() { sample } else { 0.0 };
         }
         model
             .process(noisy.view(), enhanced.view_mut())
@@ -195,6 +197,15 @@ mod tests {
         let mut input = noise(2 * 24_000, 4);
         input.extend(std::iter::repeat_n(0.0, 2 * 24_000));
         input.extend(noise(2 * 24_000, 5));
+        let out = run(ATTEN_LIM_DB, None, Cursor::new(bytes(&input)));
+        assert_eq!(out.len(), input.len());
+        assert!(out.iter().all(|s| s.is_finite()));
+    }
+
+    #[test]
+    fn a_sample_that_is_not_a_number_does_not_destroy_the_samples_after_it() {
+        let mut input = noise(2 * 96_000, 7);
+        (input[10_000], input[20_001]) = (f32::NAN, f32::INFINITY);
         let out = run(ATTEN_LIM_DB, None, Cursor::new(bytes(&input)));
         assert_eq!(out.len(), input.len());
         assert!(out.iter().all(|s| s.is_finite()));

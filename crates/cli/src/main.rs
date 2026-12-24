@@ -133,7 +133,7 @@ enum Commands {
 #[derive(clap::Args)]
 struct VideoOptions {
     /// The output width in pixels, a multiple of 4 from 16 to 16384. The default is two times the width of one
-    /// lens stream
+    /// lens stream. A width below 128 needs `--no-denoise`
     #[arg(long, value_parser = parse_width)]
     width: Option<usize>,
     /// lock: level horizon and fixed view direction (as Insta360 Studio, Direction Lock off). follow: level horizon,
@@ -151,7 +151,7 @@ struct VideoOptions {
     /// Encode as the Insta360 Studio export does: HEVC at the bitrate of the .insv file, a key frame each second,
     /// and no B-frames. libx265 by default, `--studio-encode=hevc_nvenc` for the NVIDIA encoder of Studio.
     /// `--preset` sets the speed of libx265. Not with `--encoder` or `--crf`
-    #[arg(long, num_args = 0..=1, default_missing_value = "libx265", conflicts_with_all = ["encoder", "crf"])]
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "libx265", conflicts_with_all = ["encoder", "crf"])]
     studio_encode: Option<StudioEncoder>,
     /// The ffmpeg video encoder, for example libx264, libx265, hevc_nvenc, hevc_vaapi or hevc_qsv. A hardware
     /// encoder is much faster at 8K, for example hevc_nvenc on an NVIDIA GPU (approximately 2 times faster).
@@ -356,8 +356,13 @@ fn main() -> ExitCode {
     }
 }
 
+/// Opens a file. The error of the system does not have the path.
+fn open(path: &Path) -> Result<File> {
+    File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()).into())
+}
+
 fn trailer_of(path: &Path) -> Result<Trailer> {
-    Ok(read_trailer(&mut BufReader::new(File::open(path)?))?)
+    Ok(read_trailer(&mut BufReader::new(open(path)?))?)
 }
 
 fn gpx(input: &Path, output: &Path, smooth: bool) -> Result<()> {
@@ -602,18 +607,38 @@ fn encode_panorama(out: impl Write, rows: &Rows, quality: u8, exif: Option<Vec<u
     Ok(encoded?)
 }
 
+/// The file of a symbolic link, else `path`. A rename to a link replaces the link and not its file.
+fn link_target(path: &Path) -> Result<PathBuf> {
+    match path.is_symlink() {
+        true => path.canonicalize().map_err(|e| {
+            format!("cannot find the file of the link {}: {e}", path.display()).into()
+        }),
+        false => Ok(path.into()),
+    }
+}
+
+/// `true` for a device or a pipe, and for a file that the shell has open (/dev/stdout, /dev/fd/3): a rename cannot
+/// replace them.
+fn is_stream(path: &Path) -> bool {
+    let open_file = ["/dev", "/dev/fd", "/proc/self/fd"]
+        .iter()
+        .any(|folder| path.parent() == Some(Path::new(folder)));
+    path.exists() && (!path.is_file() || (cfg!(unix) && open_file))
+}
+
 /// Writes `output` with `write` through a temporary file next to it, then renames it. Thus, a stop or an error does
 /// not leave a part of a file at `output`, and an older file stays until the new file is complete.
 fn write_atomically(
     output: &Path,
     write: impl FnOnce(&mut BufWriter<File>) -> Result<()>,
 ) -> Result<()> {
-    // A pipe or a device (for example /dev/stdout) has no directory for a temporary file: write to it directly.
-    if output.exists() && !output.is_file() {
-        let mut out = BufWriter::new(std::fs::OpenOptions::new().write(true).open(output)?);
+    // A pipe or a device has no directory for a temporary file: write to it directly. Append: `>> file` keeps its data.
+    if is_stream(output) {
+        let mut out = BufWriter::new(std::fs::OpenOptions::new().append(true).open(output)?);
         write(&mut out)?;
         return Ok(out.flush()?);
     }
+    let output = &link_target(output)?;
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let mut part = output.as_os_str().to_owned();
     part.push(format!(
@@ -625,7 +650,8 @@ fn write_atomically(
     let file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&part)?;
+        .open(&part)
+        .map_err(|e| format!("cannot write {}: {e}", output.display()))?;
     let result = (|| -> Result<()> {
         let mut out = BufWriter::new(file);
         write(&mut out)?;
@@ -666,7 +692,7 @@ fn exif_segment(jpeg: impl Read) -> Option<Vec<u8>> {
 
 /// Decodes the JPEG of a .insp file (a usual JPEG with the trailer at the end).
 fn decode_photo(path: &Path) -> Result<image::RgbImage> {
-    let decoded = ImageReader::with_format(BufReader::new(File::open(path)?), ImageFormat::Jpeg)
+    let decoded = ImageReader::with_format(BufReader::new(open(path)?), ImageFormat::Jpeg)
         .decode()?
         .into_rgb8();
     check_photo_layout(decoded.width() as usize, decoded.height() as usize)?;
@@ -684,10 +710,17 @@ fn check_output(input: &Path, output: &Path) -> Result<()> {
         )
         .into());
     }
-    let extension = output.extension().and_then(|e| e.to_str()).unwrap_or("");
-    if ["insv", "insp", "lrv"]
-        .iter()
-        .any(|e| extension.eq_ignore_ascii_case(e))
+    let is_camera_file = |path: &Path| {
+        let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        ["insv", "insp", "lrv"]
+            .iter()
+            .any(|e| extension.eq_ignore_ascii_case(e))
+    };
+    // The output of a link is the file of the link.
+    if is_camera_file(output)
+        || output
+            .canonicalize()
+            .is_ok_and(|file| is_camera_file(&file))
     {
         return Err(format!(
             "the output {} has the extension of a camera file; give another output file",
@@ -776,7 +809,7 @@ fn photo(
     };
     let seam = PhotoSeam::new(&source, &model)?;
     // As the video keeps the metadata of its source, the photo keeps its EXIF (capture time, GPS).
-    let exif = exif_segment(File::open(input)?);
+    let exif = exif_segment(open(input)?);
     #[cfg(feature = "gpu")]
     {
         let gpu = match gpu {
@@ -823,7 +856,7 @@ fn reason(error: &insta360_stitch::Error) -> String {
 
 fn preview(input: &Path, output: &Path) -> Result<()> {
     check_output(input, output)?;
-    let mut reader = BufReader::new(File::open(input)?);
+    let mut reader = BufReader::new(open(input)?);
     let trailer = read_trailer(&mut reader)?;
     let preview = read_preview(&mut reader, &trailer)?;
     let rgb = preview_rgb(&preview);
@@ -848,7 +881,10 @@ fn new_temp_folder(parent: &Path) -> Result<PathBuf> {
         match std::fs::create_dir(&folder) {
             Ok(()) => return Ok(folder),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error.into()),
+            Err(error) => {
+                let parent = parent.display();
+                return Err(format!("cannot make a folder in {parent}: {error}").into());
+            }
         }
     }
     Err("cannot make a temporary folder".into())
@@ -1270,6 +1306,12 @@ fn encoder_args(options: &VideoOptions, probe: &Probe, fps: f64) -> Vec<String> 
                 options.crf.to_string(),
             ]);
             args.extend(["-pix_fmt".into(), "yuv420p".into()]);
+        }
+        // Without this tag, Apple players do not play HEVC.
+        if options.encoder.starts_with("hevc")
+            || matches!(options.encoder.as_str(), "libx265" | "libkvazaar")
+        {
+            args.extend(["-tag:v".into(), "hvc1".into()]);
         }
     }
     args.extend(options.encoder_args.iter().cloned());
@@ -1837,13 +1879,18 @@ fn video(
     gpu: GpuMode,
 ) -> Result<()> {
     check_output(input, output)?;
+    // The finished video becomes the output with a rename, which replaces a device or a pipe.
+    if is_stream(output) {
+        return Err(format!("the output {} is not a file", output.display()).into());
+    }
+    let output = &link_target(output)?;
     // A wrong model file stops the command here, before ffprobe and ffmpeg start.
     let seam_model = options
         .seam_model
         .as_deref()
         .map(seam_model::open)
         .transpose()?;
-    let mut reader = BufReader::new(File::open(input)?);
+    let mut reader = BufReader::new(open(input)?);
     let trailer = read_trailer(&mut reader)?;
     let mut probe = probe(&options.ffprobe, input)?;
     // From here, `probe.frame_count` is the number of output frames. The camera data has one entry for each file frame.
@@ -2586,6 +2633,84 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_is_not_there_gives_an_error_with_its_path() {
+        let folder = test_folder("no-file");
+        let (input, output) = (folder.join("no-such.insp"), folder.join("out.jpg"));
+        for error in [
+            gpx(&input, &output, false).unwrap_err(),
+            preview(&input, &output).unwrap_err(),
+            decode_photo(&input).unwrap_err(),
+            write_atomically(&folder.join("no-such/out.jpg"), |_| Ok(())).unwrap_err(),
+            new_temp_folder(&folder.join("no-such")).unwrap_err(),
+        ] {
+            assert!(error.to_string().contains("no-such"), "{error}");
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_stays_a_link_and_a_video_does_not_replace_a_device() {
+        let folder = test_folder("link");
+        let (file, link) = (folder.join("file.jpg"), folder.join("link.jpg"));
+        std::fs::write(&file, b"old").unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        write_atomically(&link, |out| Ok(out.write_all(b"new")?)).unwrap();
+        assert!(link.is_symlink());
+        assert_eq!(std::fs::read(&file).unwrap(), b"new");
+        assert_eq!(link_target(&link).unwrap(), file.canonicalize().unwrap());
+        assert_eq!(link_target(&file).unwrap(), file);
+        // The rename goes to the file of the link: a link to a recording is as the recording.
+        let (recording, to_recording) = (folder.join("VID_2.insv"), folder.join("play.mp4"));
+        std::fs::write(&recording, b"recording").unwrap();
+        std::os::unix::fs::symlink(&recording, &to_recording).unwrap();
+        let input = folder.join("VID_1.insv");
+        std::fs::write(&input, b"input").unwrap();
+        let error = check_output(&input, &to_recording).unwrap_err().to_string();
+        assert!(error.contains("the extension of a camera file"), "{error}");
+        // A link without a file (for example, a network folder that is not there) stays.
+        let dangling = folder.join("dangling.jpg");
+        std::os::unix::fs::symlink(folder.join("no-such/out.jpg"), &dangling).unwrap();
+        let error = write_atomically(&dangling, |_| Ok(())).unwrap_err();
+        assert!(error.to_string().contains("dangling.jpg"), "{error}");
+        assert!(dangling.is_symlink());
+        // `video` renames a file to the output: as root, this replaced /dev/null.
+        let input = folder.join("no-such.insv");
+        let options = test_video_options();
+        let error = video(&input, Path::new("/dev/null"), &options, 1, GpuMode::Off);
+        let error = error.unwrap_err().to_string();
+        assert!(
+            error.contains("the output /dev/null is not a file"),
+            "{error}"
+        );
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn an_output_to_an_open_file_keeps_what_is_in_it() {
+        // As `gpx a.insv /dev/stdout >> all.gpx`: the shell has the file open.
+        let folder = test_folder("open-file");
+        let all = folder.join("all.gpx");
+        std::fs::write(&all, b"first ").unwrap();
+        let open = std::fs::OpenOptions::new().append(true).open(&all).unwrap();
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&open);
+        for output in [format!("/dev/fd/{fd}"), format!("/proc/self/fd/{fd}")] {
+            write_atomically(Path::new(&output), |out| Ok(out.write_all(b"next ")?)).unwrap();
+        }
+        assert_eq!(std::fs::read(&all).unwrap(), b"first next next ");
+        // `video` cannot replace it.
+        let output = PathBuf::from(format!("/dev/fd/{fd}"));
+        let input = folder.join("no-such.insv");
+        let error = video(&input, &output, &test_video_options(), 1, GpuMode::Off);
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains("is not a file"), "{error}");
+        // A usual file in memory.
+        assert!(!is_stream(Path::new("/dev/shm/out.jpg")));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
     fn a_bracket_of_three_photos_is_merged_and_a_bracket_of_two_is_refused() {
         let folder = test_folder("bracket");
         let photo_file = folder.join("IMG_1.insp");
@@ -2995,8 +3120,30 @@ mod tests {
         options.encoder_args = vec!["-vf".into(), "format=nv12,hwupload".into()];
         assert_eq!(
             encoder_args(&options, &probe, probe.fps),
-            ["-c:v", "hevc_vaapi", "-vf", "format=nv12,hwupload"]
+            [
+                "-c:v",
+                "hevc_vaapi",
+                "-tag:v",
+                "hvc1",
+                "-vf",
+                "format=nv12,hwupload"
+            ]
         );
+        // The last tag counts for ffmpeg: a tag of the user wins.
+        options.encoder_args = vec!["-tag:v".into(), "hev1".into()];
+        let args = encoder_args(&options, &probe, probe.fps);
+        assert_eq!(args[2..], ["-tag:v", "hvc1", "-tag:v", "hev1"]);
+        // ffmpeg selects its HEVC encoder for the name of the codec.
+        options.encoder_args.clear();
+        for encoder in ["hevc", "libkvazaar"] {
+            options.encoder = encoder.into();
+            let args = encoder_args(&options, &probe, probe.fps);
+            assert_eq!(args[2..], ["-tag:v", "hvc1"], "{encoder}");
+        }
+        // H.264 has its own tag.
+        options.encoder = "h264_nvenc".into();
+        options.encoder_args.clear();
+        assert_eq!(encoder_args(&options, &probe, probe.fps).len(), 2);
     }
 
     #[test]
@@ -3045,6 +3192,16 @@ mod tests {
         };
         assert!(parse(&["--studio-encode", "--preset", "fast"]).is_ok());
         assert!(parse(&["--studio-encode=hevc_nvenc"]).is_ok());
+        // Without "=", the option does not take the next argument, for example the input file.
+        assert!(parse(&["--studio-encode", "libx265"]).is_err());
+        let file_after = [
+            "insta360-stitch",
+            "video",
+            "--studio-encode",
+            "in.insv",
+            "out.mp4",
+        ];
+        assert!(Cli::try_parse_from(file_after).is_ok());
         assert!(parse(&["--studio-encode=libx264"]).is_err());
         assert!(parse(&["--studio-encode", "--encoder", "libx264"]).is_err());
         assert!(parse(&["--studio-encode", "--crf", "18"]).is_err());

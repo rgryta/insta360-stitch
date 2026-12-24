@@ -40,7 +40,7 @@ The `info` command writes the data of the trailer as JSON:
 | `calibration` | The size of the calibration frame (`width`, `height`). |
 | `localTime` | The local time of the camera at the recording. |
 | `firstFrameUs` | The time of the first frame on the clock of the motion sensor (µs). |
-| `imuSamples` | The number of motion sensor samples. |
+| `imuSamples` | The number of motion sensor samples in the first 120 s. |
 | `flickerSpansMs` | The spans with flicker (see [Anti-flicker](#anti-flicker)). |
 | `preview` | The size of the small preview of the camera (`width`, `height`), or `null`. |
 
@@ -143,7 +143,8 @@ The merge holds all the photos in memory: approximately 0.4 GB for each 72 MP ph
 
 ## Video
 
-The `video` command needs `ffmpeg` and `ffprobe` on the `PATH`, or their paths in `--ffmpeg` and `--ffprobe`. ffmpeg
+The `video` command needs `ffmpeg` and `ffprobe` (version 5.1 or later) on the `PATH`, or their paths in `--ffmpeg` and
+`--ffprobe`. ffmpeg
 decodes the two lens streams, the tool stitches each frame, and a second ffmpeg encodes the result. The three steps
 run at the same time. The command writes the stitched video to a work folder next to the output
 (`insta360-stitch-<process>-<time>-<n>`) and deletes it at the end. If you stop the process (kill), the folder
@@ -409,7 +410,7 @@ exported range), and offers the option only for a file with spans.
 
 The video output is two times as wide as one lens stream, for example 7680x3840 for the 8K video of
 the X5. This width keeps approximately the resolution of the lenses. To change it, use `--width`
-with a multiple of 4 from 16 to 16384. Many phones and browsers can decode H.264 only to a
+with a multiple of 4 from 16 to 16384 (a width below 128 needs `--no-denoise`). Many phones and browsers can decode H.264 only to a
 width of 4096. For these devices, use `--width 3840`. For an output that is narrower than two lens
 streams, ffmpeg scales the lenses down before the stitch.
 

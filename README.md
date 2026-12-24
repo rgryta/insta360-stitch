@@ -90,7 +90,7 @@ insta360-stitch preview VID_20260101_100000_00_001.insv poster.jpg   # Writes th
 insta360-stitch video VID_20260101_100000_00_001.insv out.mp4 --preset veryfast
 ```
 
-The `video` command needs `ffmpeg` and `ffprobe`. Put them on the `PATH`, or give their paths with `--ffmpeg` and
+The `video` command needs `ffmpeg` and `ffprobe` (version 5.1 or later). Put them on the `PATH`, or give their paths with `--ffmpeg` and
 `--ffprobe`. By default, the command does these steps as Insta360 Studio does:
 
 - It stabilizes the video: the horizon is level and the view direction does not change. For a TimeShift recording,
