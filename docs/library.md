@@ -404,7 +404,7 @@ variable before the process starts (the CLI has `--threads`).
 
 In Node.js, Python, Kotlin and Java (not iOS), a call for the full photo (`stitchPhoto`, `stitchPhotoBands`, Python
 `stitch_photo`, the Android `Bitmap` form) stitches it on the GPU when there is one. The first full photo of the process starts the GPU,
-which can take up to half a second; the next photos use the same GPU. A band call (`stitchPhotoBand`) uses the
+which can take up to half a second; the next photos use the same GPU. If the start fails, the next full photo tries again. A band call (`stitchPhotoBand`) uses the
 processor, except a band of all rows, which is a full photo. After a full photo, the property `photoGpu` (Python: `photo_gpu`) of the file gives the name of the GPU, or
 null when the processor stitched the photo. Then `photoGpuReason` (Python: `photo_gpu_reason`) gives the reason. To
 use the processor, open the file with the GPU option `off`, or set the environment variable `INSTA360_STITCH_NO_GPU`
