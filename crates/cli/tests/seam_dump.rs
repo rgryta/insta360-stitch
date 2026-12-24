@@ -160,7 +160,8 @@ fn short_decoder(dir: &Path, status: Option<i32>) -> std::path::PathBuf {
         "#!/bin/sh",
         "n=$#",
         "for a in \"$@\"; do",
-        "  [ \"$a\" = \"-map\" ] && set -- \"$@\" -frames:v 3",
+        // Directly before the output: the last -frames:v counts, and the CLI gives its own.
+        "  [ \"$a\" = \"pipe:1\" ] && set -- \"$@\" -frames:v 3",
         "  set -- \"$@\" \"$a\"",
         "done",
         "shift \"$n\"",
