@@ -73,3 +73,5 @@ The measures:
 - R1: the census distance of the two belts of a clip after the flow of the library. Lower is better.
   A pixel that the flow sends out of the overlap of the two lenses counts as a pixel without a flow.
 - F1: the change of the flow between frames. Lower is more stable.
+- GT1: the error of the flow, in render pixels, on an object at a measured distance. `python -m seamnet.gt1 --help`
+  gives the options; the start of `seamnet/gt1.py` tells how to record the clips.

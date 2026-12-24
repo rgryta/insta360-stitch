@@ -133,7 +133,7 @@ def f1(flows: np.ndarray) -> float:
     return float(np.mean([np.abs(np.asarray(b) - np.asarray(a)).mean() for a, b in zip(flows[:-1], flows[1:])]))
 
 
-def measure_clip(binary: str, clip: Path, model: Path | None, work: Path, start: float = 0.0) -> dict:
+def measure_clip(binary: str, clip: Path, model: Path | None, work: Path, start: float = 0.0, mix: bool = False) -> dict:
     """R1, F1 and the flow time of one clip: the flows of `model` (None: the DIS flow) after the rules of the
     library, from a dump of each 2nd frame (at most 300) from `start` seconds, with the belts of each 2nd dump."""
     import shutil
@@ -147,6 +147,7 @@ def measure_clip(binary: str, clip: Path, model: Path | None, work: Path, start:
     command = [binary, "seam-dump", str(clip), str(out), "--every", "2", "--limit", "300", "--belts-every", "2", "--flows", "--gpu", "off"]
     command += ["--start", f"{start:.3f}"] if start else []
     command += ["--seam-model", str(model)] if model else []
+    command += ["--seam-mix"] if model and mix else []
     subprocess.run(command, check=True, capture_output=True, text=True)
     dump = load_dump(out)
     meta = json.loads((out / "meta.json").read_text())
@@ -163,9 +164,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="R1, F1 and the flow time of clips, for a seam model or the DIS flow.")
     parser.add_argument("clips", type=Path, nargs="+")
     parser.add_argument("--model", type=Path, help="the ONNX file; without it: the DIS flow")
+    parser.add_argument("--seam-mix", action="store_true", help="mix the flow of the model with the DIS flow")
     parser.add_argument("--bin", default="insta360-stitch", help="an insta360-stitch with the feature seam-dump")
     parser.add_argument("--work", type=Path, required=True, help="a folder for the dumps; each is removed after use")
     parser.add_argument("--start", type=float, default=0.0)
     args = parser.parse_args()
     for clip in args.clips:
-        print(json.dumps(measure_clip(args.bin, clip, args.model, args.work, args.start)), flush=True)
+        print(json.dumps(measure_clip(args.bin, clip, args.model, args.work, args.start, args.seam_mix)), flush=True)

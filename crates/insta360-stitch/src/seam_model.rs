@@ -174,7 +174,6 @@ fn check_declared(value: &pb::ValueInfoProto, shape: [usize; 4]) -> TractResult<
 
 /// Makes the network of an ONNX file, with all the checks of [`SeamModel::open`].
 fn load(mut bytes: &[u8]) -> TractResult<Arc<TypedRunnableModel>> {
-    let file_len = bytes.len();
     let onnx = tract_onnx::onnx();
     let proto = onnx
         .proto_model_for_read(&mut bytes)
@@ -185,22 +184,9 @@ fn load(mut bytes: &[u8]) -> TractResult<Arc<TypedRunnableModel>> {
         !any_tensor(graph, &external),
         "the file has external data; put all the data in the one file"
     );
-    // The ONNX library does not compare the size of a tensor with its data. An element is one byte of the file or
-    // more.
-    // shortcut: stops only the large tensors that the file declares; operators on constants (ConstantOfShape, Range,
+    // shortcut: tract compares a tensor of the file with its data, but operators on constants (ConstantOfShape, Range,
     // Expand, Tile) can still use GBs of memory at load. Add a limit per operator if the slot takes files from other
     // people.
-    let too_large = |t: &pb::TensorProto| {
-        let elements = t
-            .dims
-            .iter()
-            .try_fold(1usize, |n, &d| n.checked_mul(usize::try_from(d).ok()?));
-        elements.is_none_or(|n| n > file_len)
-    };
-    ensure!(
-        !any_tensor(graph, &too_large),
-        "a tensor of the file has more elements than the file has bytes"
-    );
     // An initializer can also be in the input list: it is a constant, not an input.
     let constants: BTreeSet<&str> = graph.initializer.iter().map(|t| &*t.name).collect();
     let inputs: Vec<&pb::ValueInfoProto> = graph
@@ -488,6 +474,16 @@ pub(crate) mod tests {
             assert_eq!((u.len(), v.len()), (RAW_W * RAW_H, RAW_W * RAW_H));
             assert!(u.iter().chain(v).all(|x| x.is_finite()));
         }
+        // 3 columns of a strip are 0.75 cells of a flow. flow_f and flow_b have opposite signs.
+        for ((u, _), want) in flows.iter().zip([-0.75, 0.75]) {
+            let mut middle: Vec<f32> = (0..RAW_W * RAW_H)
+                .filter(|k| (4..RAW_W - 4).contains(&(k % RAW_W)))
+                .map(|k| u[k])
+                .collect();
+            middle.sort_by(f32::total_cmp);
+            let median = middle[middle.len() / 2];
+            assert!((median - want).abs() < 0.25, "{median} and not {want}");
+        }
     }
 
     #[test]
@@ -576,9 +572,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_tensor_with_more_elements_than_the_file_has_bytes_is_an_error() {
+    fn a_tensor_with_a_size_that_overflows_is_an_error() {
         let error = load_error(fixture!("huge-tensor"));
-        assert!(error.contains("more elements than the file"), "{error}");
+        assert!(
+            error.contains("tensor shape") && error.contains("overflows"),
+            "{error}"
+        );
     }
 
     #[test]

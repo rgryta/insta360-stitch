@@ -21,21 +21,18 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Compare the tag with the package versions
-        run: |
-          version=${GITHUB_REF_NAME#v}
-          # PEP 440 writes 0.0.1-rc.1 as 0.0.1rc1.
-          pep440=$(echo "$version" | sed -E 's/-(a|b|rc)\.?([0-9]+)$/\1\2/')
-          fail=0
-          check() { [ "$2" = "$3" ] || { echo "::error::$1 has version $2, the tag needs $3"; fail=1; }; }
-          check Cargo.toml "$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" "$version"
-          check "Cargo.toml (insta360-stitch dependency)" "$(grep -m1 '^insta360-stitch = ' Cargo.toml | sed -E 's/.*version = "([^"]*)".*/\1/')" "$version"
-          check bindings/python/pyproject.toml "$(grep -m1 '^version' bindings/python/pyproject.toml | cut -d'"' -f2)" "$pep440"
-          for f in bindings/node/package.json bindings/node/npm/*/package.json; do
-            check "$f" "$(node -p "require('./$f').version")" "$version"
-          done
-          # publish-crates uses --locked: an old Cargo.lock would stop it after the other registries have the release.
-          cargo metadata --locked --format-version 1 >/dev/null || { echo "::error::Cargo.lock is not up to date"; fail=1; }
-          exit $fail
+        run: bash scripts/check-version.sh "${GITHUB_REF_NAME#v}"
+
+  # The licences of the Rust crates in the binary packages: their licences ask for the text.
+  licenses:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 scripts/third-party-licenses.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: licenses
+          path: LICENSE-THIRD-PARTY.txt
 
   native:
     strategy:
@@ -55,10 +52,6 @@ jobs:
         with:
           toolchain: stable
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Only the same tag can restore a tag cache. Thus, the release does not save one.
-          save-if: false
       # On Linux, zig links against glibc 2.17. Thus, the binaries also run on older distributions, for example Debian.
       # A download, because the setup-zig action still uses Node.js 20. The SHA-256 values are from
       # https://ziglang.org/download/index.json.
@@ -130,9 +123,6 @@ jobs:
         with:
           toolchain: stable
           targets: aarch64-linux-android, x86_64-linux-android
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: false
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           packages: ndk;30.0.16248370
@@ -156,9 +146,6 @@ jobs:
         with:
           toolchain: stable
           targets: aarch64-apple-ios, aarch64-apple-ios-sim
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: false
       - name: Build
         run: |
           for target in aarch64-apple-ios aarch64-apple-ios-sim; do
@@ -173,7 +160,7 @@ jobs:
   # Builds the Kotlin Multiplatform library with all native libraries, runs the iOS simulator tests, and puts the
   # Maven artifacts into the local Maven repository. Only macOS can build the iOS klibs.
   maven-build:
-    needs: [native, jni-android, jni-ios]
+    needs: [native, jni-android, jni-ios, licenses]
     runs-on: macos-latest
     defaults:
       run:
@@ -202,6 +189,9 @@ jobs:
         with:
           name: jni-ios
           path: natives/ios
+      - uses: actions/download-artifact@v8
+        with:
+          name: licenses
       - name: Build, test on the iOS simulator, publish to the local Maven repository
         run: >-
           ./gradlew iosSimulatorArm64Test jvmRuntimeJars publishToMavenLocal
@@ -247,7 +237,7 @@ jobs:
 
   # Makes the npm packages: the main package and one package for each platform. It does not publish them.
   npm-packages:
-    needs: [native]
+    needs: [native, licenses]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -260,6 +250,9 @@ jobs:
         with:
           pattern: node-*
           path: node-artifacts
+      - uses: actions/download-artifact@v8
+        with:
+          name: licenses
       - run: bash scripts/pack-npm.sh node-artifacts npm-packages
       - uses: actions/upload-artifact@v7
         with:
@@ -267,6 +260,7 @@ jobs:
           path: npm-packages/*.tgz
 
   wheels:
+    needs: [licenses]
     strategy:
       fail-fast: false
       matrix:
@@ -281,8 +275,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: licenses
       # maturin puts the LICENSE* and NOTICE files next to pyproject.toml into the wheel.
-      - run: cp LICENSE-MIT LICENSE-APACHE NOTICE bindings/python/
+      - run: cp LICENSE-* NOTICE bindings/python/
         shell: bash
       - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
@@ -297,6 +294,7 @@ jobs:
 
   # The abi3 wheels do not work on free-threaded Python. These jobs build a separate wheel for Python 3.14t.
   wheels-free-threaded-linux:
+    needs: [licenses]
     strategy:
       fail-fast: false
       matrix:
@@ -308,8 +306,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: licenses
       # maturin puts the LICENSE* and NOTICE files next to pyproject.toml into the wheel.
-      - run: cp LICENSE-MIT LICENSE-APACHE NOTICE bindings/python/
+      - run: cp LICENSE-* NOTICE bindings/python/
         shell: bash
       - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
@@ -323,6 +324,7 @@ jobs:
           path: bindings/python/dist/*.whl
 
   wheels-free-threaded:
+    needs: [licenses]
     strategy:
       fail-fast: false
       matrix:
@@ -339,8 +341,11 @@ jobs:
         run: |
           uv python install 3.14t
           echo "path=$(uv python find 3.14t)" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v8
+        with:
+          name: licenses
       # maturin puts the LICENSE* and NOTICE files next to pyproject.toml into the wheel.
-      - run: cp LICENSE-MIT LICENSE-APACHE NOTICE bindings/python/
+      - run: cp LICENSE-* NOTICE bindings/python/
         shell: bash
       - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
@@ -546,6 +551,9 @@ jobs:
         with:
           name: jni-ios
           path: natives/ios
+      - uses: actions/download-artifact@v8
+        with:
+          name: licenses
       - name: Publish to Maven Central
         env:
           ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_USERNAME }}
@@ -580,13 +588,16 @@ jobs:
         with:
           pattern: cli-*
           path: cli
+      - uses: actions/download-artifact@v8
+        with:
+          name: licenses
       - name: Make the release with the CLI for each platform
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir out
           # Each archive has the licenses and the third-party notices (the OpenCV license asks for them).
-          notices=(LICENSE-MIT LICENSE-APACHE NOTICE)
+          notices=(LICENSE-MIT LICENSE-APACHE LICENSE-THIRD-PARTY.txt NOTICE)
           for dir in cli/cli-*; do
             target=${dir#cli/cli-}
             name=insta360-stitch-$GITHUB_REF_NAME-$target

@@ -1,4 +1,6 @@
 /target
+# scripts/third-party-licenses.py makes it for each release.
+/LICENSE-THIRD-PARTY.txt
 node_modules/
 *.node
 bindings/python/dist/

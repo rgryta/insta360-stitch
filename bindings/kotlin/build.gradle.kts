@@ -48,11 +48,12 @@ val generateVersion = tasks.register("generateVersion") {
     doLast { output.get().asFile.writeText(text) }
 }
 
-// The licences and the third-party notices (the OpenCV licence asks for them), in META-INF/insta360-stitch/ of the JVM
+// The licences and the third-party notices (the OpenCV licence asks for them; LICENSE-THIRD-PARTY.txt is only there in
+// a release), in META-INF/insta360-stitch/ of the JVM
 // jar, of the classes.jar of the AAR and of each sources jar. The own folder: Android removes META-INF/NOTICE, and the
 // names do not collide with the files of other libraries in an app.
 val licenseResources = tasks.register<Sync>("licenseResources") {
-    from(repoRoot) { include("LICENSE-MIT", "LICENSE-APACHE", "NOTICE") }
+    from(repoRoot) { include("LICENSE-*", "NOTICE") }
     into(layout.buildDirectory.dir("generated/licenses/META-INF/insta360-stitch"))
 }
 tasks.withType<AbstractCopyTask>().matching { it.name.endsWith("SourcesJar") || it.name == "sourcesJar" }.configureEach {

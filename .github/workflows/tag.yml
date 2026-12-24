@@ -23,7 +23,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # The same read as check-version in release.yml.
           version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           tag=v$version
           # A change to Cargo.toml that does not change the version, or a second run: the tag is there.
@@ -31,6 +30,12 @@ jobs:
             echo "$tag exists"
             exit 0
           fi
+          # Before the tag: a tag that is there stops the next run of this workflow.
+          bash scripts/check-version.sh "$version"
           gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null
-          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$tag"
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$tag" || {
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag"
+            echo "::error::release.yml did not start. $tag is deleted: run this job again"
+            exit 1
+          }
           echo "Made $tag on $GITHUB_SHA and started release.yml"
