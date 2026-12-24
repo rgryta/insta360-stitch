@@ -207,7 +207,7 @@ impl FullPhoto {
     /// Stitches the rows from `first_row` into `out`. After an error of the GPU, the processor stitches the rest.
     fn band(&mut self, source: &Image, first_row: usize, out: &mut [u8]) -> Result<()> {
         #[cfg(feature = "gpu")]
-        if let Ok((_, photo)) = &self.gpu {
+        if let Ok((_, photo)) = &mut self.gpu {
             match photo.stitch_band(first_row, out) {
                 Ok(()) => return Ok(()),
                 Err(error) => self.gpu = Err(reason(error)),
@@ -236,37 +236,39 @@ fn on_gpu(
     seam: &PhotoSeam,
 ) -> std::result::Result<OnGpu, String> {
     // The setup of the GPU takes up to half a second: the process does it at the first photo, and again only after
-    // the device is lost (a lost device stays lost, thus a long-running server would else stay on the processor).
+    // a start that failed or when the device is lost (a lost device stays lost, thus a long-running server would else
+    // stay on the processor).
     // shortcut: each lost device stays in memory (leaked for the 'static photos), one per GPU reset.
     static GPU: std::sync::Mutex<Option<std::result::Result<&'static GpuStitcher, String>>> =
         std::sync::Mutex::new(None);
     let gpu = usable_gpu(
         &mut GPU.lock().unwrap_or_else(|e| e.into_inner()),
         |gpu| gpu.is_lost(),
-        || {
-            GpuStitcher::new()
-                .map(|gpu| &*Box::leak(Box::new(gpu)))
-                .map_err(reason)
-        },
+        || GpuStitcher::start().map(|gpu| &*Box::leak(Box::new(gpu))),
     )?;
     let photo = gpu.upload(source, model, seam).map_err(reason)?;
     Ok((gpu.name(), photo))
 }
 
-/// The GPU in `slot`, or a new one from `start` for an empty slot or a lost GPU. A lost GPU stays in the slot until
-/// the start is good: a driver that restarts can refuse the first photos, and the next photo then tries again.
+/// The GPU in `slot`, or a new one from `start` for an empty slot or a lost GPU. The slot keeps "there is no GPU" of the
+/// first start. It does not keep a start that failed (for example, the GPU memory was full), and a lost GPU stays in it
+/// until a start is good (a driver that restarts can refuse the first photos): the next photo then tries again.
+/// shortcut: a GPU that always fails costs its setup (up to half a second) for each photo; add a limit if there is one.
 #[cfg(feature = "gpu")]
 fn usable_gpu<G: Copy>(
     slot: &mut Option<std::result::Result<G, String>>,
     lost: impl Fn(G) -> bool,
-    start: impl FnOnce() -> std::result::Result<G, String>,
+    start: impl FnOnce() -> std::result::Result<G, gpu::Fail>,
 ) -> std::result::Result<G, String> {
     match slot {
-        Some(Ok(gpu)) if lost(*gpu) => {
-            *gpu = start()?;
-            Ok(*gpu)
-        }
-        slot => slot.get_or_insert_with(start).clone(),
+        Some(Ok(gpu)) if lost(*gpu) => {}
+        Some(kept) => return kept.clone(),
+        None => {}
+    }
+    match start() {
+        Ok(gpu) => slot.insert(Ok(gpu)).clone(),
+        Err(gpu::Fail::Unavailable(reason)) if slot.is_none() => slot.insert(Err(reason)).clone(),
+        Err(fail) => Err(fail.to_string()),
     }
 }
 
@@ -521,12 +523,13 @@ impl Stitcher {
 
 #[cfg(all(test, feature = "gpu"))]
 mod gpu_slot_tests {
-    use super::usable_gpu;
+    use super::*;
+    use crate::gpu::Fail;
 
     #[test]
     fn a_lost_gpu_is_tried_again_until_it_starts() {
         let lost = |gpu: u32| gpu == 1;
-        let no_gpu = || Err("the driver restarts".to_string());
+        let no_gpu = || Err(Fail::Unavailable("the driver restarts".to_string()));
         let mut slot = None;
         assert_eq!(usable_gpu(&mut slot, |_| false, || Ok(1)), Ok(1));
         // The driver is not ready at the next photos: these photos use the processor.
@@ -542,8 +545,68 @@ mod gpu_slot_tests {
     #[test]
     fn a_computer_without_a_gpu_is_asked_one_time() {
         let mut slot = None;
-        let no_gpu = || Err::<u32, _>("no GPU adapter".to_string());
+        let no_gpu = || Err::<u32, _>(Fail::Unavailable("no GPU adapter".to_string()));
         assert!(usable_gpu(&mut slot, |_| false, no_gpu).is_err());
         assert!(usable_gpu(&mut slot, |_| false, || panic!("a second start")).is_err());
+    }
+
+    #[test]
+    fn a_gpu_start_that_fails_is_tried_again() {
+        let mut slot = None;
+        let no_memory = || Err(Fail::Failed("out of memory".to_string()));
+        assert_eq!(
+            usable_gpu(&mut slot, |_| false, no_memory),
+            Err("the setup of the GPU failed: out of memory".to_string())
+        );
+        assert_eq!(usable_gpu(&mut slot, |_| false, || Ok(2)), Ok(2));
+    }
+
+    /// Needs a GPU: without one, there is nothing to lose.
+    #[test]
+    fn the_processor_stitches_the_rest_of_a_photo_when_the_gpu_is_lost() {
+        let bytes = include_bytes!("../../../tests/fixtures/synthetic_x5.insp");
+        let stitcher = Stitcher::new(parse_trailer(bytes).unwrap());
+        let (width, height) = (1024, 512);
+        let data: Vec<u8> = (0..width * height * 3)
+            .map(|i| ((i / 3 % width) * 7 + (i / 3 / width) * 3 + i % 3 * 40) as u8)
+            .collect();
+        let source = Image {
+            width,
+            height,
+            channels: 3,
+            data: &data,
+        };
+        let stitch = |mode, lose_the_gpu: bool| {
+            let model = stitcher.model(height).unwrap();
+            let mut photo = FullPhoto::new(&source, model, mode).unwrap();
+            let mut out = vec![0u8; data.len()];
+            let (first, rest) = out.split_at_mut(300 * width * 3);
+            photo.band(&source, 0, first).unwrap();
+            if lose_the_gpu {
+                let Ok((_, photo)) = &photo.gpu else {
+                    panic!("no GPU for this photo");
+                };
+                photo.lose_device();
+            }
+            photo.band(&source, 300, rest).unwrap();
+            (out, photo.device())
+        };
+        let (on_processor, _) = stitch(GpuMode::Off, false);
+        let (_, gpu) = stitch(GpuMode::Auto, false);
+        let name = match gpu {
+            Ok(name) => name,
+            Err(reason) => {
+                eprintln!("no GPU ({reason}): the test of the lost GPU did not run");
+                return;
+            }
+        };
+        let (mixed, device) = stitch(GpuMode::Auto, true);
+        assert!(device.is_err());
+        let difference = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(difference(&mixed, &on_processor) <= Some(2));
+        // The next photo has a GPU again.
+        let (next, device) = stitch(GpuMode::Auto, false);
+        assert_eq!(device, Ok(name));
+        assert!(difference(&next, &on_processor) <= Some(2));
     }
 }

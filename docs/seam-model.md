@@ -27,6 +27,8 @@ in this repository. The clips are not.
 | Mean error from the shift that block matching finds at the seam, in strip pixels (lower is better) | 1.14 | 2.47 | 0.90 |
 | Change of the flow from frame to frame, in strip pixels (lower is better) | 0.45 | 0.09 | 0.27 |
 
+- We measured these values before a small change in the strips of a video (at most one lens pixel, see
+  [Cameras](cameras.md)).
 - The network flow is near the Studio export and it is stable from frame to frame. On objects near the camera (less
   than approximately 1 m), the DIS flow is better. `--seam-mix` uses the DIS flow there.
 - The block matching works similarly to the DIS flow. Thus, the second row possibly favours the DIS flow.

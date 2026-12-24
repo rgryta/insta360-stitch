@@ -1,9 +1,12 @@
 use std::cell::RefCell;
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Child, ChildStdout, Command, ExitCode, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, RecvError, SendError, Sender, SyncSender};
+use std::sync::Arc;
+use std::thread::JoinHandle;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use image::{ImageFormat, ImageReader};
@@ -456,7 +459,7 @@ impl<'a> Rows<'a> {
         width: usize,
         height: usize,
         band_rows: usize,
-        stitch: impl Fn(usize, &mut [u8]) -> insta360_stitch::Result<()> + Send + 'scope,
+        mut stitch: impl FnMut(usize, &mut [u8]) -> insta360_stitch::Result<()> + Send + 'scope,
     ) -> Self {
         // One band in the channel, one band in the encoder and one band in the stitch: the stitch and the encode
         // run at the same time.
@@ -787,7 +790,7 @@ fn photo(
             ))
         });
         match on_gpu {
-            Ok((gpu, photo)) => {
+            Ok((gpu, mut photo)) => {
                 eprintln!("insta360-stitch: photo stitch on the GPU ({})", gpu.name());
                 // The GPU has the photo: release it on the processor.
                 // shortcut: a GPU error after this point stops the photo (the decoded photo is freed); use --gpu off.
@@ -882,6 +885,9 @@ struct Probe {
     file_bitrate: u64,
     /// The duration of the file in whole microseconds, as ffmpeg gives it. `probe` sets it; the parser leaves `None`.
     duration_us: Option<u64>,
+    /// The time (s) of the first frame after the start of the file (the audio can start first). `probe` sets it; the
+    /// parser leaves 0.
+    start_s: f64,
 }
 
 fn parse_seconds(text: &str) -> std::result::Result<f64, String> {
@@ -1099,7 +1105,7 @@ fn ffmpeg_file(path: &Path) -> std::ffi::OsString {
 fn probe(ffprobe: &str, input: &Path) -> Result<Probe> {
     let out = Command::new(ffprobe)
         .args(["-v", "error", "-select_streams", "v", "-show_entries"])
-        .arg("stream=width,height,r_frame_rate,nb_frames,color_space,color_primaries,color_transfer,color_range:format=duration")
+        .arg("stream=width,height,r_frame_rate,nb_frames,color_space,color_primaries,color_transfer,color_range,start_time:format=duration,start_time")
         .args(["-of", "compact=p=0"])
         .arg("-i")
         .arg(ffmpeg_file(input))
@@ -1114,12 +1120,19 @@ fn probe(ffprobe: &str, input: &Path) -> Result<Probe> {
     }
     let text = String::from_utf8_lossy(&out.stdout);
     let mut probe = parse_probe(&text)?;
-    // The format line has only the duration (seconds with 6 decimals, thus whole microseconds).
-    probe.duration_us = text
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix("duration="))
-        .find_map(|seconds| seconds.parse::<f64>().ok())
-        .map(|seconds| (seconds * 1e6).round() as u64);
+    // The lines of the streams have a width, the line of the format has none.
+    let seconds = |stream: bool, key: &str| {
+        text.lines()
+            .find(|line| line.contains("width=") == stream && line.contains(key))
+            .and_then(|line| line.trim().split('|').find_map(|kv| kv.strip_prefix(key)))
+            .and_then(|seconds| seconds.parse::<f64>().ok())
+    };
+    // Seconds with 6 decimals, thus whole microseconds.
+    probe.duration_us = seconds(false, "duration=").map(|seconds| (seconds * 1e6).round() as u64);
+    if let (Some(video), Some(file)) = (seconds(true, "start_time="), seconds(false, "start_time="))
+    {
+        probe.start_s = (video - file).max(0.0);
+    }
     probe.file_bitrate = file_bitrate(
         std::fs::metadata(input)?.len(),
         probe.frame_count,
@@ -1204,6 +1217,7 @@ fn parse_probe(text: &str) -> Result<Probe> {
         full_range: first.get("color_range") == Some(&"pc"),
         file_bitrate: 0,
         duration_us: None,
+        start_s: 0.0,
     })
 }
 
@@ -1548,6 +1562,110 @@ fn stabilize<T>(
     }
 }
 
+/// The frame of the file that ffmpeg shows in each output frame. Output frame n is at the time n / `fps`: a frame that
+/// the camera did not write repeats the frame before it. `video_s`: the times of the frames of the file (s). `None` if
+/// each frame of the file is one output frame.
+fn timeline(video_s: &[f64], fps: f64) -> Result<Option<Vec<usize>>> {
+    let place = |time: f64| (time * fps).round() as usize;
+    if video_s.iter().enumerate().all(|(n, &t)| place(t) == n) {
+        return Ok(None);
+    }
+    let count = video_s.last().map_or(0, |&t| place(t) + 1);
+    // A wrong time in the file would give an output without end.
+    if count > 10 * video_s.len() {
+        return Err(format!(
+            "the recording has {} frames in the time of {count}: its frame times are not usable",
+            video_s.len()
+        )
+        .into());
+    }
+    let mut frame = 0;
+    let shown = (0..count).map(|n| {
+        while video_s.get(frame + 1).is_some_and(|&t| place(t) <= n) {
+            frame += 1;
+        }
+        frame
+    });
+    Ok(Some(shown.collect()))
+}
+
+/// Gives the frames at the start of `range` that are in a gap the rotation of the frame after the gap: ffmpeg starts at
+/// the range, thus it does not have the frame before the gap.
+fn start_after_gap<T: Clone>(rotations: &mut [T], timeline: &[usize], range: FrameRange) {
+    let first = range.first;
+    if first > 0 && timeline[first - 1] == timeline[first] && !rotations.is_empty() {
+        let next = timeline.partition_point(|&frame| frame <= timeline[first]);
+        let rotation = rotations[next].clone();
+        rotations[first..next].fill(rotation);
+    }
+}
+
+/// The value of each output frame, from the values of the frames of the file (see `timeline`).
+fn on_timeline<T: Clone>(values: Vec<T>, timeline: Option<&[usize]>) -> Vec<T> {
+    match timeline {
+        Some(timeline) if !values.is_empty() => {
+            timeline.iter().map(|&n| values[n].clone()).collect()
+        }
+        _ => values,
+    }
+}
+
+/// A running decoder. ffmpeg ends without an error after damage: it shows the nearest good picture. Only its messages tell
+/// that there was damage (with `-xerror`, ffmpeg 6.1 stops early, also without an error).
+struct Decoder {
+    process: Child,
+    output: ChildStdout,
+    /// The number of bytes that came out.
+    bytes: Arc<AtomicUsize>,
+    /// Gives that number at the first message about damage.
+    messages: JoinHandle<Option<usize>>,
+}
+
+impl Decoder {
+    fn start(mut command: Command) -> std::io::Result<Self> {
+        let mut process = command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let output = process.stdout.take().expect("the output is a pipe");
+        let messages = BufReader::new(process.stderr.take().expect("the messages are a pipe"));
+        let bytes = Arc::new(AtomicUsize::new(0));
+        let done = bytes.clone();
+        let messages = std::thread::spawn(move || {
+            let mut damaged = None;
+            for line in messages.split(b'\n').map_while(|line| line.ok()) {
+                let line = String::from_utf8_lossy(&line);
+                eprintln!("{}", line.trim_end());
+                // The second one is from the H.264 decoder. The HEVC decoder does not see all damage.
+                if [
+                    "Invalid data found when processing input",
+                    "error while decoding",
+                ]
+                .iter()
+                .any(|message| line.contains(message))
+                {
+                    damaged.get_or_insert_with(|| done.load(Ordering::Relaxed));
+                }
+            }
+            damaged
+        });
+        Ok(Decoder {
+            process,
+            output,
+            bytes,
+            messages,
+        })
+    }
+}
+
+impl Read for Decoder {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.output.read(buffer)?;
+        self.bytes.fetch_add(n, Ordering::Relaxed);
+        Ok(n)
+    }
+}
+
 /// The decoder: lens 0 is the second video stream. ffmpeg stacks the two lenses into one frame, lens 0 on top.
 fn decoder_command(
     options: &VideoOptions,
@@ -1570,13 +1688,19 @@ fn decoder_command(
         String::new()
     };
     // A band stream goes into a square at its row (see `band_offset`), lens 0 on top as for a square stream.
-    let lenses = match band {
-        Some(row) => {
-            let size = probe.lens_size;
-            format!("[0:v:1]pad={size}:{size}:0:{row}[l0];[0:v:0]pad={size}:{size}:0:{row}[l1];[l0][l1]")
-        }
-        None => "[0:v:1][0:v:0]".to_string(),
-    };
+    let pad = band.map_or(String::new(), |row| {
+        let size = probe.lens_size;
+        format!("pad={size}:{size}:0:{row},")
+    });
+    // Each lens gets the frame rate as its clock: output frame n is the picture at the time n / fps. vstack alone pairs
+    // the frames by time: a lens that is one tick late gives each frame two times.
+    let start = if range.first > 0 { 0.0 } else { probe.start_s };
+    // eof_action: a last frame that is shorter than half a frame stays. -frames:v removes a frame too many.
+    let clock = format!(
+        "{pad}fps={}:start_time={start:.6}:eof_action=pass",
+        probe.rate
+    );
+    let lenses = format!("[0:v:1]{clock}[l0];[0:v:0]{clock}[l1];[l0][l1]");
     let mut command = Command::new(&options.ffmpeg);
     command.args(["-v", "error", "-nostdin"]);
     if let Some(hwaccel) = &options.hwaccel {
@@ -1586,9 +1710,10 @@ fn decoder_command(
     // One filter thread is sufficient for vstack and the format change.
     let threads = options.decoder_threads.to_string();
     command.args(["-threads", &threads, "-filter_complex_threads", "1"]);
-    // The first frame of the range is the first frame with a time of at least half a frame before it.
+    // A quarter of a frame before the first frame of the range: the clock then rounds its time to 0, also when the time
+    // is not exact.
     if range.first > 0 {
-        let seek = (range.first as f64 - 0.5) / probe.fps;
+        let seek = probe.start_s + (range.first as f64 - 0.25) / probe.fps;
         command.args(["-ss", &format!("{seek:.6}")]);
     }
     command
@@ -1598,12 +1723,10 @@ fn decoder_command(
         .arg(ffmpeg_file(input))
         .arg("-filter_complex")
         .arg(format!("{lenses}vstack=inputs=2,{scale}format={format}[v]"))
-        // passthrough: no frame is dropped or repeated, thus frame n keeps the rotation of frame n.
-        .args(["-map", "[v]", "-fps_mode", "passthrough"]);
-    // The decoder stops by itself after the last frame of the range. Else it writes errors to a closed pipe.
-    if range.is_part_of(probe) {
-        command.args(["-frames:v", &range.count.to_string()]);
-    }
+        // passthrough: after the clock, no frame is dropped or repeated.
+        .args(["-map", "[v]", "-fps_mode", "passthrough"])
+        // The decoder stops by itself after the last frame of the range. Else it writes errors to a closed pipe.
+        .args(["-frames:v", &range.count.to_string()]);
     command.args(["-f", "rawvideo", "-pix_fmt", format, "pipe:1"]);
     command
 }
@@ -1611,10 +1734,10 @@ fn decoder_command(
 /// The `-ss` and `-t` input options that cut the audio to the frames of `range`. The wind filter and the encoder use
 /// them both, thus they cut the same audio.
 fn audio_range(probe: &Probe, range: FrameRange) -> Vec<String> {
-    match range.is_part_of(probe) {
+    match range.is_part_of(probe) || probe.start_s > 0.0 {
         true => vec![
             "-ss".into(),
-            format!("{:.6}", range.first as f64 / probe.fps),
+            format!("{:.6}", probe.start_s + range.first as f64 / probe.fps),
             "-t".into(),
             format!("{:.6}", range.count as f64 / probe.fps),
         ],
@@ -1722,7 +1845,25 @@ fn video(
         .transpose()?;
     let mut reader = BufReader::new(File::open(input)?);
     let trailer = read_trailer(&mut reader)?;
-    let probe = probe(&options.ffprobe, input)?;
+    let mut probe = probe(&options.ffprobe, input)?;
+    // From here, `probe.frame_count` is the number of output frames. The camera data has one entry for each file frame.
+    let file_frames = probe.frame_count;
+    let video_times = File::open(input)
+        .ok()
+        .and_then(|file| video_sample_times(&mut BufReader::new(file)).ok().flatten())
+        .and_then(|times| Some(times.get(..file_frames)?.to_vec()));
+    let timeline = match &video_times {
+        Some(times) => timeline(times, probe.fps)?,
+        None => None,
+    };
+    let timeline = timeline.as_deref();
+    if let Some(timeline) = timeline {
+        probe.frame_count = timeline.len();
+        eprintln!(
+            "insta360-stitch: the recording has {file_frames} frames in the time of {}. The frame before each gap is repeated",
+            timeline.len()
+        );
+    }
     let trim_ms = if options.no_camera_trim {
         [0, 0]
     } else {
@@ -1777,12 +1918,12 @@ fn video(
         _ => imu_or_empty(read_imu(&mut reader, &stitcher.trailer))?,
     };
     let (mode, mut rotations) = stabilize(mode, |mode| {
-        stitcher.frame_motions(&imu, probe.frame_count, probe.fps, mode, rolling)
+        stitcher.frame_motions(&imu, file_frames, probe.fps, mode, rolling)
     })?;
+    rotations = on_timeline(rotations, timeline);
     let levels = match flat.is_some() || cut_bullet_time {
         true => {
-            match stitcher.frame_rotations(&imu, probe.frame_count, probe.fps, Stabilization::Lock)
-            {
+            match stitcher.frame_rotations(&imu, file_frames, probe.fps, Stabilization::Lock) {
                 // The cut is a default, not a request: without the level of the frames, the clip is not cut.
                 Err(insta360_stitch::Error::Unsupported(why)) if flat.is_none() => {
                     eprintln!("insta360-stitch: {why}. The Bullet Time clip is not cut");
@@ -1793,6 +1934,7 @@ fn video(
         }
         false => Vec::new(),
     };
+    let levels = on_timeline(levels, timeline);
     if flat.is_some() {
         bullet_time_rotations(&mut rotations, &levels, probe.fps);
     }
@@ -1807,22 +1949,23 @@ fn video(
     let range = plan_range(&probe, (start, end), trimmed, cut)?;
     // Only the frames of the range are stitched. A rotation with the rolling shutter rows needs approximately 840
     // bytes: 90 MB for each hour at 30 fps.
+    if let Some(timeline) = timeline {
+        start_after_gap(&mut rotations, timeline, range);
+    }
     let rotations = rotations_of_range(rotations, range);
     drop(levels);
-    if mode != Stabilization::Off
-        && !uses_recorded_frame_times(&stitcher.trailer, probe.frame_count)
-    {
+    if mode != Stabilization::Off && !uses_recorded_frame_times(&stitcher.trailer, file_frames) {
         eprintln!("insta360-stitch: the file does not have the time of all frames, the frame times use the frame rate");
     }
     // A TimeShift or timelapse has its own capture time for each frame, thus a step in the video is normal there.
     if mode != Stabilization::Off && stitcher.trailer.frame_times.is_none() {
-        let video_times = File::open(input)
-            .ok()
-            .and_then(|file| video_sample_times(&mut BufReader::new(file)).ok().flatten());
-        let camera_times = frame_times_us(&stitcher.trailer, probe.frame_count, probe.fps);
-        if let Some(frame) = video_times.and_then(|video| {
-            first_unmatched_frame(&video, &camera_times, probe.fps, range.first + range.count)
-        }) {
+        let camera_times = frame_times_us(&stitcher.trailer, file_frames, probe.fps);
+        let end = range.first + range.count;
+        let end = timeline.map_or(end, |timeline| timeline[end - 1] + 1);
+        if let Some(frame) = video_times
+            .as_deref()
+            .and_then(|video| first_unmatched_frame(video, &camera_times, probe.fps, end))
+        {
             eprintln!("insta360-stitch: the time step before frame {frame} of the video is not in the camera frame times (a dropped frame?). The stabilization from this frame can be one frame early or late");
         }
     }
@@ -1854,7 +1997,7 @@ fn video(
         .unwrap_or(Path::new("."));
     let folder = new_temp_folder(parent)?;
     let stitched = folder.join("stitched.mp4");
-    let encoded = (|| -> Result<usize> {
+    let encoded = (|| -> Result<(usize, Option<usize>)> {
         // All the steps that can fail on the arguments run before ffmpeg starts: an error after the start leaves
         // the two processes running.
         let denoiser = denoise_on
@@ -1915,10 +2058,9 @@ fn video(
         if options.wind_filter && !filtered {
             eprintln!("insta360-stitch: the video has no audio in the range: no wind filter");
         }
-        let mut decoder = decoder_command(options, &probe, lens_size, band, input, range)
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("cannot start {}: {e}", options.ffmpeg))?;
+        let decoder = decoder_command(options, &probe, lens_size, band, input, range);
+        let mut decoder =
+            Decoder::start(decoder).map_err(|e| format!("cannot start {}: {e}", options.ffmpeg))?;
         let mut encoder = encoder_command(
             options,
             &probe,
@@ -1932,7 +2074,6 @@ fn video(
         .stdin(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot start {}: {e}", options.ffmpeg))?;
-        let decoded = decoder.stdout.take().ok_or("no decoder output")?;
         let encoded = BufWriter::new(encoder.stdin.take().ok_or("no encoder input")?);
         let encoded: Box<dyn Write + Send> = match denoiser {
             Some(denoiser) => Box::new(DenoiseWriter::new(encoded, denoiser)),
@@ -1954,7 +2095,7 @@ fn video(
         let fusion_history = std::sync::Mutex::new(insta360_stitch::FusionHistory::default());
         let started = std::time::Instant::now();
         let count = pipeline(
-            decoded,
+            &mut decoder,
             encoded,
             (frames.input_frame_bytes(), frames.output_frame_bytes()),
             range.count,
@@ -2018,8 +2159,8 @@ fn video(
         let count = match count {
             Ok(count) => count,
             Err(error) => {
-                decoder.kill().ok();
-                decoder.wait().ok();
+                decoder.process.kill().ok();
+                decoder.process.wait().ok();
                 // An encoder that stopped is the cause, not the closed pipe that the stitch then sees.
                 let status = encoder.wait()?;
                 if !status.success() {
@@ -2032,10 +2173,10 @@ fn video(
             }
         };
         let decoder_status = if count < range.count {
-            Some(decoder.wait()?)
+            Some(decoder.process.wait()?)
         } else {
-            decoder.kill().ok();
-            decoder.wait().ok();
+            decoder.process.kill().ok();
+            decoder.process.wait().ok();
             None
         };
         let encoder_status = encoder.wait()?;
@@ -2054,7 +2195,13 @@ fn video(
         if count == 0 {
             return Err("the decoder gave no frames".into());
         }
-        Ok(count)
+        // The decoder works ahead of its output: the damage is after this frame.
+        let damaged = decoder.messages.join().ok().flatten();
+        let damaged = damaged
+            .map(|bytes| bytes / frames.input_frame_bytes())
+            .filter(|&n| n < range.count)
+            .map(|n| range.first + n);
+        Ok((count, damaged))
     })();
     if encoded.is_ok() {
         // After an error here, the folder stays: it has the finished video.
@@ -2064,11 +2211,18 @@ fn video(
         }
     }
     std::fs::remove_dir_all(&folder).ok();
-    let count = encoded?;
+    let (count, damaged) = encoded?;
     if count < range.count {
         return Err(format!(
             "the decoder gave {count} of {} frames: the recording is damaged or not complete. The output has only these frames",
             range.count
+        )
+        .into());
+    }
+    if let Some(frame) = damaged {
+        return Err(format!(
+            "the recording is damaged after frame {frame} ({:.2} s). The damage starts in the next second or two. The output has all the frames: a damaged frame shows the nearest good picture",
+            frame as f64 / probe.fps
         )
         .into());
     }
@@ -2170,7 +2324,8 @@ fn bullet_time_rotations(rotations: &mut [FrameRotation], levels: &[Mat3], fps: 
 fn finish_video(stitched: &Path, output: &Path) -> Result<()> {
     if let Err(error) = write_spherical_mp4_file(stitched, output) {
         eprintln!("insta360-stitch: the output has no 360 video metadata: {error}");
-        move_video(stitched, output)?;
+        move_video(stitched, output)
+            .map_err(|error| format!("{error} (without the 360 video metadata)"))?;
     }
     Ok(())
 }
@@ -2506,6 +2661,25 @@ mod tests {
     }
 
     #[test]
+    fn the_timeline_repeats_the_frame_before_a_gap() {
+        let times = |places: &[f64]| -> Vec<f64> { places.iter().map(|p| p / 30.0).collect() };
+        // Each frame of the file is one output frame, also when a time is one tick late.
+        assert_eq!(
+            timeline(&times(&[0.0, 1.0, 2.001, 3.0]), 30.0).unwrap(),
+            None
+        );
+        assert_eq!(timeline(&[], 30.0).unwrap(), None);
+        let gap = timeline(&times(&[0.0, 1.0, 4.0, 5.0]), 30.0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(gap, [0, 1, 1, 1, 2, 3]);
+        assert_eq!(on_timeline(vec!['a', 'b', 'c', 'd'], Some(&gap)).len(), 6);
+        assert!(on_timeline(Vec::<u8>::new(), Some(&gap)).is_empty());
+        // A wrong time in the file does not give an output without end.
+        assert!(timeline(&times(&[0.0, 1000.0]), 30.0).is_err());
+    }
+
+    #[test]
     fn a_band_stream_is_padded_to_a_square_at_its_row() {
         let line =
             |w: u32, h: u32| format!("width={w}|height={h}|r_frame_rate=120/1|nb_frames=9\n");
@@ -2523,7 +2697,7 @@ mod tests {
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
         let filter = &args[args.iter().position(|a| a == "-filter_complex").unwrap() + 1];
-        let pads = "[0:v:1]pad=2880:2880:0:1440[l0];[0:v:0]pad=2880:2880:0:1440[l1];[l0][l1]vstack";
+        let pads = "[0:v:1]pad=2880:2880:0:1440,fps=120/1:start_time=0.000000:eof_action=pass[l0];[0:v:0]pad=2880:2880:0:1440,fps=120/1:start_time=0.000000:eof_action=pass[l1];[l0][l1]vstack";
         assert!(filter.starts_with(pads), "{filter}");
         // A stream that is higher than wide is not a band.
         assert!(parse_probe(&line(1440, 2880).repeat(2)).is_err());
@@ -2736,6 +2910,7 @@ mod tests {
                 full_range: false,
                 file_bitrate: 0,
                 duration_us: None,
+                start_s: 0.0,
             }
         );
         let ntsc = "width=2880|height=2880|r_frame_rate=60000/1001|nb_frames=233\n".repeat(2);
@@ -3180,8 +3355,8 @@ mod tests {
             .position(|a| a == "-frames:v")
             .expect("no frame limit");
         assert_eq!(decoder[frames + 1], "24");
-        // Half a frame before frame 48, and as an input option of the decoder.
-        assert_eq!(decoder[seek + 1], "1.979167");
+        // A quarter of a frame before frame 48, and as an input option of the decoder.
+        assert_eq!(decoder[seek + 1], "1.989583");
         assert!(
             seek < decoder.iter().position(|a| a == "file:in.insv").unwrap(),
             "{decoder:?}"
@@ -3290,10 +3465,7 @@ mod tests {
             Path::new("in.insv"),
             FrameRange::whole(&probe),
         ));
-        assert!(
-            !whole.iter().any(|a| a == "-ss" || a == "-frames:v"),
-            "{whole:?}"
-        );
+        assert!(!whole.iter().any(|a| a == "-ss"), "{whole:?}");
     }
 
     #[test]
@@ -3839,7 +4011,7 @@ mod tests {
         };
         let full = args("pc", 64);
         assert!(
-            full.contains(&"[0:v:1][0:v:0]vstack=inputs=2,format=yuvj420p[v]".to_string()),
+            full.contains(&"[0:v:1]fps=24/1:start_time=0.000000:eof_action=pass[l0];[0:v:0]fps=24/1:start_time=0.000000:eof_action=pass[l1];[l0][l1]vstack=inputs=2,format=yuvj420p[v]".to_string()),
             "{full:?}"
         );
         assert!(
@@ -3875,8 +4047,8 @@ mod tests {
             "{tuned:?}"
         );
         let limited = args("tv", 32);
-        let filter = "[0:v:1][0:v:0]vstack=inputs=2,scale=32:64:flags=area,format=yuv420p[v]";
-        assert!(limited.contains(&filter.to_string()), "{limited:?}");
+        let filter = "[l0][l1]vstack=inputs=2,scale=32:64:flags=area,format=yuv420p[v]";
+        assert!(limited.iter().any(|a| a.ends_with(filter)), "{limited:?}");
         assert!(
             limited.windows(2).any(|w| w == ["-pix_fmt", "yuv420p"]),
             "{limited:?}"

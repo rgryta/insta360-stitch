@@ -165,6 +165,9 @@ and a mix between them.
 
 The limits 3 and 5 were chosen with GT1. Thus GT1 is not an independent test of the mix.
 
+All values of this card are from before a small change in the strips of a video (at most one lens pixel, see
+[Cameras](../../docs/cameras.md)). After the change, GT1 is 1.122 for DIS and 0.864 for run D and the seam mix.
+
 R2: share of the seam tiles with more than 1 pixel of difference from the export of Insta360 Studio (lower is
 better). No selection used it.
 
