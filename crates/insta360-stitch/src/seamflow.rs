@@ -217,12 +217,17 @@ struct ModelMasks {
     max: Vec<f32>,
 }
 
+/// The scale of the lens positions in the strips of a photo, from Studio photo exports. The strips of a video have the
+/// scale 1: the mean shift from the Studio export is smaller on 5 of 5 clips. The factor moves the strips by up to one lens pixel.
+pub(crate) fn photo_scale(size: f64) -> f64 {
+    size / (size - 1.0)
+}
+
 /// Studio (`calcLineImage`): for each lens, the frame position of each node of the 200 x 100 grid, normalized to
 /// the frame (x / width, y / height), or -1 more than `TABLE_MAX_PHI` from the lens axis. Its lens positions are ours
-/// times size / (size - 1).
-pub(crate) fn grid_table(model: &LensModel, size: f64) -> [Vec<[f32; 2]>; 2] {
+/// times `scale`.
+pub(crate) fn grid_table(model: &LensModel, size: f64, scale: f64) -> [Vec<[f32; 2]>; 2] {
     let unlevel = transpose(&model.level);
-    let k = size / (size - 1.0);
     let mut table: [Vec<[f32; 2]>; 2] = std::array::from_fn(|_| vec![[-1.0; 2]; GRID_W * GRID_H]);
     for node in 0..GRID_W * GRID_H {
         let d = camera_from_pano(&grid_direction(node / GRID_W, node % GRID_W));
@@ -230,8 +235,8 @@ pub(crate) fn grid_table(model: &LensModel, size: f64) -> [Vec<[f32; 2]>; 2] {
         for (l, t) in table.iter_mut().enumerate() {
             if s.phi[l] <= TABLE_MAX_PHI {
                 t[node] = [
-                    ((s.u[l] * k + l as f64 * size) / (2.0 * size)) as f32,
-                    (s.v[l] * k / size) as f32,
+                    ((s.u[l] * scale + l as f64 * size) / (2.0 * size)) as f32,
+                    (s.v[l] * scale / size) as f32,
                 ];
             }
         }
@@ -355,12 +360,22 @@ pub(crate) struct Flows {
 }
 
 impl Strips {
-    /// The strips of a model with lens images of `size` pixels, for a map update with `geometry`. `None` for a
+    /// The strips of a photo with lens images of `size` pixels, for a map update with `geometry`. `None` for a
     /// model without the Studio blend.
     pub(crate) fn new(model: &LensModel, size: f64, geometry: Geometry) -> Option<Self> {
+        Self::with_scale(model, size, photo_scale(size), geometry)
+    }
+
+    /// As `new`, with the scale of the lens positions (see `photo_scale`).
+    pub(crate) fn with_scale(
+        model: &LensModel,
+        size: f64,
+        scale: f64,
+        geometry: Geometry,
+    ) -> Option<Self> {
         let guard = model.blend.as_ref()?.guard;
         let maps = strip_maps(model, geometry.extra);
-        let table = grid_table(model, size);
+        let table = grid_table(model, size, scale);
         let strip_map = strip_map(&table);
         // Render pixel (i, j) is at strip position (i / 3, j / 3) in the strip map.
         let (fw, fh) = ((2.0 * size) as f32, size as f32);
@@ -968,7 +983,7 @@ mod tests {
         let strips = Strips::new(&model, size, Geometry::DIS).unwrap();
         let unlevel = transpose(&model.level);
         let k = size / (size - 1.0);
-        let table = grid_table(&model, size);
+        let table = grid_table(&model, size, k);
         let mut invalid = 0;
         for node in 0..GRID_W * GRID_H {
             let d = camera_from_pano(&grid_direction(node / GRID_W, node % GRID_W));
@@ -1616,7 +1631,7 @@ mod tests {
     fn the_belt_tables_erode_the_far_side_of_each_lens_near_the_nadir() {
         let size = 1000.0;
         let model = x5_like(size);
-        let table = grid_table(&model, size);
+        let table = grid_table(&model, size, photo_scale(size));
         let strip_map = strip_map(&table);
         for l in 0..2 {
             let mut m = vec![255u8; COLS * ROWS];
