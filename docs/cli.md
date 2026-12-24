@@ -317,7 +317,8 @@ slowed down 8 times for 240 fps and 4 times for 120 fps). Thus, the first and th
 CLI writes the cut on the error output. `--start`, `--end` and `--no-camera-trim` change it as for the camera trim.
 
 - The decoder seeks to the start, and it stops after the last frame of the range.
-- The audio gets the same range. The CLI copies it, thus ffmpeg cuts it at a packet (approximately 21 ms). With
+- The audio gets the same range. The CLI copies it, thus ffmpeg cuts it at a packet (approximately 21 ms). The file has
+  no audio from before the start. With
   `--wind-filter`, ffmpeg decodes the audio, thus it cuts the audio at the sample.
 - The motion sensor data of the whole video is still read. At the start and the end of the range, the seam flow
   and the denoise have fewer frames beside a frame.
@@ -435,8 +436,8 @@ make sure that the output folder has space for approximately two times the size 
 If a part of the recording is damaged, the output has all the frames and stays in step with the audio. A damaged frame
 shows the nearest good picture. The CLI then ends with an error that gives a frame shortly before the damage. If the end of
 the recording is not there (for example, a copy that did not finish), the output has only the frames before it, and the
-error gives the number of these frames. ffmpeg cannot see all damage: a few wrong bytes in a picture of an HEVC recording
-can give wrong pictures without an error.
+error gives the number of these frames. ffmpeg sees a missing part of a picture, but not all damage: a few wrong bytes in a
+picture of an HEVC recording can give wrong pictures without an error.
 
 If the camera did not write a frame, the output repeats the frame before it. This is not an error.
 

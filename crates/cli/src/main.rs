@@ -1642,7 +1642,7 @@ fn start_after_gap<T: Clone>(rotations: &mut [T], timeline: &[usize], range: Fra
     }
 }
 
-/// The value of each output frame, from the values of the frames of the file (see `timeline`).
+/// The value of each output frame, from the entries of the camera data (see `timeline` and `timeline_of_all_frames`).
 fn on_timeline<T: Clone>(values: Vec<T>, timeline: Option<&[usize]>) -> Vec<T> {
     match timeline {
         Some(timeline) if !values.is_empty() => {
@@ -1650,6 +1650,30 @@ fn on_timeline<T: Clone>(values: Vec<T>, timeline: Option<&[usize]>) -> Vec<T> {
         }
         _ => values,
     }
+}
+
+/// The entry of the camera data for each output frame, when the camera data also has the frames that are not in the video
+/// (see `timeline`). `None` if the entries fit the frames of the file, or if neither fits.
+fn timeline_of_all_frames(
+    trailer: &Trailer,
+    video_s: &[f64],
+    timeline: &[usize],
+    fps: f64,
+) -> Option<Vec<usize>> {
+    let (frames, all) = (video_s.len(), timeline.len());
+    let fits = |times: &[f64]| first_unmatched_frame(video_s, times, fps, frames).is_none();
+    // A TimeShift or timelapse has one time for each frame of the file.
+    if trailer.frame_times.is_some()
+        || uses_recorded_frame_times(trailer, frames) != uses_recorded_frame_times(trailer, all)
+        || fits(&frame_times_us(trailer, frames, fps))
+    {
+        return None;
+    }
+    // The first output frame that shows a frame of the file is at the time of that frame.
+    let entry = |frame: usize| timeline.partition_point(|&shown| shown < frame);
+    let times = frame_times_us(trailer, all, fps);
+    let of_file: Vec<f64> = (0..frames).map(|frame| times[entry(frame)]).collect();
+    fits(&of_file).then(|| timeline.iter().map(|&frame| entry(frame)).collect())
 }
 
 /// A running decoder. ffmpeg ends without an error after damage: it shows the nearest good picture. Only its messages tell
@@ -1759,6 +1783,8 @@ fn decoder_command(
         command.args(["-ss", &format!("{seek:.6}")]);
     }
     command
+        // Else the HEVC decoder is silent about damage inside a frame.
+        .args(["-err_detect", "explode"])
         // After the defaults: thus an option of the user replaces a default.
         .args(&options.decoder_args)
         .arg("-i")
@@ -1815,10 +1841,9 @@ fn encoder_command(
         .args(&probe.colour_args)
         .args(["-i", "pipe:0"]);
     // The audio of the same range. ffmpeg cuts the copied audio at the packets (approximately 21 ms).
-    command
-        .args(audio_range(probe, range))
-        .arg("-i")
-        .arg(ffmpeg_file(input));
+    let audio_range = audio_range(probe, range);
+    let cut = !audio_range.is_empty();
+    command.args(audio_range).arg("-i").arg(ffmpeg_file(input));
     // The filtered audio (input 2) is already cut to the range.
     if let Some(audio) = audio {
         command
@@ -1862,6 +1887,10 @@ fn encoder_command(
         (None, Some(_)) => command.args(["-map", "2:a", "-c:a", "aac", "-b:a", "256k"]),
         (None, None) => command.args(["-map", "1:a?", "-c:a", "copy"]),
     };
+    if cut {
+        // Else the file keeps the copied audio from the key frame before the start, and only hides it.
+        command.args(["-copypriorss", "0"]);
+    }
     command
         // The global metadata (for example creation_time) of the .insv. ffmpeg copies it from input 0 only.
         .args(["-map_metadata", "1"])
@@ -1893,7 +1922,7 @@ fn video(
     let mut reader = BufReader::new(open(input)?);
     let trailer = read_trailer(&mut reader)?;
     let mut probe = probe(&options.ffprobe, input)?;
-    // From here, `probe.frame_count` is the number of output frames. The camera data has one entry for each file frame.
+    // From here, `probe.frame_count` is the number of output frames.
     let file_frames = probe.frame_count;
     let video_times = File::open(input)
         .ok()
@@ -1911,6 +1940,14 @@ fn video(
             timeline.len()
         );
     }
+    // The camera data has one entry for each frame of the file, or also the entries of the missing frames.
+    let all_frames = timeline
+        .zip(video_times.as_deref())
+        .and_then(|(timeline, times)| timeline_of_all_frames(&trailer, times, timeline, probe.fps));
+    let (camera_frames, camera_timeline) = match all_frames.as_deref() {
+        Some(entries) => (entries.len(), Some(entries)),
+        None => (file_frames, timeline),
+    };
     let trim_ms = if options.no_camera_trim {
         [0, 0]
     } else {
@@ -1965,12 +2002,12 @@ fn video(
         _ => imu_or_empty(read_imu(&mut reader, &stitcher.trailer))?,
     };
     let (mode, mut rotations) = stabilize(mode, |mode| {
-        stitcher.frame_motions(&imu, file_frames, probe.fps, mode, rolling)
+        stitcher.frame_motions(&imu, camera_frames, probe.fps, mode, rolling)
     })?;
-    rotations = on_timeline(rotations, timeline);
+    rotations = on_timeline(rotations, camera_timeline);
     let levels = match flat.is_some() || cut_bullet_time {
         true => {
-            match stitcher.frame_rotations(&imu, file_frames, probe.fps, Stabilization::Lock) {
+            match stitcher.frame_rotations(&imu, camera_frames, probe.fps, Stabilization::Lock) {
                 // The cut is a default, not a request: without the level of the frames, the clip is not cut.
                 Err(insta360_stitch::Error::Unsupported(why)) if flat.is_none() => {
                     eprintln!("insta360-stitch: {why}. The Bullet Time clip is not cut");
@@ -1981,7 +2018,7 @@ fn video(
         }
         false => Vec::new(),
     };
-    let levels = on_timeline(levels, timeline);
+    let levels = on_timeline(levels, camera_timeline);
     if flat.is_some() {
         bullet_time_rotations(&mut rotations, &levels, probe.fps);
     }
@@ -2001,11 +2038,12 @@ fn video(
     }
     let rotations = rotations_of_range(rotations, range);
     drop(levels);
-    if mode != Stabilization::Off && !uses_recorded_frame_times(&stitcher.trailer, file_frames) {
+    if mode != Stabilization::Off && !uses_recorded_frame_times(&stitcher.trailer, camera_frames) {
         eprintln!("insta360-stitch: the file does not have the time of all frames, the frame times use the frame rate");
     }
     // A TimeShift or timelapse has its own capture time for each frame, thus a step in the video is normal there.
-    if mode != Stabilization::Off && stitcher.trailer.frame_times.is_none() {
+    if mode != Stabilization::Off && stitcher.trailer.frame_times.is_none() && all_frames.is_none()
+    {
         let camera_times = frame_times_us(&stitcher.trailer, file_frames, probe.fps);
         let end = range.first + range.count;
         let end = timeline.map_or(end, |timeline| timeline[end - 1] + 1);

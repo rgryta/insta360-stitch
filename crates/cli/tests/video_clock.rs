@@ -24,8 +24,18 @@ fn no_ffmpeg() -> bool {
 
 /// A recording of 2 s at 30 fps with audio, a key frame each 10 frames and a camera that turns with 90 degrees/s. Each
 /// lens stream goes through its own filter (`lenses`: first and second video stream), with the times in 1/30000 s.
-/// `kept`: the frames that the camera wrote.
+/// `kept`: the frames that have an entry in the exposure table.
 fn recording(name: &str, lenses: [&str; 2], kept: impl Fn(usize) -> bool) -> (PathBuf, PathBuf) {
+    recording_of(&["libx264", "-qp", "0"], name, lenses, kept)
+}
+
+/// As `recording`, with the video encoder and its options.
+fn recording_of(
+    encoder: &[&str],
+    name: &str,
+    lenses: [&str; 2],
+    kept: impl Fn(usize) -> bool,
+) -> (PathBuf, PathBuf) {
     let dir = std::env::temp_dir().join(format!("insta360-clock-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mp4 = dir.join("lenses.mp4");
@@ -44,7 +54,9 @@ fn recording(name: &str, lenses: [&str; 2], kept: impl Fn(usize) -> bool) -> (Pa
         .arg("aevalsrc='gte(t,1)*sin(2764*t)/2':sample_rate=48000:duration=2")
         .args(["-map", "0:v", "-map", "1:v", "-map", "2:a"])
         .args(["-fps_mode", "passthrough", "-enc_time_base:v", "1:30000"])
-        .args(["-c:v", "libx264", "-qp", "0", "-bf", "0", "-g", "10"])
+        .arg("-c:v")
+        .args(encoder)
+        .args(["-bf", "0", "-g", "10"])
         // The last sample is shorter than half a frame.
         .args(["-bsf:v", "setts=duration=if(gte(N\\,58)\\,100\\,1000)"])
         .args([
@@ -136,8 +148,15 @@ fn stitch(input: &Path, extra: &[&str]) -> (Option<String>, Vec<Vec<u8>>) {
 
 /// The time in the last output of `stitch` where the tone starts.
 fn tone_start(input: &Path) -> f64 {
+    tone_start_with(input, &[])
+}
+
+/// As `tone_start`, with input options of ffmpeg.
+fn tone_start_with(input: &Path, options: &[&str]) -> f64 {
     let raw = Command::new("ffmpeg")
-        .args(["-v", "error", "-i"])
+        .args(["-v", "error"])
+        .args(options)
+        .arg("-i")
         .arg(input.with_file_name("out.mp4"))
         .args(["-map", "0:a", "-ac", "1", "-f", "s16le", "pipe:1"])
         .output()
@@ -187,6 +206,15 @@ fn a_missing_frame_does_not_move_the_picture_or_the_rotation_of_the_other_frames
     assert_eq!((error, cut.len()), (None, 6));
     assert!(cut[..] == want[40..46]);
     std::fs::remove_dir_all(&dir).unwrap();
+    // The camera made the frame but did not write it: the exposure table has all the frames.
+    let gap = "setpts=N*1000,select='not(eq(n,10))'";
+    let (dir, input) = recording("gap-in-video", [gap, gap], |_| true);
+    let (error, frames) = whole(&input);
+    assert_eq!((error, frames.len()), (None, FRAMES));
+    let same = |n: usize| frames[n] == want[n];
+    assert!((0..10).chain(11..FRAMES).all(same));
+    assert!(frames[10] == want[9]);
+    std::fs::remove_dir_all(&dir).unwrap();
     // A range that starts in a gap: its first picture is the one after the gap, with the rotation of that picture.
     let gap = "setpts=N*1000,select='not(between(n,10,12))'";
     let (dir, input) = recording("range-in-gap", [gap, gap], |n| !(10..13).contains(&n));
@@ -228,6 +256,50 @@ fn a_video_that_starts_after_the_audio_keeps_its_first_picture_and_its_length() 
     assert!((tone_start(&input) - (tone - 20.0 / 30.0)).abs() < 0.03);
     std::fs::remove_dir_all(&dir).unwrap();
     std::fs::remove_dir_all(&good_dir).unwrap();
+}
+
+#[test]
+fn the_audio_before_the_start_is_not_in_the_file() {
+    if no_ffmpeg() {
+        return;
+    }
+    // The key frame before the start is at 0.333 s.
+    let (dir, input) = recording("audio-start", ["setpts=N*1000"; 2], |_| true);
+    stitch(&input, &["--start", "0.6", "--end", "1.9"]);
+    // Without the edit list, which only hides the audio.
+    for options in [&[][..], &["-ignore_editlist", "1"]] {
+        let tone = tone_start_with(&input, options);
+        assert!((tone - 0.4).abs() < 0.03, "{options:?}: {tone} s");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn damage_inside_the_frames_of_an_hevc_recording_is_an_error() {
+    // The X5 records HEVC.
+    let encoders = Command::new("ffmpeg").arg("-encoders").output();
+    let hevc = |out: std::process::Output| String::from_utf8_lossy(&out.stdout).contains("libx265");
+    if no_ffmpeg() || !encoders.is_ok_and(hevc) {
+        return;
+    }
+    let encoder = [
+        "libx265",
+        "-x265-params",
+        "lossless=1:open-gop=0:log-level=error",
+    ];
+    let lenses = ["setpts=N*1000"; 2];
+    let (dir, input) = recording_of(&encoder, "hevc", lenses, |_| true);
+    let (error, want) = whole(&input);
+    assert_eq!((error, want.len()), (None, FRAMES));
+    damage(&input, 0, 23..28, true);
+    let (error, frames) = whole(&input);
+    let error = error.expect("exit code 0");
+    assert!(error.contains("damaged after frame"), "{error}");
+    assert_eq!(frames.len(), FRAMES, "{error}");
+    for n in (0..23).chain(30..FRAMES) {
+        assert!(frames[n] == want[n], "frame {n}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
