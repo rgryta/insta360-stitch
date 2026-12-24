@@ -675,12 +675,41 @@ fn the_full_imu_reader_reads_past_two_minutes_and_averages_to_250_hz() {
     let full = read_imu(&mut std::io::Cursor::new(&bytes), &t).unwrap();
     // 1 kHz averaged in groups of 4.
     assert_eq!(full.len(), 50_000);
-    assert_eq!(full.ts[0], 1_000_000.0 + 1500.0);
+    assert_eq!(full.ts[0], 1_000_000.0 + 3000.0);
     assert!(*full.ts.last().unwrap() > 200_000_000.0);
     assert_eq!(
         &full.raw[..6],
         &[32768, 32768, 32768 - 1024, 32768, 32768, 32768]
     );
+}
+
+#[test]
+fn the_averaged_imu_stream_gives_the_rotations_of_the_sensor_rate_stream() {
+    // A camera that stands still, and turns at 300 degrees per second from a time between two frames. The rotations
+    // of the 250 Hz stream must agree with the 1 kHz stream: a time error of 1.5 ms is an error of 0.45 degrees.
+    let raw = turning_imu(20.0, |t| if t < 13.02 { 0.0 } else { 300.0 });
+    let mut samples = Vec::new();
+    for (ts, values) in raw.ts.iter().zip(raw.raw.chunks(6)) {
+        samples.extend((*ts as u64).to_le_bytes());
+        samples.extend(values.iter().flat_map(|v| v.to_le_bytes()));
+    }
+    let bytes = trailer(&[
+        record(0x300, &samples),
+        metadata(&[
+            field_bytes(5, OFFSET.as_bytes()),
+            field_varint(24, 13_000_000),
+        ]),
+    ]);
+    let mut t = parse_trailer(&bytes).unwrap();
+    t.acc_range = 8.0;
+    t.gyro_range = 2000.0;
+    let averaged = read_imu(&mut std::io::Cursor::new(&bytes), &t).unwrap();
+    assert_eq!(averaged.len(), raw.len() / 4);
+    let rotations = |imu| frame_orientations(&t, imu, &frame_times(), Stabilization::Lock).unwrap();
+    for (frame, (a, b)) in rotations(&averaged).iter().zip(rotations(&raw)).enumerate() {
+        let error = angle_between(a, &b);
+        assert!(error < 0.02, "frame {frame} is {error:.3} degrees off");
+    }
 }
 
 #[test]

@@ -72,8 +72,8 @@ X5 video: attitude filter 10, `BRUTE_INTEGRATE`). The time of each frame is as i
 exposure and its duration) plus the gyro delay of the metadata (field 28, 1.6 ms on the X5). Frame
 0 is the exposure that ends at the first-frame time of the metadata. Lens 1 uses its own exposure
 table (record 0xc00) if the file has one. With these times, the rotation of each frame agrees with
-the export of Insta360 Studio: on 8K, 5.7K and 4K clips, the remaining difference is less than
-0.2 degree, except for single frames during fast turns (up to 0.5 degree).
+the export of Insta360 Studio: on 8K, 5.7K and 4K clips, the remaining difference is
+0.2 degree or less, also in fast turns.
 
 Lock is the Studio export with "Direction Lock" off (`kStill`): the view direction stays fixed in
 the world. The gyroscope has a small drift, thus the direction can turn slowly in a long video.

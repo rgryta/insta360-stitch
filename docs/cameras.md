@@ -36,7 +36,7 @@ of the two videos after that rotation (lower is nearer).
 | Photo | 72 MP | None | 5952x5952 | None | 11904x5952 | 0.46 | - | - |
 | Video | 8K, 24 fps, 3 s | Premium | 3840x3840 | 5312 of 5376 | 7680x3840 | 3.59 | 0.00 to 0.02 degree | 0.07 |
 | Video | 8K, 30 fps, 6 s | None | 3840x3840 | 5312 of 5376 | 7680x3840 | - | 0.00 to 0.03 degree | 0.05 to 0.06 |
-| Video | 8K, 30 fps, 15 s and 70 s | Premium | 3840x3840 | 5312 of 5376 | 7680x3840 | - | less than 0.15 degree on the measured frames, up to 0.5 degree in fast turns (see below) | 0.05 to 0.09 |
+| Video | 8K, 30 fps, 15 s and 70 s | Premium | 3840x3840 | 5312 of 5376 | 7680x3840 | - | less than 0.15 degree on the measured frames | 0.05 to 0.09 |
 | Video | 5.7K, 24 fps, 3 s | Premium | 2880x2880 | 5312 of 5376 | 5760x2880 | 4.02 | 0.01 to 0.03 degree | 0.08 to 0.09 |
 | Video | 5.7K, 60 fps, 4 s | Premium | 2880x2880 | 5312 of 5376 | 5760x2880 | 3.59 | 0.01 to 0.02 degree | 0.08 |
 | Video | 4K, 120 fps, 3 s | Premium | 1920x1920 | 5312 of 5376 | 3840x1920 | 2.95 | 0.02 to 0.18 degree | 0.06 to 0.09 |
@@ -45,8 +45,8 @@ With `--stabilization follow` (Studio "Direction Lock" on), the 70 s clip is wit
 Studio export on all measured frames (level within 0.01 degree).
 
 On the 70 s clip, the rotation is less than 0.03 degree, except 0.12 degree at the first measured
-frame. On a 15 s clip with fast turns, single frames during the turns are up to 0.5 degree from
-Studio. Some recordings tell a time to cut at the start and at the end (the camera trim, ExtraMetadata fields 154
+frame. On a 15 s clip with fast turns (up to 390 degrees per second), all measured frames are within
+0.06 degree of Studio. On a clip of 37 s, single frames are up to 0.2 degree from Studio. Some recordings tell a time to cut at the start and at the end (the camera trim, ExtraMetadata fields 154
 and 155, for example 3 s at each end: 89 frames at 29.97 fps). Studio removes these frames by default. The library
 keeps all frames and gives the trim in `Trailer::trim_ms`. The CLI removes them by default (see
 [CLI](cli.md#time-range)); `--no-camera-trim` keeps all frames.
