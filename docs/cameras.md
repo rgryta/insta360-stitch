@@ -98,7 +98,10 @@ of the 8K/24 video:
   photo export with the mean of 5 frames. On 7 clips (4K/120, 5.7K/24 and 60, 8K/24 and 30, with and
   without the lens guard, 3 s to 114 s; 20 frames each), the share of the seam tiles that are more
   than 1 pixel from the Studio export goes from 80% to 56% with the DIS flow. The flow is better than no flow on 133 of
-  the 140 frames. The remaining difference is largest on fast objects near the camera. The built-in
+  the 140 frames. The remaining difference is largest on fast objects near the camera. After this measurement, we
+  changed the strips of a video: they use our lens positions, without the factor size / (size - 1) of a photo. On
+  5 clips (10 to 12 frames each), the mean shift at the seam from the Studio export goes from 1.94 to 1.79 pixels with
+  the DIS flow. The mean of each clip goes down (for one clip, the change is not significant). The built-in
   network or a network that you supply ([Seam model](seam-model.md)) can replace the DIS flow; #33 has a measurement.
 - Short IMU streams: as Studio (`GyroProcessImpl::inputGyroDataBatchWithBoxGravityFilter`), a stream
   shorter than 10 s gets one gravity, the mean of all its samples.

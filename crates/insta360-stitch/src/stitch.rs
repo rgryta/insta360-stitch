@@ -4,7 +4,7 @@ use crate::error::{invalid, unsupported, Result};
 use crate::fusion::{photo_fusion_maps, FusionMaps};
 use crate::lens::{blend_weight, column_angles, direction, row_angle, LensModel, RowMaps};
 use crate::math::apply;
-use crate::seamflow::SeamFlow;
+use crate::seamflow::{photo_scale, SeamFlow};
 
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
@@ -21,7 +21,7 @@ pub struct Image<'a> {
 
 /// Checks the layout of a raw photo. The two fisheye circles are side by side, and each lens crop is `height` x `height`.
 pub fn check_photo_layout(width: usize, height: usize) -> Result<()> {
-    if height == 0 || width != 2 * height {
+    if height == 0 || height.checked_mul(2) != Some(width) {
         return unsupported(format!("unexpected .insp layout {width}x{height}"));
     }
     Ok(())
@@ -80,7 +80,8 @@ fn photo_fusion(source: &Image, model: &LensModel, flow: Option<&SeamFlow>) -> O
         let lens = match flow {
             Some(flow) => flow.lens_maps(),
             None => {
-                table = crate::seamflow::grid_table(model, source.height as f64);
+                let size = source.height as f64;
+                table = crate::seamflow::grid_table(model, size, photo_scale(size));
                 &table
             }
         };

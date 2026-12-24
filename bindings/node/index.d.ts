@@ -37,7 +37,7 @@ export interface VideoMaps {
  * It also moves the `moov` box to the start, the same as ffmpeg `-movflags +faststart`.
  * Give ffmpeg an output without `+faststart`, then use this function. `output` must be a different file.
  * The function writes a temporary file next to `output` and renames it. Thus, after an error, `output` did not change.
- * It refuses a fragmented MP4 file.
+ * It refuses a fragmented MP4 file. It also refuses a file a little smaller than 4 GB with 32-bit data offsets.
  */
 export declare function addSphericalMetadata(input: string, output: string): Promise<void>
 /**

@@ -208,13 +208,19 @@ fn add_metadata(moov: &mut Vec<u8>) -> Result<bool> {
     if entry.size < entry.header + 78 {
         return unsupported("the video sample entry is too short");
     }
-    if children(moov, &entry, 78)?
-        .iter()
-        .any(|item| &item.kind == b"sv3d")
-    {
+    // Some files have 4 or more zero bytes after the last child box, and a reader stops at them: the new boxes go before
+    // them, not at the end of the entry.
+    let items: Vec<Item> = children(moov, &entry, 78)?
+        .into_iter()
+        .take_while(|item| moov[item.start as usize..][..4] != [0; 4])
+        .collect();
+    if items.iter().any(|item| &item.kind == b"sv3d") {
         return Ok(false);
     }
-    insert(moov, &path.boxes, entry.end() as usize, &v2_boxes())?;
+    let end = items
+        .last()
+        .map_or(entry.start + entry.header + 78, Item::end);
+    insert(moov, &path.boxes, end as usize, &v2_boxes())?;
     // The video track is now larger: read the path again, then add the V1 box at the end of the track.
     let path = video_path(moov)?.unwrap();
     let has_v1 = children(moov, &path.trak, 0)?.iter().any(|item| {
@@ -281,7 +287,9 @@ fn move_chunk_offsets(moov: &mut [u8], map: impl Fn(u64) -> Result<u64>) -> Resu
     Ok(())
 }
 
-fn top_level<R: Read + Seek>(input: &mut R) -> Result<Vec<Item>> {
+/// The boxes of the file, up to the first box of the type `last` (`None`: all). The bytes after that box can be other
+/// data, for example a raw trailer.
+fn top_level<R: Read + Seek>(input: &mut R, last: Option<&[u8; 4]>) -> Result<Vec<Item>> {
     let size = input.seek(SeekFrom::End(0))?;
     let mut items = Vec::new();
     let mut at = 0u64;
@@ -311,6 +319,9 @@ fn top_level<R: Read + Seek>(input: &mut R) -> Result<Vec<Item>> {
             header,
             kind,
         });
+        if last == Some(&kind) {
+            break;
+        }
         at += box_size;
     }
     Ok(items)
@@ -323,7 +334,8 @@ const MAX_SAMPLES: u64 = 120 * 86_400;
 /// frame that the camera did not write shows as a longer step. `None` if the file has no video track with these
 /// boxes. The function reads only the `moov` box.
 pub fn video_sample_times<R: Read + Seek>(input: &mut R) -> Result<Option<Vec<f64>>> {
-    let Some(moov_item) = top_level(input)?.into_iter().find(|i| &i.kind == b"moov") else {
+    let items = top_level(input, Some(b"moov"))?;
+    let Some(moov_item) = items.last().filter(|i| &i.kind == b"moov") else {
         return Ok(None);
     };
     if moov_item.size > MAX_MOOV_BYTES {
@@ -379,9 +391,10 @@ pub fn video_sample_times<R: Read + Seek>(input: &mut R) -> Result<Option<Vec<f6
 /// Copies the MP4 file `input` to `output` and adds the 360 video metadata.
 /// The output has `ftyp`, then `moov`, then the other boxes, thus a player can start before the full download.
 /// If the input already has the metadata, the function only puts `moov` first.
-/// It refuses a fragmented MP4 file, because it does not move the data offsets in the fragments.
+/// It refuses a fragmented MP4 file, because it does not move the data offsets in the fragments. It also refuses a file
+/// a little smaller than 4 GB with 32-bit data offsets: the offsets become too large when `moov` moves to the start.
 pub fn write_spherical_mp4<R: Read + Seek, W: Write>(input: &mut R, output: &mut W) -> Result<()> {
-    let items = top_level(input)?;
+    let items = top_level(input, None)?;
     let (Some(ftyp), true) = (
         items.first().copied(),
         items.first().is_some_and(|item| &item.kind == b"ftyp"),

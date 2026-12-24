@@ -47,7 +47,8 @@ Insta360 Studio.
    the optical flow between the two strips in each direction (DIS, ported from OpenCV, with the
    Insta360 changes: masks, flow limits and weights for rows of low texture). In the band of 82 to
    98 degrees from the axis of lens 0, each lens then moves its samples toward the other lens, so
-   that the two lenses agree at the centre of the seam. A video uses the same flow for each frame,
+   that the two lenses agree at the centre of the seam. A video uses this flow for each frame (with a
+   very small difference in the scale of the strips, see [Cameras](cameras.md)),
    with the mean of the flows of the frames t - 2 to t + 2 for frame t. Studio does the same with a
    neural flow for videos and for photos smaller than 7681 pixels (the 18 MP mode). For a video, the
    library has a neural network of its own (`--seam-model builtin`), and you can supply your own as an

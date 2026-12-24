@@ -124,7 +124,8 @@ def add_spherical_metadata(input: str | PathLike[str], output: str | PathLike[st
     It also moves the ``moov`` box to the start, the same as ffmpeg ``-movflags +faststart``.
     Give ffmpeg an output without ``+faststart``, then use this function. ``output`` must be a different file.
     The function writes a temporary file next to ``output`` and renames it. Thus, after an error, ``output`` did not change.
-    It raises ``UnsupportedError`` for a fragmented MP4 file. This function releases the GIL.
+    It raises ``UnsupportedError`` for a fragmented MP4 file, and for a file a little smaller than 4 GB with 32-bit data
+    offsets. This function releases the GIL.
     """
 
 def camera_utc_offset_minutes(local_time: str, utc_unix_seconds: int) -> int | None:

@@ -431,8 +431,13 @@ make sure that the output folder has space for approximately two times the size 
 
 ### Errors
 
-If a part of the recording is damaged (for example, a copy that did not finish), the output has only the frames that
-ffmpeg can decode. The CLI then ends with an error that gives the number of these frames.
+If a part of the recording is damaged, the output has all the frames and stays in step with the audio. A damaged frame
+shows the nearest good picture. The CLI then ends with an error that gives a frame shortly before the damage. If the end of
+the recording is not there (for example, a copy that did not finish), the output has only the frames before it, and the
+error gives the number of these frames. ffmpeg cannot see all damage: a few wrong bytes in a picture of an HEVC recording
+can give wrong pictures without an error.
+
+If the camera did not write a frame, the output repeats the frame before it. This is not an error.
 
 If the CLI cannot move the finished video to the output (for example, another program has the output file open), the
 video stays in the temporary folder next to the output. The error gives its path.
