@@ -60,10 +60,15 @@ impl GpuStitcher {
     /// The photo stitch on the fastest GPU. The error is [`crate::Error::Unsupported`] with the reason when there is
     /// no GPU for it (also when the environment variable `INSTA360_STITCH_NO_GPU` is set): then use the processor.
     pub fn new() -> Result<GpuStitcher> {
+        Self::start().map_err(|fail| crate::Error::Unsupported(fail.to_string()))
+    }
+
+    /// As [`GpuStitcher::new`], with the kind of the error.
+    pub(crate) fn start() -> std::result::Result<GpuStitcher, Fail> {
         if std::env::var_os("INSTA360_STITCH_NO_GPU").is_some() {
-            return unsupported("INSTA360_STITCH_NO_GPU is set");
+            return Err(Fail::Unavailable("INSTA360_STITCH_NO_GPU is set".into()));
         }
-        Self::with(false).map_err(|fail| crate::Error::Unsupported(fail.to_string()))
+        Self::with(false)
     }
 
     /// A GPU that is a processor (a software adapter) is used only if `software`.
@@ -270,9 +275,16 @@ fn upload_rows(row: usize) -> usize {
 }
 
 impl GpuPhoto<'_> {
+    /// Loses the device, as a reset of the driver does.
+    #[cfg(test)]
+    pub(crate) fn lose_device(&self) {
+        self.stitcher.device.destroy();
+    }
+
     /// Stitches the rows `first_row..first_row + n` into `out`, as [`crate::stitch_photo_band_with`]. `out` must
-    /// contain exactly n full rows, with the channels of the source.
-    pub fn stitch_band(&self, first_row: usize, out: &mut [u8]) -> Result<()> {
+    /// contain exactly n full rows, with the channels of the source. The calls share the buffers of the photo, thus
+    /// only one can run (`&mut self`).
+    pub fn stitch_band(&mut self, first_row: usize, out: &mut [u8]) -> Result<()> {
         let row_len = self.width * self.channels;
         if !out.len().is_multiple_of(row_len)
             || first_row
@@ -498,7 +510,7 @@ mod tests {
             assert!(fusion.gain.iter().flatten().flatten().any(|&g| g != 1.0));
             let mut cpu = vec![0u8; data.len()];
             stitch_photo_band_with(&source, &model, &seam, 0, &mut cpu).unwrap();
-            let photo = gpu.upload(&source, &model, &seam).unwrap();
+            let mut photo = gpu.upload(&source, &model, &seam).unwrap();
             let mut on_gpu = vec![0u8; data.len()];
             photo.stitch_band(0, &mut on_gpu).unwrap();
             // A band in the middle gives the same rows as the full photo.
@@ -535,7 +547,7 @@ mod tests {
                 ..source
             };
             let mut stitched = vec![0u8; rgba.data.len()];
-            let photo = gpu.upload(&rgba, &model, &seam).unwrap();
+            let mut photo = gpu.upload(&rgba, &model, &seam).unwrap();
             photo.stitch_band(0, &mut stitched).unwrap();
             assert!(stitched
                 .as_chunks::<4>()

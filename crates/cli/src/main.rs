@@ -459,7 +459,7 @@ impl<'a> Rows<'a> {
         width: usize,
         height: usize,
         band_rows: usize,
-        stitch: impl Fn(usize, &mut [u8]) -> insta360_stitch::Result<()> + Send + 'scope,
+        mut stitch: impl FnMut(usize, &mut [u8]) -> insta360_stitch::Result<()> + Send + 'scope,
     ) -> Self {
         // One band in the channel, one band in the encoder and one band in the stitch: the stitch and the encode
         // run at the same time.
@@ -790,7 +790,7 @@ fn photo(
             ))
         });
         match on_gpu {
-            Ok((gpu, photo)) => {
+            Ok((gpu, mut photo)) => {
                 eprintln!("insta360-stitch: photo stitch on the GPU ({})", gpu.name());
                 // The GPU has the photo: release it on the processor.
                 // shortcut: a GPU error after this point stops the photo (the decoded photo is freed); use --gpu off.
