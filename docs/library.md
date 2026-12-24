@@ -85,6 +85,9 @@ width is `2 * lensWidth`. Give the planes to ffmpeg as raw inputs with `FFMPEG_F
 start. `addSphericalMetadata` refuses a fragmented MP4 file (`-movflags frag_keyframe`). It writes a
 temporary file next to the output and renames it. Thus, after an error, the output did not change.
 
+Do not change or transfer the input buffer of `stitchPhoto`, `stitchPhotoBand` or `Denoiser.push` until the promise is
+done: they read the buffer without a copy.
+
 Each stitch uses one thread of the libuv thread pool until it is complete. The pool has 4 threads.
 To make it larger, set `UV_THREADPOOL_SIZE`.
 

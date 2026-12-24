@@ -74,6 +74,8 @@ jobs:
           node-version: 20
       - run: npm ci
       - run: npm run build
+      # The build makes these two files again: the committed files must be the same.
+      - run: git diff --exit-code index.js index.d.ts
       - run: npm test
 
   python:

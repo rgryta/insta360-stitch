@@ -10,6 +10,13 @@ use insta360_stitch as core;
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 
+/// See `keep_library_loaded`.
+#[cfg(windows)]
+#[napi::module_init]
+fn keep_loaded() {
+    core::keep_library_loaded();
+}
+
 /// Runs `f`. If it panics, the panic becomes a JS error. Without this, a panic stops the Node.js process.
 fn guarded<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
@@ -172,6 +179,7 @@ impl Insta360File {
 
     /// Stitches the decoded raw pixels of the photo into an equirectangular image.
     /// The two lenses are side by side (`width = 2 * height`). The output has the same size and channels.
+    /// Do not change or transfer `raw` until the promise is done: the stitch reads it without a copy.
     #[napi(ts_return_type = "Promise<Buffer>")]
     pub fn stitch_photo(
         &self,
@@ -193,6 +201,7 @@ impl Insta360File {
     /// Stitches only the output rows `firstRow` to `firstRow + rows - 1` of the photo.
     /// Use it to stitch a photo in parts, for example to show progress or to limit memory.
     /// The arguments `raw`, `width`, `height` and `channels` are the same as for `stitchPhoto`.
+    /// Do not change or transfer `raw` until the promise is done: the stitch reads it without a copy.
     #[napi(ts_return_type = "Promise<Buffer>")]
     #[allow(clippy::too_many_arguments)]
     pub fn stitch_photo_band(
@@ -517,6 +526,7 @@ impl Denoiser {
 
     /// Adds the next frame. The promise gives the filtered frame when one is ready, else null.
     /// Await each call before the next: a call during another call is an error.
+    /// Do not change or transfer `frame` until the promise is done: the denoiser reads it without a copy.
     #[napi(ts_return_type = "Promise<Buffer | null>")]
     pub fn push(&self, frame: Buffer) -> Result<AsyncTask<DenoiseStep>> {
         Ok(AsyncTask::new(DenoiseStep {

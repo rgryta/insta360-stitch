@@ -141,25 +141,14 @@ fn optional_string<'local>(
     })
 }
 
-/// Keeps the library in memory until the process ends. The JVM releases the library after the garbage collector finds
-/// its class loader (a hot reload in a server). But the worker threads of the stitch run until the process ends: Windows
-/// then removes the code that they run, and the process crashes.
+/// See `keep_library_loaded`.
 #[cfg(windows)]
 #[unsafe(no_mangle)]
 pub extern "system" fn JNI_OnLoad(
     _vm: *mut jni::sys::JavaVM,
     _reserved: *mut std::ffi::c_void,
 ) -> jint {
-    use std::ffi::c_void;
-    const PIN: u32 = 1;
-    const FROM_ADDRESS: u32 = 4;
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetModuleHandleExW(flags: u32, address: *const c_void, module: *mut *mut c_void) -> i32;
-    }
-    let mut module = std::ptr::null_mut();
-    // SAFETY: the address is in this library, and `module` is a valid output.
-    unsafe { GetModuleHandleExW(PIN | FROM_ADDRESS, JNI_OnLoad as *const c_void, &mut module) };
+    insta360_stitch::keep_library_loaded();
     jni::sys::JNI_VERSION_1_8
 }
 

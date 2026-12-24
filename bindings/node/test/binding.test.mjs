@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-const { Insta360File, Denoiser, FFMPEG_FILTER, addSphericalMetadata, cameraUtcOffsetMinutes } = createRequire(import.meta.url)(
+const require = createRequire(import.meta.url);
+const { Insta360File, Denoiser, FFMPEG_FILTER, addSphericalMetadata, cameraUtcOffsetMinutes } = require(
   // The release check sets this to an installed package. Then the tests check what a user gets from npm.
   process.env.INSTA360_STITCH_MODULE ?? '../index.js',
 );
@@ -280,4 +282,23 @@ test('reads the preview of a real file', { skip: !fixtures && 'set INSTA360_FIXT
   assert.equal(file.offsetState, 0);
   const { width, height, rgb } = await file.preview();
   assert.equal(rgb.length, width * height * 3);
+});
+
+// Node.js unloads a native module after the last Worker that loaded it ends. The threads of the stitch then run code that
+// is not there, and the process crashes at a random time. Windows cannot delete a library that is loaded: that is the check.
+test('the module stays loaded after its last worker ends', { skip: process.platform !== 'win32' && 'Windows only' }, () => {
+  const folder = mkdtempSync(join(tmpdir(), 'insta360-worker-'));
+  const copy = join(folder, 'copy.node');
+  copyFileSync(Object.keys(require.cache).find((path) => path.endsWith('.node')), copy);
+  const script = `
+    const { Worker } = require('node:worker_threads');
+    const worker = new Worker('require(require("node:worker_threads").workerData)', { eval: true, workerData: process.argv[1] });
+    worker.on('exit', (code) => {
+      let state = 'unloaded';
+      try { require('node:fs').unlinkSync(process.argv[1]); } catch { state = 'loaded'; }
+      console.log(code, state);
+    });`;
+  const { stdout, stderr } = spawnSync(process.execPath, ['-e', script, copy], { encoding: 'utf8' });
+  rmSync(folder, { recursive: true });
+  assert.equal(stdout.trim(), '0 loaded', stderr);
 });
