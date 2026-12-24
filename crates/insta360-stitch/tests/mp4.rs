@@ -221,6 +221,33 @@ fn adds_only_the_v2_boxes_to_a_file_with_v1_metadata() {
 }
 
 #[test]
+fn players_find_the_v2_boxes_in_a_sample_entry_that_ends_with_zero_bytes() {
+    // Some writers end the list of child boxes with a 32-bit 0. 8 zero bytes look like a box with the size 0.
+    for zeros in [4, 8] {
+        let mut file = mp4();
+        let end = file.windows(4).position(|w| w == b"avcC").unwrap() + 4 + 3;
+        file.splice(end..end, vec![0; zeros]);
+        // The video track is the first track, thus the first box of each type is the correct one.
+        for kind in [
+            b"avc1", b"stsd", b"stbl", b"minf", b"mdia", b"trak", b"moov",
+        ] {
+            grow(&mut file, kind, zeros as u32);
+        }
+        let out = rewrite(file).unwrap();
+        assert_eq!(count(&out, b"sv3d"), 1, "{zeros}");
+        // The second run finds the boxes: it changes nothing.
+        assert!(rewrite(out.clone()).unwrap() == out, "{zeros}");
+    }
+}
+
+/// Adds `bytes` to the size of the first box with this type.
+fn grow(file: &mut [u8], kind: &[u8; 4], bytes: u32) {
+    let at = file.windows(4).position(|w| w == kind).unwrap() - 4;
+    let size = u32::from_be_bytes(file[at..at + 4].try_into().unwrap()) + bytes;
+    file[at..at + 4].copy_from_slice(&size.to_be_bytes());
+}
+
+#[test]
 fn writes_the_real_size_of_a_tagged_moov_with_size_zero() {
     // Make a tagged file with the order ftyp, mdat, moov. The moov has size 0 ("to the end of the file").
     let tagged = rewrite(mp4()).unwrap();
