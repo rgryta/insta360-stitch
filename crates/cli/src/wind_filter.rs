@@ -43,26 +43,7 @@ pub fn filter(
         return Ok(false);
     }
     let started = std::time::Instant::now();
-    let mut decoder = Command::new(ffmpeg)
-        .args(["-v", "error", "-nostdin"])
-        .args(range)
-        .arg("-i")
-        .arg(ffmpeg_file(input))
-        // A raw stream has no timestamps: aresample fills a gap of the source audio with silence, thus the audio
-        // after it stays in sync with the video.
-        .args([
-            "-map",
-            "0:a:0",
-            "-af",
-            "aresample=async=1:first_pts=0",
-            "-ac",
-        ])
-        .arg(CHANNELS.to_string())
-        .arg("-ar")
-        .arg(SAMPLE_RATE.to_string())
-        .args(["-f", "f32le", "pipe:1"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
+    let mut decoder = decoder_command(ffmpeg, input, range)
         .spawn()
         .map_err(|e| format!("cannot start {ffmpeg}: {e}"))?;
     let samples = match decoder
@@ -90,4 +71,79 @@ pub fn filter(
         );
     }
     Ok(samples > 0)
+}
+
+/// The decoder of the audio: raw f32le stereo at 48 kHz.
+fn decoder_command(ffmpeg: &str, input: &Path, range: &[String]) -> Command {
+    let mut command = Command::new(ffmpeg);
+    command
+        .args(["-v", "error", "-nostdin"])
+        .args(range)
+        .arg("-i")
+        .arg(ffmpeg_file(input))
+        // A raw stream has no timestamps: aresample fills a gap of the source audio with silence, thus the audio
+        // after it stays in sync with the video. The default does that only from 0.1 s.
+        .args([
+            "-map",
+            "0:a:0",
+            "-af",
+            "aresample=async=1:min_hard_comp=0.01:first_pts=0",
+            "-ac",
+        ])
+        .arg(CHANNELS.to_string())
+        .arg("-ar")
+        .arg(SAMPLE_RATE.to_string())
+        .args(["-f", "f32le", "pipe:1"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped());
+    command
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_short_gap_in_the_audio_does_not_move_the_sound_after_it() {
+        // A click each second. The recording has no AAC packets from 3.41 s to 3.50 s.
+        let folder = std::env::temp_dir().join(format!("insta360-gap-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = |name: &str| folder.join(name);
+        let ffmpeg = |args: &[&str], output: &Path| {
+            Command::new("ffmpeg")
+                .args(["-v", "error", "-y"])
+                .args(args)
+                .arg(output)
+                .status()
+        };
+        let clicks = "aevalsrc='if(lt(mod(t,1),0.002),0.8,0)':s=48000:d=6";
+        let whole = file("whole.mp4");
+        let made = ffmpeg(&["-f", "lavfi", "-i", clicks, "-c:a", "aac"], &whole);
+        if !made.is_ok_and(|status| status.success()) {
+            eprintln!("no ffmpeg: the test did not run");
+            std::fs::remove_dir_all(&folder).unwrap();
+            return;
+        }
+        let gap = file("gap.mp4");
+        let drop = "noise=drop='between(n,160,163)'";
+        let input = whole.to_str().unwrap();
+        let made = ffmpeg(&["-i", input, "-c", "copy", "-bsf:a", drop], &gap);
+        assert!(made.unwrap().success());
+        let click = |input: &Path| {
+            let out = decoder_command("ffmpeg", input, &[]).output().unwrap();
+            assert!(out.status.success());
+            let samples = out
+                .stdout
+                .as_chunks()
+                .0
+                .iter()
+                .map(|&s| f32::from_le_bytes(s));
+            let from = (3.8 * SAMPLE_RATE as f64) as usize * CHANNELS;
+            let after = samples.skip(from).position(|s| s.abs() > 0.2).unwrap();
+            (from + after) as f64 / (CHANNELS * SAMPLE_RATE) as f64
+        };
+        let (want, got) = (click(&whole), click(&gap));
+        assert!((want - got).abs() < 0.01, "{got} s, not {want} s");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 }
