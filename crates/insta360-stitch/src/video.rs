@@ -307,7 +307,9 @@ impl FrameStitcher {
     /// The seam strips. `None` for a model without the Studio blend.
     pub(crate) fn strips(&self) -> Option<&Strips> {
         self.strips
-            .get_or_init(|| Strips::new(&self.model, self.lens_size as f64, self.geometry()))
+            .get_or_init(|| {
+                Strips::with_scale(&self.model, self.lens_size as f64, 1.0, self.geometry())
+            })
             .as_ref()
     }
 
@@ -883,6 +885,22 @@ mod tests {
         assert!(!text(&flow).contains("NaN") && !text(&flow).contains("inf"));
         // The same frame gives the same flow.
         assert_eq!(text(&flow), text(&stitch(&frames).0));
+    }
+
+    #[test]
+    fn the_strips_of_a_video_use_the_lens_positions_without_the_factor_of_a_photo() {
+        let (frames, _) = textured_frame();
+        let size = frames.lens_size;
+        let at = |strips: &Strips| {
+            // The brightness of a render pixel is the lens row: it shows the position of the sample.
+            let row = |_: usize, y: usize| (y * 255 / size) as u8;
+            format!("{:?}", strips.render(row))
+        };
+        let new = |scale| Strips::with_scale(&frames.model, size as f64, scale, Geometry::DIS);
+        let video = at(frames.strips().unwrap());
+        assert_eq!(video, at(&new(1.0).unwrap()));
+        let photo = Strips::new(&frames.model, size as f64, Geometry::DIS).unwrap();
+        assert_ne!(video, at(&photo));
     }
 
     #[cfg(feature = "seam-model")]
