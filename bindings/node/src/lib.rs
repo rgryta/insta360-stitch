@@ -62,6 +62,12 @@ impl Input {
     }
 }
 
+/// A JS buffer that takes `bytes` without a copy. The `Buffer` of napi-rs never frees the bytes when the environment (a
+/// Worker) ended during the call.
+fn output_buffer(env: Env, bytes: Vec<u8>) -> Result<JsBuffer> {
+    Ok(env.create_buffer_with_data(bytes)?.into_raw())
+}
+
 /// A width and a height in pixels.
 #[napi(object)]
 pub struct Size {
@@ -394,7 +400,7 @@ pub struct StitchPhoto {
 
 impl Task for StitchPhoto {
     type Output = Vec<u8>;
-    type JsValue = Buffer;
+    type JsValue = JsBuffer;
 
     fn compute(&mut self) -> Result<Self::Output> {
         guarded(|| {
@@ -416,8 +422,8 @@ impl Task for StitchPhoto {
         })
     }
 
-    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
-        Ok(output.into())
+    fn resolve(&mut self, env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        output_buffer(env, output)
     }
 
     fn finally(&mut self, env: Env) -> Result<()> {
@@ -607,7 +613,7 @@ pub struct DenoiseStep {
 
 impl Task for DenoiseStep {
     type Output = Option<Vec<u8>>;
-    type JsValue = Option<Buffer>;
+    type JsValue = Option<JsBuffer>;
 
     fn compute(&mut self) -> Result<Self::Output> {
         guarded(|| {
@@ -622,8 +628,8 @@ impl Task for DenoiseStep {
         })
     }
 
-    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
-        Ok(output.map(Buffer::from))
+    fn resolve(&mut self, env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        output.map(|frame| output_buffer(env, frame)).transpose()
     }
 
     fn finally(&mut self, env: Env) -> Result<()> {

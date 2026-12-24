@@ -333,3 +333,35 @@ test('a worker does not keep the frames after the first worker ends', () => {
   // `again` can still be there.
   assert.ok(Number(stdout.trim() || NaN) <= 2, `${stdout.trim()} frames are left ${stderr}`);
 });
+
+test('a worker that ends during a call does not keep the output', () => {
+  const module = Object.keys(require.cache).find((path) => path.endsWith('.node'));
+  const script = `
+    const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
+    const [width, height] = [4096, 2048];
+    if (isMainThread) (async () => {
+      const [, script, module, photo] = process.argv;
+      require(module);
+      const run = () => new Promise((done) => {
+        const worker = new Worker(script, { eval: true, workerData: { module, photo } });
+        worker.on('message', () => worker.terminate()).on('exit', done);
+      });
+      await run();
+      const before = process.memoryUsage().rss;
+      for (let i = 0; i < 6; i++) await run();
+      console.log((process.memoryUsage().rss - before) / (width * height * 3));
+    })(); else (async () => {
+      const file = await require(workerData.module).Insta360File.open(workerData.photo, 'off');
+      const stitched = file.stitchPhoto(Buffer.alloc(width * height * 3), width, height, 3);
+      parentPort.postMessage('started');
+      await stitched;
+    })();`;
+  const photo = syntheticX5();
+  const { stdout, stderr } = spawnSync(process.execPath, ['-e', script, script, module, photo], {
+    encoding: 'utf8',
+    // Without this, glibc keeps released memory for each thread, and the test cannot see the difference.
+    env: { ...process.env, MALLOC_ARENA_MAX: '1' },
+  });
+  const outputs = Number(stdout.trim() || NaN);
+  assert.ok(outputs < 3, `${outputs} of 6 outputs are left ${stderr}`);
+});
