@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use insta360_stitch as core;
 use napi::bindgen_prelude::*;
+use napi::{JsBuffer, NapiRaw, Ref};
 use napi_derive::napi;
 
 /// See `keep_library_loaded`.
@@ -27,6 +28,38 @@ fn guarded<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
 /// "unsupported" means that the library cannot stitch the file. "i/o error" means that a retry can help.
 fn to_js(error: core::Error) -> Error {
     Error::from_reason(error.to_string())
+}
+
+/// The bytes of a JS buffer, without a copy. The `Buffer` of napi-rs is not freed after the first environment (for
+/// example, a Worker) that loaded the module has ended. `free` lets the garbage collector take the buffer.
+struct Input {
+    data: *const u8,
+    len: usize,
+    reference: Ref<()>,
+}
+
+// SAFETY: the reference keeps the bytes in memory, and only `free` uses it, on the JS thread.
+unsafe impl Send for Input {}
+
+impl Input {
+    fn new(env: Env, buffer: JsBuffer) -> Result<Input> {
+        // SAFETY: the environment and the value are from the same call.
+        let bytes = unsafe { BufferSlice::from_napi_value(env.raw(), buffer.raw())? };
+        Ok(Input {
+            data: bytes.as_ptr(),
+            len: bytes.len(),
+            reference: env.create_reference(buffer)?,
+        })
+    }
+
+    fn bytes(&self) -> &[u8] {
+        // SAFETY: see `Send`. The docs tell the caller not to change or transfer the buffer.
+        unsafe { std::slice::from_raw_parts(self.data, self.len) }
+    }
+
+    fn free(&mut self, env: Env) -> Result<()> {
+        self.reference.unref(env).map(drop)
+    }
 }
 
 /// A width and a height in pixels.
@@ -183,19 +216,20 @@ impl Insta360File {
     #[napi(ts_return_type = "Promise<Buffer>")]
     pub fn stitch_photo(
         &self,
-        raw: Buffer,
+        env: Env,
+        raw: JsBuffer,
         width: u32,
         height: u32,
         channels: u32,
-    ) -> AsyncTask<StitchPhoto> {
-        AsyncTask::new(StitchPhoto {
+    ) -> Result<AsyncTask<StitchPhoto>> {
+        Ok(AsyncTask::new(StitchPhoto {
             stitcher: self.stitcher.clone(),
-            raw,
+            raw: Input::new(env, raw)?,
             width,
             height,
             channels,
             band: None,
-        })
+        }))
     }
 
     /// Stitches only the output rows `firstRow` to `firstRow + rows - 1` of the photo.
@@ -206,21 +240,22 @@ impl Insta360File {
     #[allow(clippy::too_many_arguments)]
     pub fn stitch_photo_band(
         &self,
-        raw: Buffer,
+        env: Env,
+        raw: JsBuffer,
         width: u32,
         height: u32,
         channels: u32,
         first_row: u32,
         rows: u32,
-    ) -> AsyncTask<StitchPhoto> {
-        AsyncTask::new(StitchPhoto {
+    ) -> Result<AsyncTask<StitchPhoto>> {
+        Ok(AsyncTask::new(StitchPhoto {
             stitcher: self.stitcher.clone(),
-            raw,
+            raw: Input::new(env, raw)?,
             width,
             height,
             channels,
             band: Some((first_row, rows)),
-        })
+        }))
     }
 
     /// Makes the remap planes for a .insv file with lens streams of `lensWidth` x `lensHeight`.
@@ -349,7 +384,7 @@ impl Task for ReadPreview {
 
 pub struct StitchPhoto {
     stitcher: Arc<core::Stitcher>,
-    raw: Buffer,
+    raw: Input,
     width: u32,
     height: u32,
     channels: u32,
@@ -372,7 +407,7 @@ impl Task for StitchPhoto {
                 width,
                 height,
                 channels,
-                data: &self.raw,
+                data: self.raw.bytes(),
             };
             let band = self
                 .band
@@ -383,6 +418,10 @@ impl Task for StitchPhoto {
 
     fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
         Ok(output.into())
+    }
+
+    fn finally(&mut self, env: Env) -> Result<()> {
+        self.raw.free(env)
     }
 }
 
@@ -528,11 +567,13 @@ impl Denoiser {
     /// Await each call before the next: a call during another call is an error.
     /// Do not change or transfer `frame` until the promise is done: the denoiser reads it without a copy.
     #[napi(ts_return_type = "Promise<Buffer | null>")]
-    pub fn push(&self, frame: Buffer) -> Result<AsyncTask<DenoiseStep>> {
+    pub fn push(&self, env: Env, frame: JsBuffer) -> Result<AsyncTask<DenoiseStep>> {
+        // Before the input: an error must not leave a reference to the frame.
+        let busy = Busy::acquire(&self.busy)?;
         Ok(AsyncTask::new(DenoiseStep {
             denoiser: self.inner.clone(),
-            frame: Some(frame),
-            _busy: Busy::acquire(&self.busy)?,
+            frame: Some(Input::new(env, frame)?),
+            _busy: busy,
         }))
     }
 
@@ -560,7 +601,7 @@ impl Denoiser {
 pub struct DenoiseStep {
     denoiser: Arc<Mutex<Option<core::Denoiser>>>,
     /// The frame to push, or `None` for `finish`.
-    frame: Option<Buffer>,
+    frame: Option<Input>,
     _busy: Busy,
 }
 
@@ -576,13 +617,17 @@ impl Task for DenoiseStep {
             denoiser
                 .as_mut()
                 .ok_or_else(|| Error::from_reason("invalid argument: the denoiser is closed"))?
-                .step(self.frame.as_deref())
+                .step(self.frame.as_ref().map(Input::bytes))
                 .map_err(to_js)
         })
     }
 
     fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
         Ok(output.map(Buffer::from))
+    }
+
+    fn finally(&mut self, env: Env) -> Result<()> {
+        self.frame.as_mut().map_or(Ok(()), |frame| frame.free(env))
     }
 }
 

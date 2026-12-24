@@ -295,10 +295,41 @@ test('the module stays loaded after its last worker ends', { skip: process.platf
     const worker = new Worker('require(require("node:worker_threads").workerData)', { eval: true, workerData: process.argv[1] });
     worker.on('exit', (code) => {
       let state = 'unloaded';
-      try { require('node:fs').unlinkSync(process.argv[1]); } catch { state = 'loaded'; }
+      try { require('node:fs').unlinkSync(process.argv[1]); } catch (error) { state = error.code; }
       console.log(code, state);
     });`;
   const { stdout, stderr } = spawnSync(process.execPath, ['-e', script, copy], { encoding: 'utf8' });
-  rmSync(folder, { recursive: true });
-  assert.equal(stdout.trim(), '0 loaded', stderr);
+  assert.equal(stdout.trim(), '0 EPERM', stderr);
+  // Windows can keep the file for a moment after the process ends.
+  rmSync(folder, { recursive: true, maxRetries: 5 });
+});
+
+// napi-rs does not free its `Buffer` arguments after the first environment that loaded the module ends.
+test('a worker does not keep the frames after the first worker ends', () => {
+  const module = Object.keys(require.cache).find((path) => path.endsWith('.node'));
+  const script = `
+    const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
+    if (isMainThread) {
+      const run = (work) => new Promise((done) => new Worker(process.argv[1], {
+        eval: true, workerData: { script: process.argv[1], module: process.argv[2], work },
+      }).on('message', console.log).on('exit', done));
+      run(false).then(() => run(true));
+    } else (async () => {
+      const { Denoiser } = require(workerData.module);
+      if (!workerData.work) return;
+      require('node:v8').setFlagsFromString('--expose-gc');
+      const gc = require('node:vm').runInNewContext('gc');
+      const denoiser = new Denoiser(256, 128, 1, undefined, 'off');
+      for (let i = 0; i < 20; i++) await denoiser.push(Buffer.alloc(denoiser.frameBytes));
+      const again = Buffer.alloc(denoiser.frameBytes);
+      const first = denoiser.push(again);
+      try { denoiser.push(Buffer.alloc(denoiser.frameBytes)); } catch {}
+      await first;
+      denoiser.close();
+      for (let i = 0; i < 3; i++) { gc(); await new Promise((done) => setTimeout(done, 20)); }
+      parentPort.postMessage(Math.round(process.memoryUsage().arrayBuffers / denoiser.frameBytes));
+    })();`;
+  const { stdout, stderr } = spawnSync(process.execPath, ['-e', script, script, module], { encoding: 'utf8' });
+  // `again` can still be there.
+  assert.ok(Number(stdout.trim() || NaN) <= 2, `${stdout.trim()} frames are left ${stderr}`);
 });
