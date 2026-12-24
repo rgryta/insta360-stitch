@@ -153,6 +153,26 @@ impl PhotoKey {
     }
 }
 
+/// Keeps the library that contains this function in memory until the process ends. For the bindings: the JVM releases a
+/// library with its class loader (a hot reload in a server), and Node.js releases it when the last Worker that loaded
+/// it ends. But the worker threads of the stitch run until the process ends: Windows then removes the code that they
+/// run, and the process crashes.
+#[cfg(windows)]
+#[doc(hidden)]
+pub fn keep_library_loaded() {
+    use std::ffi::c_void;
+    const PIN: u32 = 1;
+    const FROM_ADDRESS: u32 = 4;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetModuleHandleExW(flags: u32, address: *const c_void, module: *mut *mut c_void) -> i32;
+    }
+    let address = keep_library_loaded as *const c_void;
+    let mut module = std::ptr::null_mut();
+    // SAFETY: the address is in this library, and `module` is a valid output.
+    unsafe { GetModuleHandleExW(PIN | FROM_ADDRESS, address, &mut module) };
+}
+
 /// The reason of an error without the "unsupported: " prefix.
 fn reason(error: Error) -> String {
     match error {

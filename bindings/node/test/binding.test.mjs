@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-const { Insta360File, Denoiser, FFMPEG_FILTER, addSphericalMetadata, cameraUtcOffsetMinutes } = createRequire(import.meta.url)(
+const require = createRequire(import.meta.url);
+const { Insta360File, Denoiser, FFMPEG_FILTER, addSphericalMetadata, cameraUtcOffsetMinutes } = require(
   // The release check sets this to an installed package. Then the tests check what a user gets from npm.
   process.env.INSTA360_STITCH_MODULE ?? '../index.js',
 );
@@ -280,4 +282,54 @@ test('reads the preview of a real file', { skip: !fixtures && 'set INSTA360_FIXT
   assert.equal(file.offsetState, 0);
   const { width, height, rgb } = await file.preview();
   assert.equal(rgb.length, width * height * 3);
+});
+
+// Node.js unloads a native module after the last Worker that loaded it ends. The threads of the stitch then run code that
+// is not there, and the process crashes at a random time. Windows cannot delete a library that is loaded: that is the check.
+test('the module stays loaded after its last worker ends', { skip: process.platform !== 'win32' && 'Windows only' }, () => {
+  const folder = mkdtempSync(join(tmpdir(), 'insta360-worker-'));
+  const copy = join(folder, 'copy.node');
+  copyFileSync(Object.keys(require.cache).find((path) => path.endsWith('.node')), copy);
+  const script = `
+    const { Worker } = require('node:worker_threads');
+    const worker = new Worker('require(require("node:worker_threads").workerData)', { eval: true, workerData: process.argv[1] });
+    worker.on('exit', (code) => {
+      let state = 'unloaded';
+      try { require('node:fs').unlinkSync(process.argv[1]); } catch (error) { state = error.code; }
+      console.log(code, state);
+    });`;
+  const { stdout, stderr } = spawnSync(process.execPath, ['-e', script, copy], { encoding: 'utf8' });
+  assert.equal(stdout.trim(), '0 EPERM', stderr);
+  // Windows can keep the file for a moment after the process ends.
+  rmSync(folder, { recursive: true, maxRetries: 5 });
+});
+
+// napi-rs does not free its `Buffer` arguments after the first environment that loaded the module ends.
+test('a worker does not keep the frames after the first worker ends', () => {
+  const module = Object.keys(require.cache).find((path) => path.endsWith('.node'));
+  const script = `
+    const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
+    if (isMainThread) {
+      const run = (work) => new Promise((done) => new Worker(process.argv[1], {
+        eval: true, workerData: { script: process.argv[1], module: process.argv[2], work },
+      }).on('message', console.log).on('exit', done));
+      run(false).then(() => run(true));
+    } else (async () => {
+      const { Denoiser } = require(workerData.module);
+      if (!workerData.work) return;
+      require('node:v8').setFlagsFromString('--expose-gc');
+      const gc = require('node:vm').runInNewContext('gc');
+      const denoiser = new Denoiser(256, 128, 1, undefined, 'off');
+      for (let i = 0; i < 20; i++) await denoiser.push(Buffer.alloc(denoiser.frameBytes));
+      const again = Buffer.alloc(denoiser.frameBytes);
+      const first = denoiser.push(again);
+      try { denoiser.push(Buffer.alloc(denoiser.frameBytes)); } catch {}
+      await first;
+      denoiser.close();
+      for (let i = 0; i < 3; i++) { gc(); await new Promise((done) => setTimeout(done, 20)); }
+      parentPort.postMessage(Math.round(process.memoryUsage().arrayBuffers / denoiser.frameBytes));
+    })();`;
+  const { stdout, stderr } = spawnSync(process.execPath, ['-e', script, script, module], { encoding: 'utf8' });
+  // `again` can still be there.
+  assert.ok(Number(stdout.trim() || NaN) <= 2, `${stdout.trim()} frames are left ${stderr}`);
 });
