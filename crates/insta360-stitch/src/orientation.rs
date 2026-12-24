@@ -82,23 +82,17 @@ pub fn filtfilt2(f: &Biquad, x: &[f64]) -> Vec<f64> {
 }
 
 /// Level orientation quaternions (frame 0 -> body) at `times`.
-/// The function gives `None` if the stream is shorter than the gravity window.
 pub struct GravityQuats {
     pub times: Vec<f64>,
     pub quats: Vec<Quat>,
 }
 
+/// Integrates the gyroscope and levels the result with the gravity in a window of 10 s. A stream that is shorter than the
+/// window gets one mean gravity. The function gives `None` for fewer than 2 samples, for inputs of different lengths, for
+/// a last time that is not after the first, for fewer than 7 samples that are longer than the window, and for a gravity
+/// that is not usable.
 pub fn box_gravity_quats(ts: &[f64], acc: &[Vec3], gyr: &[Vec3]) -> Option<GravityQuats> {
-    box_gravity_quats_window(ts, acc, gyr, GRAVITY_BOX_WINDOW_S)
-}
-
-/// The same as [`box_gravity_quats`], with a gravity window of `window_s` seconds.
-fn box_gravity_quats_window(
-    ts: &[f64],
-    acc: &[Vec3],
-    gyr: &[Vec3],
-    window_s: f64,
-) -> Option<GravityQuats> {
+    let window_s = GRAVITY_BOX_WINDOW_S;
     let n = ts.len();
     if n < 2 || acc.len() != n || gyr.len() != n {
         return None;
@@ -209,7 +203,7 @@ fn finite(m: Mat3) -> Result<Mat3> {
 }
 
 /// The levelled orientation of the camera over the IMU stream, and the levelling of the first sample.
-/// `sequence` is `None` if the stream is too short for the gravity window, or its gravity is not finite.
+/// `sequence` is `None` for the cases of [`box_gravity_quats`].
 struct Levelled {
     sequence: Option<GravityQuats>,
     /// The samples in the range of the sensor and in time order, for the sequence.
@@ -589,19 +583,8 @@ fn direction_lock(
         .collect::<Result<_>>()?;
     let headings = path_plan(&world);
     let smooth = smooth_headings(&headings, &times);
-    // Each frame turns about the vertical by the smoothed heading at its time (clamped to the samples).
-    for (frame, &t_us) in frames.iter_mut().zip(times_us) {
-        let t = t_us / 1e6;
-        let k = times
-            .partition_point(|&s| s <= t)
-            .saturating_sub(1)
-            .min(times.len() - 1);
-        let a = if k + 1 < times.len() {
-            let f = ((t - times[k]) / (times[k + 1] - times[k])).clamp(0.0, 1.0);
-            smooth[k] + f * wrap(smooth[k + 1] - smooth[k])
-        } else {
-            smooth[k]
-        };
+    // Each frame turns about the vertical by its smoothed heading.
+    for (frame, a) in frames.iter_mut().zip(smooth) {
         let (sa, ca) = (a + std::f64::consts::PI).sin_cos();
         let turn: Mat3 = [[ca, 0.0, sa], [0.0, 1.0, 0.0], [-sa, 0.0, ca]];
         *frame = mul(frame, &turn);

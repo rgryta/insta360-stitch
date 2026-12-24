@@ -82,7 +82,8 @@ For a video, `await file.videoMaps(lensWidth, lensHeight)` gives five planes. Th
 width is `2 * lensWidth`. Give the planes to ffmpeg as raw inputs with `FFMPEG_FILTER`. Then use
 `await addSphericalMetadata(ffmpegOutput, finalOutput)` to add the 360 video metadata. Do not use
 `-movflags +faststart` in ffmpeg, because `addSphericalMetadata` also moves the `moov` box to the
-start. `addSphericalMetadata` refuses a fragmented MP4 file (`-movflags frag_keyframe`). It writes a
+start. `addSphericalMetadata` refuses a fragmented MP4 file (`-movflags frag_keyframe`), and a file a little smaller than
+4 GB with 32-bit data offsets. It writes a
 temporary file next to the output and renames it. Thus, after an error, the output did not change.
 
 Do not change or transfer the input buffer of `stitchPhoto`, `stitchPhotoBand` or `Denoiser.push` until the promise is

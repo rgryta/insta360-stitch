@@ -21,7 +21,7 @@ pub struct Image<'a> {
 
 /// Checks the layout of a raw photo. The two fisheye circles are side by side, and each lens crop is `height` x `height`.
 pub fn check_photo_layout(width: usize, height: usize) -> Result<()> {
-    if height == 0 || width != 2 * height {
+    if height == 0 || height.checked_mul(2) != Some(width) {
         return unsupported(format!("unexpected .insp layout {width}x{height}"));
     }
     Ok(())
