@@ -1056,8 +1056,8 @@ fn camera_trim(
         return (start, end);
     }
     (
-        start.or((trim_ms[0] > 0).then(|| first as f64 / fps)),
-        end.or((trim_ms[1] > 0).then(|| last as f64 / fps)),
+        start.or((trim_ms[0] > 0).then_some(first as f64 / fps)),
+        end.or((trim_ms[1] > 0).then_some(last as f64 / fps)),
     )
 }
 
