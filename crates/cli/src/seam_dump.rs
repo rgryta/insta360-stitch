@@ -250,7 +250,7 @@ pub fn seam_dump(
             "belt_frames": belt_frames,
             "guard": guard,
             "flow_source": flow_source,
-            "flow_ms": dump.flows.then(|| 1000.0 * flow_seconds / dumped.len() as f64),
+            "flow_ms": dump.flows.then_some(1000.0 * flow_seconds / dumped.len() as f64),
         });
         std::fs::write(work.join("meta.json"), serde_json::to_vec_pretty(&meta)?)?;
         Ok(std::fs::rename(&work, out)?)
