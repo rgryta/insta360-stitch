@@ -307,7 +307,9 @@ impl FrameStitcher {
     /// The seam strips. `None` for a model without the Studio blend.
     pub(crate) fn strips(&self) -> Option<&Strips> {
         self.strips
-            .get_or_init(|| Strips::new(&self.model, self.lens_size as f64, self.geometry()))
+            .get_or_init(|| {
+                Strips::with_scale(&self.model, self.lens_size as f64, 1.0, self.geometry())
+            })
             .as_ref()
     }
 
@@ -833,13 +835,11 @@ mod tests {
     }
 
     /// A stitcher for the `x5_like` model with the Studio blend, and one input frame with a texture.
-    #[cfg(feature = "seam-model")]
     fn textured_frame() -> (FrameStitcher, Vec<u8>) {
         textured_frame_with(false)
     }
 
     /// As `textured_frame`, with or without the lens guard.
-    #[cfg(feature = "seam-model")]
     fn textured_frame_with(guard: bool) -> (FrameStitcher, Vec<u8>) {
         let size = 256;
         let model = x5_like(size as f64).with_blend(size as f64, guard);
@@ -883,6 +883,60 @@ mod tests {
         assert!(!text(&flow).contains("NaN") && !text(&flow).contains("inf"));
         // The same frame gives the same flow.
         assert_eq!(text(&flow), text(&stitch(&frames).0));
+    }
+
+    #[test]
+    fn the_strips_of_a_video_use_the_lens_positions_without_the_factor_of_a_photo() {
+        let (frames, _) = textured_frame();
+        let size = frames.lens_size;
+        let at = |strips: &Strips| {
+            // The brightness of a render pixel is the lens row: it shows the position of the sample.
+            let row = |_: usize, y: usize| (y * 255 / size) as u8;
+            format!("{:?}", strips.render(row))
+        };
+        let new = |scale| Strips::with_scale(&frames.model, size as f64, scale, Geometry::DIS);
+        let video = at(frames.strips().unwrap());
+        assert_eq!(video, at(&new(1.0).unwrap()));
+        let photo = Strips::new(&frames.model, size as f64, Geometry::DIS).unwrap();
+        assert_ne!(video, at(&photo));
+    }
+
+    #[test]
+    fn with_the_strips_of_a_photo_a_frame_is_the_same_as_the_photo_stitch_also_at_the_seam() {
+        let (mut frames, src) = textured_frame();
+        let (size, w) = (frames.lens_size, 2 * frames.lens_size);
+        let photo: Vec<u8> = (0..w * size)
+            .map(|k| src[(k % w / size * size + k / w) * size + k % size])
+            .collect();
+        let source = crate::Image {
+            width: w,
+            height: size,
+            channels: 1,
+            data: &photo,
+        };
+        let rotation = rotate_matrix(12.0, -25.0, 40.0);
+        let mut model = frames.model.clone();
+        model.level = rotation;
+        for lens in &mut model.lenses {
+            lens.rotation = crate::math::mul(&lens.rotation, &rotation);
+        }
+        let want = crate::stitch_photo(&source, &model).unwrap();
+        let strips = Strips::new(&frames.model, size as f64, Geometry::DIS);
+        frames.strips = OnceLock::from(strips);
+        let flow = frames.frame_flow(&src).unwrap().unwrap();
+        // The 99.9th percentile of the differences from the photo.
+        let difference = |flow| {
+            let mut out = vec![0u8; frames.output_frame_bytes()];
+            frames
+                .stitch_yuv420_flow(&FrameRotation::fixed(rotation), flow, &src, &mut out)
+                .unwrap();
+            let mut diffs: Vec<u8> = out.iter().zip(&want).map(|(a, b)| a.abs_diff(*b)).collect();
+            diffs.sort_unstable();
+            diffs[diffs.len() * 999 / 1000]
+        };
+        let (with_flow, without) = (difference(Some(&flow)), difference(None));
+        assert!(with_flow <= 1, "{with_flow} levels");
+        assert!(without > 50, "the flow does nothing: {without} levels");
     }
 
     #[cfg(feature = "seam-model")]

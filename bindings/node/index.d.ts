@@ -37,7 +37,7 @@ export interface VideoMaps {
  * It also moves the `moov` box to the start, the same as ffmpeg `-movflags +faststart`.
  * Give ffmpeg an output without `+faststart`, then use this function. `output` must be a different file.
  * The function writes a temporary file next to `output` and renames it. Thus, after an error, `output` did not change.
- * It refuses a fragmented MP4 file.
+ * It refuses a fragmented MP4 file. It also refuses a file a little smaller than 4 GB with 32-bit data offsets.
  */
 export declare function addSphericalMetadata(input: string, output: string): Promise<void>
 /**
@@ -99,12 +99,14 @@ export declare class Insta360File {
   /**
    * Stitches the decoded raw pixels of the photo into an equirectangular image.
    * The two lenses are side by side (`width = 2 * height`). The output has the same size and channels.
+   * Do not change or transfer `raw` until the promise is done: the stitch reads it without a copy.
    */
   stitchPhoto(raw: Buffer, width: number, height: number, channels: number): Promise<Buffer>
   /**
    * Stitches only the output rows `firstRow` to `firstRow + rows - 1` of the photo.
    * Use it to stitch a photo in parts, for example to show progress or to limit memory.
    * The arguments `raw`, `width`, `height` and `channels` are the same as for `stitchPhoto`.
+   * Do not change or transfer `raw` until the promise is done: the stitch reads it without a copy.
    */
   stitchPhotoBand(raw: Buffer, width: number, height: number, channels: number, firstRow: number, rows: number): Promise<Buffer>
   /**
@@ -144,6 +146,7 @@ export declare class Denoiser {
   /**
    * Adds the next frame. The promise gives the filtered frame when one is ready, else null.
    * Await each call before the next: a call during another call is an error.
+   * Do not change or transfer `frame` until the promise is done: the denoiser reads it without a copy.
    */
   push(frame: Buffer): Promise<Buffer | null>
   /**

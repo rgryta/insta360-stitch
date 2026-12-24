@@ -58,8 +58,9 @@ pub fn merge_bracket(exposures: &[Image], lens: Option<&LensModel>) -> Result<Me
         return invalid("an HDR bracket needs at least 3 exposures");
     }
     let (w, h) = (exposures[0].width, exposures[0].height);
+    let len = w.checked_mul(h).and_then(|pixels| pixels.checked_mul(3));
     for e in exposures {
-        if e.channels != 3 || e.width != w || e.height != h || e.data.len() != w * h * 3 {
+        if e.channels != 3 || e.width != w || e.height != h || Some(e.data.len()) != len {
             return invalid("the exposures of an HDR bracket must be RGB images of the same size");
         }
     }
@@ -757,6 +758,20 @@ mod tests {
         assert_eq!(luma(&[255, 0, 0]), 76);
         assert_eq!(luma(&[0, 255, 0]), 150);
         assert_eq!(luma(&[0, 0, 255]), 29);
+    }
+
+    #[test]
+    fn sizes_that_are_too_large_are_an_error() {
+        for (width, height) in [(1 << 62, 8), (0, 1 << 63)] {
+            let im = Image {
+                width,
+                height,
+                channels: 3,
+                data: &[],
+            };
+            assert!(merge_bracket(&[im; 3], None).is_err());
+            assert!(crate::check_photo_layout(width, height).is_err());
+        }
     }
 
     #[test]

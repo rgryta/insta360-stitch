@@ -66,10 +66,9 @@ fn frame_matches_photo(size: usize) {
         data: &photo,
     };
     // The photo and the frame move the seam by the flow of their lens images (82-98 degrees from the axis of lens
-    // 0). The two lens patterns do not show the same scene: a small difference of the strips (the photo reads black
-    // outside a lens crop, the video repeats the edge) can change that flow. At 64 pixels, the two flows agree,
-    // and the test compares all pixels. At 960 pixels, it compares the pixels outside the seam zone, and checks
-    // where the flow changes the frame.
+    // 0). The two lens patterns do not show the same scene: a small difference of the strips (the scale of the lens
+    // positions, and the photo reads black outside a lens crop, where the video repeats the edge) can change that flow.
+    // Thus, the test compares the pixels outside the seam zone, and checks where the flow changes the frame.
     // (The unit test `a_pixel_comes_only_from_the_lenses_that_see_it` checks the lens edges.)
     let model = |level| LensModel::new(&t, size, level).unwrap();
     let want = stitch_photo(&source, &model(rotation)).unwrap();
@@ -108,10 +107,7 @@ fn frame_matches_photo(size: usize) {
     let in_band = (0..w * h).filter(|&i| (82.0..=98.0).contains(&phi0[i]) && changed(i));
     assert!(in_band.count() > w * h / 100);
     assert!((0..w * h).all(|i| (75.0..=105.0).contains(&phi0[i]) || !changed(i)));
-    let outside: Vec<bool> = phi0
-        .iter()
-        .map(|p| size == 64 || !(78.0..=102.0).contains(p))
-        .collect();
+    let outside: Vec<bool> = phi0.iter().map(|p| !(78.0..=102.0).contains(p)).collect();
     let pick = |v: &[u8]| -> Vec<u8> {
         v.iter()
             .zip(&outside)

@@ -24,13 +24,25 @@ pub fn gps_track(fixes: &[GpsFix], start_ms: Option<u64>, smooth: bool) -> Vec<G
     if smooth && !track.is_empty() {
         let mut filters =
             [track[0].latitude, track[0].longitude, track[0].altitude_m].map(Kalman::new);
+        // At the 180 degree meridian, the longitude jumps by 360. The filter gets it without the jump (`turn`).
+        let (mut last, mut turn) = (track[0].longitude, 0.0);
         for t in &mut track[1..] {
+            let step = t.longitude - last;
+            last = t.longitude;
+            if step.abs() > 180.0 {
+                turn -= 360f64.copysign(step);
+            }
+            t.longitude += turn;
             for (f, v) in
                 filters
                     .iter_mut()
                     .zip([&mut t.latitude, &mut t.longitude, &mut t.altitude_m])
             {
                 *v = f.next(*v);
+            }
+            t.longitude -= turn;
+            if t.longitude.abs() > 180.0 {
+                t.longitude -= 360f64.copysign(t.longitude);
             }
         }
     }
@@ -223,6 +235,26 @@ mod tests {
             gps_track(&fixes, Some(100_500), false),
             vec![fixes[0], fixes[2]]
         );
+    }
+
+    #[test]
+    fn the_smoothed_track_crosses_the_180_degree_meridian() {
+        // 0.0001 degrees each second, from 179.9995 to the east, then back to the west.
+        let there = (0..10).chain((0..10).rev()).enumerate();
+        let raw: Vec<GpsFix> = there
+            .map(|(s, step)| {
+                let east = 179.9995 + f64::from(step) * 1e-4;
+                let longitude = if east > 180.0 { east - 360.0 } else { east };
+                fix(100 + s as u64, 0, 10.0, longitude, 5.0)
+            })
+            .collect();
+        let smooth = gps_track(&raw, None, true);
+        assert_eq!(smooth.len(), raw.len());
+        for (a, b) in raw.iter().zip(&smooth) {
+            let turn = (a.longitude - b.longitude).abs();
+            assert!(turn.min(360.0 - turn) < 0.01, "{a:?} {b:?}");
+            assert!((-180.0..=180.0).contains(&b.longitude), "{b:?}");
+        }
     }
 
     #[test]
