@@ -111,7 +111,9 @@ class Insta360File:
     async def video_maps_async(
         self, lens_width: int, lens_height: int, width: int | None = None
     ) -> dict[str, int | bytes]:
-        """The async form of ``video_maps``."""
+        """The async form of ``video_maps``. At the end, the copy of the planes into Python stops the event loop
+        (approximately 0.1 s for a width of 7680).
+        """
 
 async def add_spherical_metadata_async(input: str | PathLike[str], output: str | PathLike[str]) -> None:
     """The async form of ``add_spherical_metadata``. The event loop does not wait while the file is copied."""
@@ -171,7 +173,8 @@ class Denoiser:
     def push(self, frame: Buffer) -> bytes | None:
         """Adds the next frame. Gives the filtered frame when one is ready, else ``None``. Releases the GIL."""
     async def push_async(self, frame: Buffer) -> bytes | None:
-        """The async form of ``push``. The event loop does not wait while the frame is filtered.
+        """The async form of ``push``. The event loop does not wait while the frame is filtered. At the end, the copy of
+        the frame into Python stops it (approximately 17 ms for a frame of 7680 x 3840).
 
         Do not change ``frame`` until it is complete.
         """
@@ -181,4 +184,4 @@ class Denoiser:
         Call it until it gives ``None``. Releases the GIL.
         """
     async def finish_async(self) -> bytes | None:
-        """The async form of ``finish``."""
+        """The async form of ``finish``. See ``push_async`` for the copy at the end."""

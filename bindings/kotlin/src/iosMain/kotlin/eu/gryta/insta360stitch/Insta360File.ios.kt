@@ -137,6 +137,10 @@ actual class Insta360File private constructor(file: CPointer<I360File>) : AutoCl
         firstRow: Int,
         rows: Int,
     ): ByteArray = withContext(Dispatchers.IO) {
+        // Before the output, which can have 220 MB. A wrong size of the photo is the first error, as on the JVM.
+        if (raw.size.toLong() == height.toLong() * width * channels) {
+            unsupportedReason?.let { throw Insta360UnsupportedException(it) }
+        }
         // A band is never larger than the photo. A larger or negative size gives an empty output, without a large
         // allocation: the bridge then reports the error.
         val size = rows.toLong() * width * channels

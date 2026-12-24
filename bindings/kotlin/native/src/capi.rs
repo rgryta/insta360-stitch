@@ -612,6 +612,30 @@ mod tests {
         assert!(take(error)
             .unwrap()
             .starts_with("invalid argument: the output has 10 bytes"));
+        // A source with the wrong size: the error is about the source, as on the JVM. The output has the correct size.
+        let mut out = vec![0u8; pattern.len()];
+        let code = unsafe {
+            i360_stitch_into(
+                file,
+                pattern.as_ptr(),
+                10,
+                64,
+                32,
+                3,
+                0,
+                32,
+                out.as_mut_ptr(),
+                out.len(),
+                &mut error,
+            )
+        };
+        let expected = unsafe { &*file }.stitch(&pattern[..10], 64, 32, 3, 0, 32);
+        let expected = match expected {
+            Err(Failure::Core(error)) => error.to_string(),
+            _ => panic!("the size is wrong"),
+        };
+        assert_eq!(code, I360_INVALID_ARGUMENT);
+        assert_eq!(take(error).unwrap(), expected);
         let code = unsafe {
             i360_stitch_into(
                 file,

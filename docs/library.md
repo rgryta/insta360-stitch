@@ -47,9 +47,9 @@ have it, and Windows on ARM needs clang.
 
 The main entry points: `read_trailer` reads the trailer from a seekable source, and `Stitcher::new` makes the stitcher.
 Then use `Stitcher::photo`, `photo_into` or `photo_bands` for a photo, `Stitcher::frame_stitcher` for a stabilized
-video, and `Stitcher::video_maps` for the remap planes. The Rust library also has functions that the packages do not
-have: the merge of an HDR bracket (`merge_bracket`), the GPS track (`gps_track`, `gpx`) and the camera preview
-(`read_preview`, `preview_rgb`). See the API documentation on docs.rs.
+video, and `Stitcher::video_maps` for the remap planes. `read_preview` and `preview_rgb` give the camera preview. The
+Rust library also has functions that the packages do not have: the merge of an HDR bracket (`merge_bracket`) and the
+GPS track (`gps_track`, `gpx`). See the API documentation on docs.rs.
 
 ## Node.js
 
@@ -335,11 +335,13 @@ Java forms also include `previewAsync` and `Insta360Stitch.addSphericalMetadataA
 ```java
 import eu.gryta.insta360stitch.Insta360File;
 import eu.gryta.insta360stitch.Insta360Stitch;
+import java.util.concurrent.CompletableFuture;
 
 try (Insta360File file = Insta360File.open("IMG_20260101_100000_00_002.insp")) { // throws IOException
     if (file.isStitchable()) {
         byte[] stitched = file.stitchPhoto(rgb, width, height, 3);
         CompletableFuture<byte[]> later = file.stitchPhotoAsync(rgb, width, height, 3);
+        byte[] same = later.join(); // Wait for each future before the block closes the file
     }
 }
 Insta360Stitch.addSphericalMetadata("ffmpeg-output.mp4", "final.mp4");
@@ -348,13 +350,15 @@ Insta360Stitch.addSphericalMetadata("ffmpeg-output.mp4", "final.mp4");
 `Size`, `PreviewImage` and `VideoMaps` are Java records (`maps.width()`). Their `equals` compares the byte arrays by
 identity.
 
-`Denoiser` (see "Denoise" in the Kotlin section) has the same forms: `push` and `finish` block, and `pushAsync` and
+`Denoiser` (see "Denoise" in the Kotlin section) has the same forms: `push` and `finish` block and can throw
+`IOException` (a checked exception, since version 0.0.5), and `pushAsync` and
 `finishAsync` give a `CompletableFuture<byte[]>` (the value is `null` when no frame is ready).
+`stitchPhotoBand` and `stitchPhotoBands` also declare `IOException`.
 `Denoiser.createAsync(7680, 3840)` starts the GPU on another thread and gives a `CompletableFuture<Denoiser>`.
 `getGpu()` and `getGpuReason()` tell which one filters the frames.
 
 ```java
-try (Denoiser denoiser = new Denoiser(7680, 3840)) {
+try (Denoiser denoiser = new Denoiser(7680, 3840)) { // push and finish throw IOException
     for (byte[] frame : frames) {
         byte[] filtered = denoiser.push(frame); // null for the first 3 frames
         if (filtered != null) encode(filtered);

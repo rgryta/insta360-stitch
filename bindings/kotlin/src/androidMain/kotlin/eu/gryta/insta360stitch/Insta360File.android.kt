@@ -28,9 +28,13 @@ actual class Insta360File private constructor(value: Long) : Insta360FileBase(va
      */
     @JvmName("stitchPhoto")
     fun stitchPhotoBlocking(source: Bitmap): Bitmap {
-        // The bridge checks the config, the hardware flag and the stride.
+        // These errors come before the output bitmap, which can have 290 MB. The bridge checks the size and the stride.
         // A recycled bitmap has no colour space to read.
         require(!source.isRecycled) { "invalid argument: the source bitmap is recycled" }
+        require(source.config == Bitmap.Config.ARGB_8888) {
+            "invalid argument: the source bitmap must be ARGB_8888, it is ${source.config}"
+        }
+        unsupportedReason?.let { throw Insta360UnsupportedException(it) }
         // The output has the colour space of the source (for example Display P3), else sRGB.
         val colorSpace = source.colorSpace ?: ColorSpace.get(ColorSpace.Named.SRGB)
         val output = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888, false, colorSpace)

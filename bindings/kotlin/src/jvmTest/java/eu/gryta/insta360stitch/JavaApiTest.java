@@ -23,7 +23,7 @@ class JavaApiTest {
             assertEquals(new Size(2, 2), file.getPreviewSize());
             byte[] whole = file.stitchPhoto(pattern, 64, 32, 3);
             assertEquals(pattern.length, whole.length);
-            assertArrayEquals(whole, file.stitchPhotoAsync(pattern, 64, 32, 3).get());
+            assertArrayEquals(whole, file.stitchPhotoAsync(pattern, 64, 32, 3).join());
             var executor = Executors.newSingleThreadExecutor();
             assertArrayEquals(whole, file.stitchPhotoAsync(pattern, 64, 32, 3, executor).get());
             executor.shutdown();
@@ -85,6 +85,30 @@ class JavaApiTest {
         }
         ExecutionException e = assertThrows(ExecutionException.class, () -> Denoiser.createAsync(30, 96).get());
         assertInstanceOf(IllegalArgumentException.class, e.getCause());
+    }
+
+    @Test
+    void theCallsWithIoErrorsDeclareIoException() throws IOException {
+        // javac refuses a catch of a checked exception that the call in the block does not declare.
+        try (Denoiser denoiser = new Denoiser(64, 64)) {
+            try {
+                assertNull(denoiser.push(new byte[64 * 64 * 3 / 2]));
+            } catch (IOException e) {
+                fail(e);
+            }
+            try {
+                assertNotNull(denoiser.finish());
+            } catch (IOException e) {
+                fail(e);
+            }
+        }
+        try (Insta360File file = Insta360File.open(syntheticX5())) {
+            try {
+                assertEquals(64 * 3, file.stitchPhotoBand(new byte[64 * 32 * 3], 64, 32, 3, 0, 1).length);
+            } catch (IOException e) {
+                fail(e);
+            }
+        }
     }
 
     @Test

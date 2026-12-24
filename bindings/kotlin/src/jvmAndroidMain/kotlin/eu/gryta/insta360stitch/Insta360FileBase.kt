@@ -101,6 +101,7 @@ abstract class Insta360FileBase internal constructor(value: Long) : AutoCloseabl
 
     /** See the `suspend` form. */
     @JvmName("stitchPhotoBand")
+    @Throws(IOException::class)
     fun stitchPhotoBandBlocking(raw: ByteArray, width: Int, height: Int, channels: Int, firstRow: Int, rows: Int): ByteArray =
         handle.use { Native.stitch(it, raw, width, height, channels, firstRow, rows) }
 
