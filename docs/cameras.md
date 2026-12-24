@@ -101,7 +101,7 @@ of the 8K/24 video:
   the 140 frames. The remaining difference is largest on fast objects near the camera. After this measurement, we
   changed the strips of a video: they use our lens positions, without the factor size / (size - 1) of a photo. On
   5 clips (10 to 12 frames each), the mean shift at the seam from the Studio export goes from 1.94 to 1.79 pixels with
-  the DIS flow, and it goes down on each clip. The built-in
+  the DIS flow. The mean of each clip goes down (for one clip, the change is not significant). The built-in
   network or a network that you supply ([Seam model](seam-model.md)) can replace the DIS flow; #33 has a measurement.
 - Short IMU streams: as Studio (`GyroProcessImpl::inputGyroDataBatchWithBoxGravityFilter`), a stream
   shorter than 10 s gets one gravity, the mean of all its samples.

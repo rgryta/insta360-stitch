@@ -218,7 +218,7 @@ struct ModelMasks {
 }
 
 /// The scale of the lens positions in the strips of a photo, from Studio photo exports. The strips of a video have the
-/// scale 1: on 5 of 5 clips, this is nearer to the Studio export. The factor moves the strips by up to one lens pixel.
+/// scale 1: the mean shift from the Studio export is smaller on 5 of 5 clips. The factor moves the strips by up to one lens pixel.
 pub(crate) fn photo_scale(size: f64) -> f64 {
     size / (size - 1.0)
 }
