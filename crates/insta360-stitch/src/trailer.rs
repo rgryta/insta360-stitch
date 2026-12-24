@@ -446,6 +446,7 @@ fn index_records<R: Read + Seek>(
 
 /// Reads the full IMU stream of a video, not only the first two minutes that `read_trailer` reads.
 /// It averages consecutive samples down to at most 250 Hz. Thus, one hour needs approximately 18 MB.
+/// The time of an average is the time of its last sample.
 /// Use the same source that you used to read `trailer`.
 /// For a file that has the attitude of the camera and no IMU record (a timelapse), it gives an empty stream.
 pub fn read_imu<R: Read + Seek>(reader: &mut R, trailer: &Trailer) -> Result<Imu> {
@@ -484,7 +485,7 @@ pub fn read_imu<R: Read + Seek>(reader: &mut R, trailer: &Trailer) -> Result<Imu
     let raw_per_rad = 32768.0 / trailer.gyro_range.to_radians();
     let (mut first, mut last_ts) = (true, -1.0f64);
     let mut group: usize = 0; // samples in each average, from the sample rate of the first chunk
-    let (mut ts_sum, mut raw_sum, mut in_group) = (0f64, [0f64; 6], 0usize);
+    let (mut group_ts, mut raw_sum, mut in_group) = (0f64, [0f64; 6], 0usize);
     let mut remainder = [0f64; 6];
     let mut index = 0;
     while index < total {
@@ -513,7 +514,7 @@ pub fn read_imu<R: Read + Seek>(reader: &mut R, trailer: &Trailer) -> Result<Imu
             if !usable_sample(sample, &mut last_ts) {
                 continue;
             }
-            ts_sum += u64::from_le_bytes(sample[..8].try_into().unwrap()) as f64;
+            group_ts = u64::from_le_bytes(sample[..8].try_into().unwrap()) as f64;
             // Each sample after the first loses the bias of the statistic after that sample.
             let mut bias = [0.0; 3];
             if !first {
@@ -531,14 +532,14 @@ pub fn read_imu<R: Read + Seek>(reader: &mut R, trailer: &Trailer) -> Result<Imu
             }
             in_group += 1;
             if in_group == group {
-                push_average(&mut imu, ts_sum, &raw_sum, in_group, &mut remainder);
-                (ts_sum, raw_sum, in_group) = (0.0, [0.0; 6], 0);
+                push_average(&mut imu, group_ts, &raw_sum, in_group, &mut remainder);
+                (raw_sum, in_group) = ([0.0; 6], 0);
             }
         }
         index += count;
     }
     if in_group > 0 {
-        push_average(&mut imu, ts_sum, &raw_sum, in_group, &mut remainder);
+        push_average(&mut imu, group_ts, &raw_sum, in_group, &mut remainder);
     }
     Ok(imu)
 }
@@ -561,14 +562,16 @@ fn gyro_rate(sample: &[u8; IMU_SAMPLE_BYTES], gyro_range: f64) -> Vec3 {
 
 /// Adds the mean of a group. The rounding remainder of each channel goes into the next mean.
 /// Thus, the rounding adds no bias, and the integrated gyroscope does not drift because of it.
+/// The time is the time of the last sample. `box_gravity_quats` puts each rotation half a step before its sample, as
+/// Insta360 does at the sensor rate. With the mean time, the rotations of groups of 4 would be 1.5 ms too early.
 fn push_average(
     imu: &mut Imu,
-    ts_sum: f64,
+    last_ts: f64,
     raw_sum: &[f64; 6],
     n: usize,
     remainder: &mut [f64; 6],
 ) {
-    imu.ts.push(ts_sum / n as f64);
+    imu.ts.push(last_ts);
     for (&sum, rest) in raw_sum.iter().zip(remainder.iter_mut()) {
         let mean = sum / n as f64 + *rest;
         let value = mean.round().clamp(0.0, u16::MAX as f64);
