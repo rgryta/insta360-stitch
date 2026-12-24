@@ -415,21 +415,27 @@ impl LensModel {
     ) {
         let row = row_angle(y, height);
         for (x, &column) in columns.iter().enumerate() {
-            let sample = self.ray(&direction(row, column));
+            let (uv, alpha) = self.pixel(&direction(row, column));
             for l in 0..2 {
-                let visible = sample.phi[l] <= self.half_fov;
-                maps.u[l][x] = if visible {
-                    sample.u[l] as f32
-                } else {
-                    f32::NAN
-                };
-                maps.v[l][x] = if visible {
-                    sample.v[l] as f32
-                } else {
-                    f32::NAN
-                };
+                (maps.u[l][x], maps.v[l][x]) = uv[l];
             }
-            maps.weight0[x] = sample.alpha as f32;
+            maps.weight0[x] = alpha;
+        }
+    }
+
+    /// As [`LensModel::ray`], with NaN for a position outside a lens.
+    pub(crate) fn pixel(&self, pos: &Vec3) -> ([(f32, f32); 2], f32) {
+        let RaySample { u, v, phi, alpha } = self.ray(pos);
+        let uv = std::array::from_fn(|l| self.visible((u[l], v[l], phi[l])));
+        (uv, alpha as f32)
+    }
+
+    /// The position of a [`LensModel::lens_ray`], or NaN outside the lens.
+    pub(crate) fn visible(&self, (u, v, phi): (f64, f64, f64)) -> (f32, f32) {
+        if phi <= self.half_fov {
+            (u as f32, v as f32)
+        } else {
+            (f32::NAN, f32::NAN)
         }
     }
 }

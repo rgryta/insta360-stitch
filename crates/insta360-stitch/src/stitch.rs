@@ -126,44 +126,61 @@ fn stitch_row(
     seam: &PhotoSeam,
     y: usize,
     columns: &[(f64, f64)],
-    maps: &mut RowMaps,
     out: &mut [u8],
 ) {
-    let channels = source.channels;
-    model.row_with(y, columns, source.height, maps);
     let row = row_angle(y, source.height);
-    let mut a = [0f32; 4];
-    let mut b = [0f32; 4];
-    for (x, &column) in columns.iter().enumerate() {
-        let d = apply(&model.level, &direction(row, column));
-        let mut uv = [(maps.u[0][x], maps.v[0][x]), (maps.u[1][x], maps.v[1][x])];
-        let mut alpha = maps.weight0[x];
-        if let Some(shift) = seam.flow.as_ref().and_then(|f| f.shift(&d)) {
-            for l in 0..2 {
-                uv[l].0 += shift[l].0;
-                uv[l].1 += shift[l].1;
-            }
-            // The shader samples the lens masks at the moved positions.
-            if let (Some(blend), false) = (&model.blend, uv[0].0.is_nan() || uv[1].0.is_nan()) {
-                let pos = uv.map(|(u, v)| (f64::from(u), f64::from(v)));
-                alpha = blend.weight(&d, pos) as f32;
-            }
-        }
-        let valid0 = sample(source, 0, uv[0].0, uv[0].1, &mut a);
-        let valid1 = sample(source, 1, uv[1].0, uv[1].1, &mut b);
-        if let Some(fusion) = &seam.fusion {
-            // As the Insta360 shader: c' = (c + 1) * gain - 1 on colours of 0 to 1, before the blend.
-            let gains = fusion.gains_at(&d);
-            for (g, c) in gains.iter().zip([&mut a, &mut b]) {
-                for k in 0..3 {
-                    c[k] = ((c[k] + 255.0) * g[k] - 255.0).clamp(0.0, 255.0);
+    for (&column, out) in columns.iter().zip(out.chunks_exact_mut(source.channels)) {
+        let pos = direction(row, column);
+        let d = apply(&model.level, &pos);
+        let shift = seam.flow.as_ref().and_then(|f| f.shift(&d));
+        let moved = |l: usize, (u, v): (f32, f32)| match shift {
+            Some(shift) => (u + shift[l].0, v + shift[l].1),
+            None => (u, v),
+        };
+        let gain = seam.fusion.as_ref().map(|fusion| fusion.gain_at(&d));
+        // The colour of lens `l` at a position, and `false` outside the lens.
+        let colour = |l: usize, (u, v): (f32, f32)| {
+            let mut c = [0f32; 4];
+            let valid = sample(source, l, u, v, &mut c);
+            if let Some(gain) = &gain {
+                // As the Insta360 shader: c' = (c + 1) * gain - 1 on colours of 0 to 1, before the blend.
+                for (c, g) in c.iter_mut().zip(gain(l)) {
+                    *c = ((*c + 255.0) * g - 255.0).clamp(0.0, 255.0);
                 }
             }
+            (c, valid)
+        };
+        // Only one lens gives most of the pixels: the other lens needs no work.
+        let only = match model.blend.as_ref().map(|blend| blend.alpha_at(&d)) {
+            Some(1.0) => Some(0),
+            Some(0.0) => Some(1),
+            _ => None,
+        };
+        if let Some(l) = only {
+            let uv = model.visible(model.lens_ray(l, &pos));
+            if !uv.0.is_nan() {
+                let (c, _) = colour(l, moved(l, uv));
+                for (out, c) in out.iter_mut().zip(c) {
+                    *out = (c + 0.5) as u8;
+                }
+                continue;
+            }
         }
+        let (uv, mut alpha) = model.pixel(&pos);
+        let uv = [moved(0, uv[0]), moved(1, uv[1])];
+        // The shader samples the lens masks at the moved positions.
+        if let (Some(blend), true, false) = (
+            &model.blend,
+            shift.is_some(),
+            uv[0].0.is_nan() || uv[1].0.is_nan(),
+        ) {
+            let pos = uv.map(|(u, v)| (f64::from(u), f64::from(v)));
+            alpha = blend.weight(&d, pos) as f32;
+        }
+        let ((a, valid0), (b, valid1)) = (colour(0, uv[0]), colour(1, uv[1]));
         let weight = blend_weight(valid0, valid1, alpha);
-        let o = x * channels;
-        for c in 0..channels.min(4) {
-            out[o + c] = (a[c] * weight + b[c] * (1.0 - weight) + 0.5) as u8;
+        for (out, (a, b)) in out.iter_mut().zip(a.into_iter().zip(b)) {
+            *out = (a * weight + b * (1.0 - weight) + 0.5) as u8;
         }
     }
 }
@@ -208,18 +225,11 @@ pub fn stitch_photo_band_with(
     check_band(source, first_row, out)?;
     let row_len = source.width * source.channels;
     let columns = &column_angles(source.width);
+    let stitch = |(i, row)| stitch_row(source, model, seam, first_row + i, columns, row);
     #[cfg(feature = "parallel")]
-    out.par_chunks_mut(row_len).enumerate().for_each_init(
-        || RowMaps::new(source.width),
-        |maps, (i, row)| stitch_row(source, model, seam, first_row + i, columns, maps, row),
-    );
+    out.par_chunks_mut(row_len).enumerate().for_each(stitch);
     #[cfg(not(feature = "parallel"))]
-    {
-        let mut maps = RowMaps::new(source.width);
-        for (i, row) in out.chunks_mut(row_len).enumerate() {
-            stitch_row(source, model, seam, first_row + i, columns, &mut maps, row);
-        }
-    }
+    out.chunks_mut(row_len).enumerate().for_each(stitch);
     Ok(())
 }
 
