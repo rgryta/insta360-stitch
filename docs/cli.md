@@ -11,7 +11,7 @@ insta360-stitch video VID_20260101_100000_00_001.insv out.mp4 --preset veryfast
 Use `insta360-stitch <command> --help` for all the options of a command. `--threads` is an option
 of all commands: it sets the threads of the stitch. The default is one thread for each CPU core.
 Use fewer threads to keep CPU time for other services on the same computer. The JPEG encode of
-a photo uses one more thread. `--gpu auto|off` is also an option of all commands, as "Image Processing Acceleration"
+a photo uses the same threads. `--gpu auto|off` is also an option of all commands, as "Image Processing Acceleration"
 in Insta360 Studio: `auto` (the default) uses the GPU for the photo stitch, the video stitch and the denoise when there is one, `off`
 always uses the processor.
 
@@ -77,8 +77,9 @@ is the same.
 
 The command stitches the photo on the GPU when there is one (with Vulkan, DirectX 12 or Metal), and shows the name of
 the GPU. Each pixel is within 2 levels of the stitch on the processor. On a 72 MP photo, the JPEG has a PSNR of 72 dB
-against the processor. With an RTX 4070 Ti and 24 processor threads, the command takes 1.5 s in place of 2.1 s. On an
-Intel N355 with its integrated GPU, it takes 3.2 s in place of 10 to 15 s (on a server with other work). The GPU needs more
+against the processor. With an RTX 4070 Ti and 24 processor threads, the command takes 1.2 s in place of 2.1 s. On an
+Intel N355 with its integrated GPU, it took 3.2 s in place of 10 to 15 s (on a server with other work, when the JPEG
+encode used only one thread). The GPU needs more
 memory, because the photo is on the processor and on the GPU while it goes to the GPU: on the N355 and on the RTX 4070 Ti,
 the peak resident memory of the process is 310 MB in place of 240 MB. Without a GPU, the processor does the stitch, and the command shows the reason. To use
 the processor when there is a GPU, use `--gpu off` or set the environment variable `INSTA360_STITCH_NO_GPU` (to any

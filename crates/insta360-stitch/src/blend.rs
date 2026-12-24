@@ -198,10 +198,15 @@ impl Blend {
         }
     }
 
+    /// The alpha map at the camera-frame direction `d`. If it is 0 or 1, `weight` gives the same value.
+    pub(crate) fn alpha_at(&self, d: &Vec3) -> f32 {
+        let (r, c) = grid_position(d);
+        bilinear(&self.alpha, W, H, c, r, true)
+    }
+
     /// The weight of lens 0 for the camera-frame direction `d` with the sample positions (pixels) in each lens.
     pub fn weight(&self, d: &Vec3, positions: [(f64, f64); 2]) -> f64 {
-        let (r, c) = grid_position(d);
-        let alpha = f64::from(bilinear(&self.alpha, W, H, c, r, true));
+        let alpha = f64::from(self.alpha_at(d));
         // The shader samples the masks at texel centres.
         let m: [f64; 2] = std::array::from_fn(|l| {
             let (u, v) = positions[l];

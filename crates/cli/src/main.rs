@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -20,7 +19,8 @@ use insta360_stitch::{
     Denoiser, FrameFlow, FrameFusion, FrameRotation, GpuMode, Image, Imu, LensModel, PhotoSeam,
     Stabilization, Stitcher, Trailer, MAX_VIDEO_WIDTH,
 };
-use jpeg_encoder::{rgb_to_ycbcr, Encoder, ImageBuffer, JpegColorType};
+use jpeg_encoder::{ColorType, Encoder, EncodingError};
+use rayon::prelude::*;
 
 mod bullet_time_cut;
 use bullet_time_cut::bullet_time_cut;
@@ -63,7 +63,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 struct Cli {
     /// The number of threads for the stitch. The default is one thread for each CPU core. Use fewer threads to keep
     /// CPU time for other services on the same computer. The seam flow and the colour fusion of a video use 1 or 2 of
-    /// these threads (with 1 thread, the video uses 2). The JPEG encode of a photo uses one more thread
+    /// these threads (with 1 thread, the video uses 2). The JPEG encode of a photo uses the same threads
     #[arg(long, global = true, value_parser = clap::value_parser!(u16).range(1..))]
     threads: Option<u16>,
     /// The use of the GPU for the photo stitch, the video stitch and the denoise, as "Image Processing Acceleration" in
@@ -419,14 +419,10 @@ enum Rows<'a> {
     Stitched {
         width: usize,
         height: usize,
-        /// The stitched bands in sequence (the first row and the rows), or the stitch error.
-        bands: Receiver<insta360_stitch::Result<(usize, Vec<u8>)>>,
+        /// The rows of the stitched bands in sequence, or the stitch error.
+        bands: Receiver<insta360_stitch::Result<Vec<u8>>>,
         /// Gives the used band buffers back to the stitch thread.
         used: Sender<Vec<u8>>,
-        /// The band that the encoder reads now.
-        band: RefCell<(usize, Vec<u8>)>,
-        /// The stitch error. After it, the encoder gets black rows, and the encode fails.
-        error: RefCell<Option<Box<dyn std::error::Error>>>,
     },
 }
 
@@ -477,7 +473,7 @@ impl<'a> Rows<'a> {
                 band.resize(band_rows.min(height - first) * row_len, 0);
                 let result = stitch(first, &mut band);
                 let failed = result.is_err();
-                if send.send(result.map(|()| (first, band))).is_err() || failed {
+                if send.send(result.map(|()| band)).is_err() || failed {
                     return;
                 }
             }
@@ -487,71 +483,20 @@ impl<'a> Rows<'a> {
             height,
             bands,
             used,
-            band: RefCell::new((0, Vec::new())),
-            error: RefCell::new(None),
         }
     }
 
-    /// The stitch error, if there was one.
-    fn check(&self) -> Result<()> {
+    /// Gives the rows to `write`, one band after the other. It stops at the first error.
+    fn for_each_band(self, mut write: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
         match self {
-            Rows::Stitched { error, .. } => error.take().map_or(Ok(()), Err),
-            Rows::Plain { .. } => Ok(()),
-        }
-    }
-}
-
-impl ImageBuffer for &Rows<'_> {
-    fn get_jpeg_color_type(&self) -> JpegColorType {
-        JpegColorType::Ycbcr
-    }
-
-    fn width(&self) -> u16 {
-        self.size().0 as u16
-    }
-
-    fn height(&self) -> u16 {
-        self.size().1 as u16
-    }
-
-    fn fill_buffers(&self, y: u16, buffers: &mut [Vec<u8>; 4]) {
-        let width = self.size().0;
-        let (y, row_len) = (usize::from(y), width * 3);
-        let mut push = |row: &[u8]| {
-            for pixel in row.as_chunks::<3>().0 {
-                let (luma, cb, cr) = rgb_to_ycbcr(pixel[0], pixel[1], pixel[2]);
-                buffers[0].push(luma);
-                buffers[1].push(cb);
-                buffers[2].push(cr);
-            }
-        };
-        match self {
-            Rows::Plain { rgb, .. } => push(&rgb[y * row_len..][..row_len]),
-            Rows::Stitched {
-                bands,
-                used,
-                band,
-                error,
-                ..
-            } => {
-                let mut band = band.borrow_mut();
-                // The encoder asks for the rows in sequence, then for the last row again at the bottom edge.
-                while y >= band.0 + band.1.len() / row_len && error.borrow().is_none() {
-                    match bands.recv() {
-                        Ok(Ok(next)) => {
-                            used.send(std::mem::replace(&mut *band, next).1).ok();
-                        }
-                        Ok(Err(stitch)) => *error.borrow_mut() = Some(stitch.into()),
-                        Err(RecvError) => {
-                            *error.borrow_mut() = Some("the stitch stopped before the end".into())
-                        }
-                    }
+            Rows::Plain { rgb, .. } => write(rgb),
+            Rows::Stitched { bands, used, .. } => {
+                for band in bands {
+                    let band = band?;
+                    write(&band)?;
+                    used.send(band).ok();
                 }
-                if error.borrow().is_some() {
-                    push(&vec![0; row_len]);
-                } else {
-                    push(&band.1[(y - band.0) * row_len..][..row_len]);
-                }
+                Ok(())
             }
         }
     }
@@ -568,18 +513,27 @@ fn write_panorama_jpeg(
     exif: Option<Vec<u8>>,
 ) -> Result<()> {
     let (width, height) = rows.size();
+    if width == 0 || height == 0 {
+        return Err("the image has no pixels".into());
+    }
     if width > usize::from(u16::MAX) || height > usize::from(u16::MAX) {
         return Err(format!(
             "a JPEG cannot be larger than 65535 pixels, the image is {width}x{height}"
         )
         .into());
     }
-    write_atomically(output, |out| encode_panorama(out, &rows, quality, exif))
+    write_atomically(output, |out| encode_panorama(out, rows, quality, exif))
 }
 
-/// Encodes the JPEG of `write_panorama_jpeg` to `out`. When the stitch and the encode both fail, it gives the stitch
-/// error.
-fn encode_panorama(out: impl Write, rows: &Rows, quality: u8, exif: Option<Vec<u8>>) -> Result<()> {
+/// Encodes the JPEG of `write_panorama_jpeg` to `out`. Each row of blocks (8 or 16 pixel rows) is a stripe that starts
+/// again after a restart marker, thus all threads encode stripes at the same time. The picture is the same as from one
+/// encode of the full image.
+fn encode_panorama(
+    mut out: impl Write,
+    rows: Rows,
+    quality: u8,
+    exif: Option<Vec<u8>>,
+) -> Result<()> {
     let (width, height) = rows.size();
     let xmp = format!(
         concat!(
@@ -597,14 +551,68 @@ fn encode_panorama(out: impl Write, rows: &Rows, quality: u8, exif: Option<Vec<u
         w = width,
         h = height
     );
-    let mut encoder = Encoder::new(out, quality);
-    if let Some(exif) = exif {
-        encoder.add_app_segment(1, exif)?;
+    let stripe_rows = 8 * block_size(quality);
+    let encode = |rgb: &[u8], segments: Vec<Vec<u8>>| {
+        let mut jpeg = Vec::new();
+        let mut encoder = Encoder::new(&mut jpeg, quality);
+        for segment in segments {
+            encoder.add_app_segment(1, segment)?;
+        }
+        // One restart interval is one stripe.
+        encoder.set_restart_interval(width.div_ceil(stripe_rows) as u16);
+        let rows = rgb.len() / (width * 3);
+        encoder.encode(rgb, width as u16, rows as u16, ColorType::Rgb)?;
+        Ok::<_, EncodingError>(jpeg)
+    };
+    // The header comes from a small image. It has all that is before the data of the first stripe.
+    let segments = exif.into_iter().chain([xmp.into_bytes()]).collect();
+    let mut header = encode(&vec![0; width * 3], segments)?;
+    let (frame, data) = frame_and_data(&header);
+    header[frame + 5..][..2].copy_from_slice(&(height as u16).to_be_bytes());
+    out.write_all(&header[..data])?;
+    let mut stripes = 0;
+    rows.for_each_band(|band| {
+        let encoded = band
+            .par_chunks(stripe_rows * width * 3)
+            .map(|rgb| encode(rgb, Vec::new()))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        for jpeg in encoded {
+            if stripes > 0 {
+                out.write_all(&[0xff, 0xd0 + ((stripes - 1) % 8) as u8])?;
+            }
+            // Without the end-of-image marker.
+            out.write_all(&jpeg[frame_and_data(&jpeg).1..jpeg.len() - 2])?;
+            stripes += 1;
+        }
+        Ok(())
+    })?;
+    if stripes != height.div_ceil(stripe_rows) {
+        return Err("the stitch stopped before the end".into());
     }
-    encoder.add_app_segment(1, xmp.into_bytes())?;
-    let encoded = encoder.encode_image(rows);
-    rows.check()?;
-    Ok(encoded?)
+    Ok(out.write_all(&[0xff, 0xd9])?)
+}
+
+/// The number of 8-pixel blocks on each side of a block group: jpeg-encoder halves the colours below quality 90.
+fn block_size(quality: u8) -> usize {
+    if quality < 90 {
+        2
+    } else {
+        1
+    }
+}
+
+/// The position of the frame segment (SOF0, with the image size) and of the image data in a JPEG of jpeg-encoder.
+fn frame_and_data(jpeg: &[u8]) -> (usize, usize) {
+    let (mut at, mut frame) = (2, 0);
+    loop {
+        let end = at + 2 + usize::from(u16::from_be_bytes([jpeg[at + 2], jpeg[at + 3]]));
+        match jpeg[at + 1] {
+            0xc0 => frame = at,
+            0xda => return (frame, end),
+            _ => {}
+        }
+        at = end;
+    }
 }
 
 /// The file of a symbolic link, else `path`. A rename to a link replaces the link and not its file.
@@ -2499,8 +2507,8 @@ mod tests {
     }
 
     #[test]
-    fn rows_give_the_encoder_the_stitched_rows_across_bands() {
-        // 150 rows: two full bands of BAND_ROWS and a short band.
+    fn the_stripes_of_a_photo_give_the_picture_of_one_encode() {
+        // 150 rows: two full bands of BAND_ROWS and a short band, whose last stripe is not full.
         let (width, height) = (300, 150);
         let (model, pixels) = test_photo(width, height);
         let source = Image {
@@ -2509,24 +2517,28 @@ mod tests {
             channels: 3,
             data: &pixels,
         };
-        let expected = stitch_photo(&source, &model).unwrap();
+        let stitched = stitch_photo(&source, &model).unwrap();
         let seam = PhotoSeam::new(&source, &model).unwrap();
-        std::thread::scope(|scope| {
-            let rows = Rows::stitched(scope, source, &model, &seam);
-            // The encoder asks for each row in sequence and then gives the last row again at the bottom edge.
-            for y in (0..height).chain([height - 1, height - 1]) {
-                let mut buffers: [Vec<u8>; 4] = Default::default();
-                (&rows).fill_buffers(y as u16, &mut buffers);
-                let want: Vec<u8> = expected[y * width * 3..][..width * 3]
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .map(|p| rgb_to_ycbcr(p[0], p[1], p[2]).0)
-                    .collect();
-                assert_eq!(buffers[0], want, "row {y}");
-            }
-            rows.check().unwrap();
-        });
+        // Quality 80 has half the colour pixels, and stripes of 16 rows.
+        for (quality, restarts) in [(80, 9), (95, 18)] {
+            let mut one = Vec::new();
+            Encoder::new(&mut one, quality)
+                .encode(&stitched, width as u16, height as u16, ColorType::Rgb)
+                .unwrap();
+            let mut stripes = Vec::new();
+            std::thread::scope(|scope| {
+                let rows = Rows::stitched(scope, source, &model, &seam);
+                encode_panorama(&mut stripes, rows, quality, None).unwrap();
+            });
+            let markers: Vec<u8> = stripes[frame_and_data(&stripes).1..]
+                .windows(2)
+                .filter(|w| w[0] == 0xff && (0xd0..0xd8).contains(&w[1]))
+                .map(|w| w[1] - 0xd0)
+                .collect();
+            assert_eq!(markers, (0..restarts).map(|i| i % 8).collect::<Vec<u8>>());
+            let decode = |jpeg: &[u8]| image::load_from_memory(jpeg).unwrap().to_rgb8();
+            assert!(decode(&stripes) == decode(&one), "quality {quality}");
+        }
     }
 
     #[test]
@@ -2588,7 +2600,7 @@ mod tests {
         let encode = |source| {
             std::thread::scope(|scope| {
                 let rows = Rows::stitched(scope, source, &model, &seam);
-                encode_panorama(FailsInTheScan(Vec::new()), &rows, 90, None)
+                encode_panorama(FailsInTheScan(Vec::new()), rows, 90, None)
                     .unwrap_err()
                     .to_string()
             })
@@ -2618,7 +2630,8 @@ mod tests {
         // The scope waits for the stitch thread. It must not wait for ever when the rows are dropped.
         std::thread::scope(|scope| {
             let rows = Rows::stitched(scope, source, &model, &seam);
-            (&rows).fill_buffers(0, &mut Default::default());
+            let error = rows.for_each_band(|_| Err("disk full".into())).unwrap_err();
+            assert_eq!(error.to_string(), "disk full");
         });
     }
 
@@ -4118,7 +4131,7 @@ mod tests {
             height,
         };
         let mut jpeg = Vec::new();
-        encode_panorama(&mut jpeg, &rows, 95, None).unwrap();
+        encode_panorama(&mut jpeg, rows, 95, None).unwrap();
         let decoded = image::load_from_memory(&jpeg).unwrap().to_rgb8();
         assert_eq!(decoded.dimensions(), (width as u32, height as u32));
         let diffs: Vec<u32> = rgb
