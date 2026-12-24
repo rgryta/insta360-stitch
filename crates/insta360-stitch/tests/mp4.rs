@@ -338,6 +338,11 @@ fn gives_the_time_of_each_video_sample_with_a_longer_step_for_a_missing_frame() 
         let times = video_sample_times(&mut Cursor::new(file)).unwrap().unwrap();
         assert_eq!(times, expected, "mdhd version {version}");
     }
+    // Bytes after the `moov` box that are not a box (a raw trailer).
+    let mut file = timed_mp4(0, 30000, &[(2, 1001)]);
+    file.extend([0, 0, 0, 3, 1, 2, 3, 4, 5]);
+    let times = video_sample_times(&mut Cursor::new(file)).unwrap().unwrap();
+    assert_eq!(times.len(), 2);
     // No video track: no times.
     assert_eq!(video_sample_times(&mut Cursor::new(mp4())).unwrap(), None);
 }

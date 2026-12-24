@@ -1,0 +1,303 @@
+//! Runs `video` on recordings with a missing frame, lenses that are out of step, or damage. The output frame n must show
+//! the picture at the time n / fps, with the rotation of that picture. The test does nothing when ffmpeg is not on the
+//! PATH.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+mod common;
+use common::has;
+#[path = "../../insta360-stitch/tests/common/mod.rs"]
+mod trailer;
+
+const FRAMES: usize = 60;
+const SIZE: usize = 256;
+const OUT: usize = 2 * SIZE * SIZE;
+
+fn no_ffmpeg() -> bool {
+    let missing = !has("ffmpeg") || !has("ffprobe");
+    if missing {
+        eprintln!("no ffmpeg: the test did not run");
+    }
+    missing
+}
+
+/// A recording of 2 s at 30 fps with audio, a key frame each 10 frames and a camera that turns with 90 degrees/s. Each
+/// lens stream goes through its own filter (`lenses`: first and second video stream), with the times in 1/30000 s.
+/// `kept`: the frames that the camera wrote.
+fn recording(name: &str, lenses: [&str; 2], kept: impl Fn(usize) -> bool) -> (PathBuf, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("insta360-clock-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mp4 = dir.join("lenses.mp4");
+    let mut ffmpeg = Command::new("ffmpeg");
+    // copyts: else ffmpeg moves the first time of each input to 0.
+    ffmpeg.args(["-v", "error", "-y", "-copyts"]);
+    for lens in lenses {
+        let source = format!(
+            "testsrc2=size={SIZE}x{SIZE}:rate=30:duration=2,settb=1/30000,{lens},scale=out_range=pc,format=yuvj420p"
+        );
+        ffmpeg.args(["-f", "lavfi", "-i", &source]);
+    }
+    let status = ffmpeg
+        // A tone that starts at 1 s.
+        .args(["-f", "lavfi", "-i"])
+        .arg("aevalsrc='gte(t,1)*sin(2764*t)/2':sample_rate=48000:duration=2")
+        .args(["-map", "0:v", "-map", "1:v", "-map", "2:a"])
+        .args(["-fps_mode", "passthrough", "-enc_time_base:v", "1:30000"])
+        .args(["-c:v", "libx264", "-qp", "0", "-bf", "0", "-g", "10"])
+        // The last sample is shorter than half a frame.
+        .args(["-bsf:v", "setts=duration=if(gte(N\\,58)\\,100\\,1000)"])
+        .args([
+            "-color_range",
+            "pc",
+            "-video_track_timescale",
+            "30000",
+            "-c:a",
+            "aac",
+        ])
+        .arg(&mp4)
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let mut imu = trailer::imu_samples(10_000, 1000, [-4096, 0, 0], 1_000_000);
+    for sample in imu.chunks_mut(20) {
+        // The gyroscope: 90 degrees/s in a range of 2000 degrees/s.
+        sample[14..16].copy_from_slice(&(32768u16 + 1475).to_le_bytes());
+    }
+    let first_frame = 6_000_000u64;
+    let exposures: Vec<u8> = (0..FRAMES)
+        .filter(|&n| kept(n))
+        .flat_map(|n| {
+            let end = first_frame + (n as f64 * 1e6 / 30.0).round() as u64;
+            [end.to_le_bytes(), 0.001f64.to_le_bytes()].concat()
+        })
+        .collect();
+    let mut insv = std::fs::read(&mp4).unwrap();
+    insv.extend(trailer::trailer(&[
+        trailer::record(0x300, &imu),
+        trailer::record(0x400, &exposures),
+        trailer::metadata(&[
+            trailer::field_bytes(5, trailer::OFFSET.as_bytes()),
+            trailer::field_varint(24, first_frame),
+        ]),
+    ]));
+    let input = dir.join("in.insv");
+    std::fs::write(&input, insv).unwrap();
+    (dir, input)
+}
+
+/// Writes zeros over the packets `packets` of the video stream `stream`: over all of it, or (`inside`) over its second
+/// half, which the decoder reports with a different message.
+fn damage(input: &Path, stream: usize, packets: std::ops::Range<usize>, inside: bool) {
+    let out = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", &format!("v:{stream}")])
+        .args(["-show_entries", "packet=pos,size", "-of", "compact=p=0"])
+        .arg(input)
+        .output()
+        .unwrap();
+    let mut bytes = std::fs::read(input).unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    for line in &lines[packets] {
+        let field = |key: &str| -> usize {
+            let value = line.split('|').find_map(|kv| kv.strip_prefix(key));
+            value.unwrap().trim().parse().unwrap()
+        };
+        let (at, size) = (field("pos="), field("size="));
+        let part = if inside { size / 2..size } else { 0..size };
+        bytes[at..][part].fill(0);
+    }
+    std::fs::write(input, bytes).unwrap();
+}
+
+/// The error text (`None`: exit code 0) and the grey pictures of the output.
+fn stitch(input: &Path, extra: &[&str]) -> (Option<String>, Vec<Vec<u8>>) {
+    let output = input.with_file_name("out.mp4");
+    let run = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+        .args(["video", "--gpu", "off", "--no-denoise", "--no-seam-flow"])
+        .args(["--no-color-fusion", "--crf", "0", "--preset", "ultrafast"])
+        .args(extra)
+        .arg(input)
+        .arg(&output)
+        .output()
+        .unwrap();
+    let raw = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(&output)
+        .args(["-map", "0:v", "-fps_mode", "passthrough", "-f", "rawvideo"])
+        .args(["-pix_fmt", "gray", "pipe:1"])
+        .output()
+        .unwrap();
+    let error = (!run.status.success()).then(|| String::from_utf8_lossy(&run.stderr).into_owned());
+    let frames = raw.stdout.chunks(OUT).map(<[u8]>::to_vec).collect();
+    (error, frames)
+}
+
+/// The time in the last output of `stitch` where the tone starts.
+fn tone_start(input: &Path) -> f64 {
+    let raw = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(input.with_file_name("out.mp4"))
+        .args(["-map", "0:a", "-ac", "1", "-f", "s16le", "pipe:1"])
+        .output()
+        .unwrap();
+    let mut samples = raw.stdout.as_chunks().0.iter();
+    let first = samples.position(|&s| i16::from_le_bytes(s).unsigned_abs() > 3000);
+    first.expect("no tone") as f64 / 48000.0
+}
+
+/// Without the copy of the last frame that a Studio export can have.
+fn whole(input: &Path) -> (Option<String>, Vec<Vec<u8>>) {
+    stitch(input, &["--end", "1.967"])
+}
+
+#[test]
+fn a_lens_stream_that_is_one_tick_late_does_not_double_the_frames() {
+    if no_ffmpeg() {
+        return;
+    }
+    let late = "setpts='N*1000+gte(N,10)'";
+    let (dir, input) = recording("late", ["setpts=N*1000", late], |_| true);
+    let (good_dir, good) = recording("in-step", ["setpts=N*1000"; 2], |_| true);
+    let (error, frames) = whole(&input);
+    assert_eq!((error, frames.len()), (None, FRAMES));
+    assert!(frames == whole(&good).1);
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&good_dir).unwrap();
+}
+
+#[test]
+fn a_missing_frame_does_not_move_the_picture_or_the_rotation_of_the_other_frames() {
+    if no_ffmpeg() {
+        return;
+    }
+    let all = "setpts=N*1000";
+    let gap = "setpts=N*1000,select='not(eq(n,10))'";
+    let (good_dir, good) = recording("no-gap", [all, all], |_| true);
+    let (dir, input) = recording("gap", [gap, gap], |n| n != 10);
+    let (_, want) = whole(&good);
+    let (error, frames) = whole(&input);
+    assert_eq!((error, frames.len()), (None, FRAMES));
+    let same = |n: usize| frames[n] == want[n];
+    assert!((0..10).chain(11..FRAMES).all(same));
+    // The frame before the gap stays, with its own rotation.
+    assert!(frames[10] == want[9]);
+    let (error, cut) = stitch(&input, &["--start", "1.334", "--end", "1.5"]);
+    assert_eq!((error, cut.len()), (None, 6));
+    assert!(cut[..] == want[40..46]);
+    std::fs::remove_dir_all(&dir).unwrap();
+    // A range that starts in a gap: its first picture is the one after the gap, with the rotation of that picture.
+    let gap = "setpts=N*1000,select='not(between(n,10,12))'";
+    let (dir, input) = recording("range-in-gap", [gap, gap], |n| !(10..13).contains(&n));
+    let (error, cut) = stitch(&input, &["--start", "0.3667", "--end", "0.5"]);
+    assert_eq!((error, cut.len()), (None, 5));
+    assert!(cut[0] == want[13] && cut[1] == want[13] && cut[2..] == want[13..16]);
+    std::fs::remove_dir_all(&dir).unwrap();
+    // More missing frames than frames.
+    let gap = "setpts='N*1000+gte(N,40)*90000'";
+    let (dir, input) = recording("long-gap", [gap, gap], |_| true);
+    let (error, frames) = stitch(&input, &["--end", "4.967"]);
+    assert_eq!((error, frames.len()), (None, 150));
+    assert!(frames[..40] == want[..40] && (40..130).all(|n| frames[n] == want[39]));
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&good_dir).unwrap();
+}
+
+#[test]
+fn a_video_that_starts_after_the_audio_keeps_its_first_picture_and_its_length() {
+    if no_ffmpeg() {
+        return;
+    }
+    let (good_dir, good) = recording("from-0", ["setpts=N*1000"; 2], |_| true);
+    let (dir, input) = recording("offset", ["setpts=N*1000+2000"; 2], |_| true);
+    let first_time = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "v:0"])
+        .args(["-show_entries", "stream=start_time", "-of", "csv=p=0"])
+        .arg(&input)
+        .output()
+        .unwrap();
+    let first_time = String::from_utf8_lossy(&first_time.stdout);
+    assert!(first_time.starts_with("0.066"), "{first_time}");
+    assert!(whole(&input) == whole(&good));
+    // The tone comes 2 frames earlier in the output, as the pictures.
+    let tone = 1.0 - 2.0 / 30.0;
+    assert!((tone_start(&input) - tone).abs() < 0.03);
+    let part = ["--start", "0.667", "--end", "1.5"];
+    assert!(stitch(&input, &part) == stitch(&good, &part));
+    assert!((tone_start(&input) - (tone - 20.0 / 30.0)).abs() < 0.03);
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&good_dir).unwrap();
+}
+
+#[test]
+fn damage_is_an_error_and_the_other_frames_stay_correct() {
+    if no_ffmpeg() {
+        return;
+    }
+    let lenses = ["setpts=N*1000"; 2];
+    let (good_dir, good) = recording("good", lenses, |_| true);
+    let (_, want) = whole(&good);
+    assert_eq!(want.len(), FRAMES);
+    // The damage of one or two lenses, from the first frame or in the middle: 5 packets, thus at most 10 frames.
+    for (name, streams, first, inside) in [
+        ("one", &[0][..], 23, false),
+        ("other", &[1], 23, false),
+        ("both", &[0, 1], 23, false),
+        ("start", &[0], 0, false),
+        ("inside", &[0], 23, true),
+    ] {
+        let (dir, input) = recording(name, lenses, |_| true);
+        for &stream in streams {
+            damage(&input, stream, first..first + 5, inside);
+        }
+        let (error, frames) = whole(&input);
+        let error = error.unwrap_or_else(|| panic!("{name}: exit code 0"));
+        assert!(error.contains("damaged after frame"), "{name}: {error}");
+        assert_eq!(frames.len(), FRAMES, "{name}: {error}");
+        let group = first / 10 * 10;
+        for n in (0..first).chain(group + 10..FRAMES) {
+            assert!(frames[n] == want[n], "{name}: frame {n}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    std::fs::remove_dir_all(&good_dir).unwrap();
+}
+
+#[test]
+fn the_error_of_a_time_range_gives_the_frame_of_the_recording() {
+    if no_ffmpeg() {
+        return;
+    }
+    let (dir, input) = recording("range", ["setpts=N*1000"; 2], |_| true);
+    damage(&input, 0, 33..38, false);
+    let (error, frames) = stitch(&input, &["--start", "0.5", "--end", "1.9"]);
+    let error = error.expect("exit code 0");
+    let frame: usize = error
+        .split("damaged after frame ")
+        .nth(1)
+        .and_then(|text| text.split_whitespace().next()?.parse().ok())
+        .unwrap_or_else(|| panic!("{error}"));
+    // The first damaged frame is 33. The decoder works ahead, thus the error gives an earlier frame of the recording:
+    // the range starts at frame 15.
+    assert!((15..=33).contains(&frame), "{error}");
+    assert_eq!(frames.len(), 43);
+    // The damage is not in this range.
+    let (error, frames) = stitch(&input, &["--end", "0.5"]);
+    assert_eq!((error, frames.len()), (None, 16));
+    // The audio has the length of the video.
+    stitch(&input, &["--end", "1.967"]);
+    let out = Command::new("ffprobe")
+        .args(["-v", "error", "-show_entries", "stream=duration"])
+        .args(["-of", "csv=p=0"])
+        .arg(input.with_file_name("out.mp4"))
+        .output()
+        .unwrap();
+    let durations: Vec<f64> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| l.trim().trim_end_matches(',').parse().unwrap())
+        .collect();
+    assert_eq!(durations.len(), 2, "{durations:?}");
+    assert!((durations[0] - durations[1]).abs() < 0.05, "{durations:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
