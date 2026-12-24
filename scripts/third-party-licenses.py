@@ -4,6 +4,7 @@ Usage (from the repository root): python3 scripts/third-party-licenses.py
 It needs cargo and no Python packages. It stops for a licence that is not in KNOWN: read that licence, then add it.
 """
 
+import html
 import json
 import re
 import subprocess
@@ -62,6 +63,19 @@ def without_file(crate: dict) -> str:
     raise SystemExit(f"{crate['name']} has no licence file, and there is no text for {crate['license']}")
 
 
+def standard_library() -> list[str]:
+    """The notices of the Rust standard library: the text about its own files, then the texts of the crates in it."""
+    sysroot = subprocess.run(["rustc", "--print", "sysroot"], check=True, stdout=subprocess.PIPE, text=True).stdout
+    page = Path(sysroot.strip(), "share/doc/rust/COPYRIGHT-library.html").read_text(encoding="utf-8")
+    own, crates_in_it = page.split('id="in-tree-files">')[1].split('id="out-of-tree-dependencies">')
+    own = [line.strip() for line in html.unescape(re.sub("<[^>]*>", "", own)).splitlines() if line.strip()]
+    others = re.findall("<pre>(.*?)</pre>", crates_in_it, re.DOTALL)
+    names = re.findall(r"<h3>\W*(.*?)</h3>.*?<b>License:</b> (.*?)</p>", crates_in_it, re.DOTALL)
+    assert others and names, "COPYRIGHT-library.html has a new form"
+    own += ["Crates that the build of the library uses:", *(f"{name}: {license}" for name, license in names)]
+    return ["\n".join(["The Rust Standard Library", *own]), *map(html.unescape, others)]
+
+
 def main() -> None:
     texts: dict[str, tuple[int, str]] = {}  # The words of a text -> its number and the text
     lines = []
@@ -69,14 +83,13 @@ def main() -> None:
     def number(text: str) -> int:
         return texts.setdefault(" ".join(text.split()), (len(texts) + 1, text.strip()))[0]
 
-    standard = {"name": "Rust standard library", "version": "", "license": "MIT OR Apache-2.0",
-                "authors": ["The Rust Project Developers"], "repository": "https://github.com/rust-lang/rust"}
-    for crate in [standard, *crates()]:
-        name = f"{crate['name']} {crate['version']}".strip()
+    numbers = ", ".join(str(n) for n in sorted({number(text) for text in [MIT, *standard_library()]}))
+    lines.append(f"Rust standard library (https://github.com/rust-lang/rust): MIT OR Apache-2.0. Texts: {numbers}")
+    for crate in crates():
+        name = f"{crate['name']} {crate['version']}"
         if not known(crate["license"] or ""):
             raise SystemExit(f"{name} has the licence {crate['license']}: read it, then add it to KNOWN in {__file__}")
-        folder = Path(crate["manifest_path"]).parent if "manifest_path" in crate else None
-        files = sorted(f for f in folder.iterdir() if f.is_file() and FILE.match(f.name)) if folder else []
+        files = sorted(f for f in Path(crate["manifest_path"]).parent.iterdir() if f.is_file() and FILE.match(f.name))
         found = [f.read_text(encoding="utf-8", errors="replace") for f in files] or [without_file(crate)]
         numbers = ", ".join(str(n) for n in sorted({number(text) for text in found}))
         lines.append(f"{name} ({crate['repository'] or 'no repository'}): {crate['license']}. Texts: {numbers}")

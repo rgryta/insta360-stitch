@@ -147,7 +147,7 @@ def measure_clip(binary: str, clip: Path, model: Path | None, work: Path, start:
     command = [binary, "seam-dump", str(clip), str(out), "--every", "2", "--limit", "300", "--belts-every", "2", "--flows", "--gpu", "off"]
     command += ["--start", f"{start:.3f}"] if start else []
     command += ["--seam-model", str(model)] if model else []
-    command += ["--seam-mix"] if model and mix else []
+    command += ["--seam-mix"] if mix else []
     subprocess.run(command, check=True, capture_output=True, text=True)
     dump = load_dump(out)
     meta = json.loads((out / "meta.json").read_text())
