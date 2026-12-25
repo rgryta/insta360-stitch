@@ -1715,28 +1715,42 @@ fn on_timeline<T: Clone>(values: Vec<T>, timeline: Option<&[usize]>) -> Vec<T> {
     }
 }
 
-/// The entry of the camera data for each output frame, when the camera data also has the frames that are not in the video
-/// (see `timeline`). `None` if the entries fit the frames of the file, or if neither fits.
+/// The number of entries of the camera data, and the entry for each output frame, when the camera data also has frames that
+/// are not in the video (all or some of them, see `timeline`). `None` if the entries fit the frames of the file, or if
+/// they do not fit at all.
 fn timeline_of_all_frames(
     trailer: &Trailer,
     video_s: &[f64],
     timeline: &[usize],
     fps: f64,
-) -> Option<Vec<usize>> {
-    let (frames, all) = (video_s.len(), timeline.len());
+) -> Option<(usize, Vec<usize>)> {
+    let frames = video_s.len();
     let fits = |times: &[f64]| first_unmatched_frame(video_s, times, fps, frames).is_none();
     // A TimeShift or timelapse has one time for each frame of the file.
-    if trailer.frame_times.is_some()
-        || uses_recorded_frame_times(trailer, frames) != uses_recorded_frame_times(trailer, all)
-        || fits(&frame_times_us(trailer, frames, fps))
-    {
+    if trailer.frame_times.is_some() || fits(&frame_times_us(trailer, frames, fps)) {
         return None;
     }
-    // The first output frame that shows a frame of the file is at the time of that frame.
-    let entry = |frame: usize| timeline.partition_point(|&shown| shown < frame);
-    let times = frame_times_us(trailer, all, fps);
-    let of_file: Vec<f64> = (0..frames).map(|frame| times[entry(frame)]).collect();
-    fits(&of_file).then(|| timeline.iter().map(|&frame| entry(frame)).collect())
+    // The table can have fewer entries than there are output frames.
+    let recorded = |count: usize| uses_recorded_frame_times(trailer, count);
+    let counts: Vec<usize> = (frames..=timeline.len().max(frames)).collect();
+    let more = counts.partition_point(|&count| recorded(count) == recorded(frames));
+    let count = counts[more - 1];
+    let times = frame_times_us(trailer, count, fps);
+    // From the entry of one frame, the entry of the next frame is the one with the nearest time step.
+    let mut entries = vec![0];
+    for step in video_s.windows(2) {
+        let last = entries[entries.len() - 1];
+        let time = times[last] + (step[1] - step[0]) * 1e6;
+        let nearer = |pair: &&[f64]| (pair[1] - time).abs() < (pair[0] - time).abs();
+        entries.push(last + times[last..].windows(2).take_while(nearer).count());
+    }
+    let of_file: Vec<f64> = entries.iter().map(|&entry| times[entry]).collect();
+    fits(&of_file).then(|| {
+        (
+            count,
+            timeline.iter().map(|&frame| entries[frame]).collect(),
+        )
+    })
 }
 
 /// A running decoder. ffmpeg ends without an error after damage: it shows the nearest good picture. Only its messages tell
@@ -2005,12 +2019,12 @@ fn video(
             timeline.len()
         );
     }
-    // The camera data has one entry for each frame of the file, or also the entries of the missing frames.
+    // The camera data has one entry for each frame of the file, or also entries of missing frames.
     let all_frames = timeline
         .zip(video_times.as_deref())
         .and_then(|(timeline, times)| timeline_of_all_frames(&trailer, times, timeline, probe.fps));
-    let (camera_frames, camera_timeline) = match all_frames.as_deref() {
-        Some(entries) => (entries.len(), Some(entries)),
+    let (camera_frames, camera_timeline) = match &all_frames {
+        Some((count, entries)) => (*count, Some(entries.as_slice())),
         None => (file_frames, timeline),
     };
     let trim_ms = if options.no_camera_trim {
