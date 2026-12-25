@@ -23,6 +23,14 @@ use jpeg_encoder::{ColorType, Encoder, EncodingError};
 use rayon::prelude::*;
 use zune_jpeg::zune_core::{bytestream::ZCursor, options::DecoderOptions};
 
+/// In place of `eprintln!` of std, which stops the program when nobody reads the messages (`2>&1 | head -1`).
+macro_rules! eprintln {
+    ($($message:tt)*) => {{
+        use std::io::Write as _;
+        writeln!(std::io::stderr(), $($message)*).ok();
+    }};
+}
+
 mod bullet_time_cut;
 use bullet_time_cut::bullet_time_cut;
 #[cfg(feature = "seam-dump")]
@@ -397,8 +405,12 @@ fn info(path: &Path) -> Result<()> {
         "flickerSpansMs": trailer.flicker_spans_ms(),
         "preview": trailer.preview_size().map(|(width, height)| serde_json::json!({ "width": width, "height": height })),
     });
-    println!("{}", serde_json::to_string_pretty(&json)?);
-    Ok(())
+    writeln!(
+        std::io::stdout(),
+        "{}",
+        serde_json::to_string_pretty(&json)?
+    )
+    .map_err(|e| format!("cannot write the JSON: {e}").into())
 }
 
 /// The number of output rows that the CLI stitches at one time on the processor.
@@ -1559,7 +1571,12 @@ fn pipeline<P: Send>(
             }
             if (index + 1).is_multiple_of(30) {
                 let fps = (index + 1) as f64 / started.elapsed().as_secs_f64();
-                eprint!("\rframe {}/{limit} ({fps:.1} fps)", index + 1);
+                write!(
+                    std::io::stderr(),
+                    "\rframe {}/{limit} ({fps:.1} fps)",
+                    index + 1
+                )
+                .ok();
             }
             Ok(())
         };

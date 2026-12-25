@@ -98,6 +98,48 @@ fn a_finished_video_that_cannot_move_to_the_output_is_not_deleted() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn a_closed_pipe_for_the_messages_does_not_stop_a_video() {
+    if !has("ffmpeg") || !has("ffprobe") {
+        eprintln!("no ffmpeg: the test did not run");
+        return;
+    }
+    let (dir, input) = synthetic_insv("closed-pipe", false);
+    let folder = dir.join("out");
+    std::fs::create_dir(&folder).unwrap();
+    // As `2>&1 | head -1` after its first line: nobody reads the pipe.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let status = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+        .args(["video", "--gpu", "off"])
+        .arg(&input)
+        .arg(folder.join("out.mp4"))
+        .stderr(writer)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(0));
+    assert_eq!(frames(&folder.join("out.mp4")), 7);
+    // The work folder is gone.
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+
+    // The JSON of `info` is lost: this is an error, with a message.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let out = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+        .arg("info")
+        .arg(&input)
+        .stdout(writer)
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap()
+        .wait_with_output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(error.starts_with("insta360-stitch: "), "{error}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn a_video_to_a_link_goes_to_the_file_of_the_link() {
