@@ -146,7 +146,8 @@ its rotation changes by up to approximately 1 pixel between exports. In a bracke
 approximately 3 pixels, both rotations agree with the movement to approximately 1 pixel. Where the camera did not
 move, our rotation is smaller than that of Studio. The rotation adds approximately 2 s for each photo.
 
-The merge holds all the photos in memory: approximately 0.4 GB for each 72 MP photo.
+The merge holds all the photos in memory: approximately 0.25 GB for each 72 MP photo, and 0.3 GB more. A bracket of 3
+photos needs 1.0 GB, and a bracket of 7 photos needs 2.0 GB.
 
 ## Video
 
