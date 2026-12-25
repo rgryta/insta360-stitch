@@ -129,7 +129,7 @@ stitched = file.stitch_photo(rgb, width, height)  # decoded pixels in, stitched 
 
 | Task | Desktop, 24 threads, RTX 4070 Ti | Intel Core 3 N355 |
 |---|---|---|
-| Photo, 72 MP | 1.5 s (2.1 s without the GPU) | - |
+| Photo, 72 MP | 1.2 s (2.1 s without the GPU) | - |
 | Video, 8K at 24 fps | 8.1 frames/s (2.7 without the GPU) | 0.8 frames/s |
 | Video, 5.7K at 60 fps | 14.2 frames/s (4.6 without the GPU) | 6.8 to 6.9 frames/s at a width of 1920 |
 

@@ -14,12 +14,14 @@ the full output in memory.
 
 ## Videos
 
-The stitch of one 8K frame (7680x3840, yuv420p):
+The stitch of one 8K frame (7680x3840, yuv420p) on the processor, without the seam flow and the colour fusion:
 
 | Computer | 1 thread | All threads |
 |---|---|---|
 | Desktop, 24 threads | 0.6 s | 53 ms |
 | Intel Core 3 N355, 8 cores, with other services running | 1.2 s | approximately 0.45 s |
+
+With the seam flow and the colour fusion (the default), the desktop needs 1.2 s and 106 ms.
 
 The stitch needs approximately 200 MB of memory at 8K. ffmpeg needs more (see
 [Hardware encoding](hardware-encoding.md)).
@@ -46,7 +48,5 @@ of each frame (approximately 0.1 s) runs on two threads at the same time as the 
 frame. On the desktop with NVENC, an 8K video took 30% more time with the seam flow than with
 `--no-seam-flow` (measured one after the other), and the CLI keeps 3 more decoded frames (130 MB at 8K). All rows were measured
 on 2026-12-21 (peak memory of the CLI and ffmpeg together, with the stitch on the processor). During the N355 runs, the
-load average was 22 to 28 (the other services and the test). With the stitch on the GPU (the default when
-there is one), 120 frames of 8K take 13 s in place of 46 s on the desktop (NVENC), and 157 s in place
-of 247 to 302 s on the N355 (VAAPI and QSV, other services running). Without the denoise, they take 11 s in place
-of 18 s on the desktop, and 31 s in place of 104 s on the N355. See [the CLI documentation](cli.md#video).
+load average was 22 to 28 (the other services and the test). [The CLI documentation](cli.md#video) gives times
+with other encoder options.
