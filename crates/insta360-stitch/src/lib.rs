@@ -501,7 +501,8 @@ impl Stitcher {
     }
 
     /// Makes the per-frame stitcher for lens streams of `lens_size` x `lens_size` and an output of `width` pixels.
-    /// The default width is `2 * lens_size`. See [`FrameStitcher`].
+    /// The default width is `2 * lens_size`. `lens_size` is the size of the streams in the file: if you scale them
+    /// before the stitch, also call [`FrameStitcher::with_scaled_lenses`]. See [`FrameStitcher`].
     pub fn frame_stitcher(&self, lens_size: usize, width: Option<usize>) -> Result<FrameStitcher> {
         if let Some(why) = &self.unsupported {
             return Err(Error::Unsupported(why.clone()));

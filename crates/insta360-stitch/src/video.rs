@@ -38,6 +38,13 @@ fn grid_step(width: usize) -> usize {
     (width / 960).max(1)
 }
 
+fn check_lens_size(lens_size: usize) -> Result<()> {
+    if lens_size < 8 || !lens_size.is_multiple_of(2) || lens_size > MAX_VIDEO_WIDTH {
+        return unsupported(format!("unsupported lens stream size {lens_size}"));
+    }
+    Ok(())
+}
+
 /// The lens model at one output position: u0, v0, u1, v1 (lens pixels), the seam weight of lens 0, and how far
 /// inside the field of view of each lens the ray is (degrees, positive inside).
 type Point = [f32; 7];
@@ -153,9 +160,7 @@ impl FrameStitcher {
                 "make the model of a frame stitcher with the identity as level rotation",
             );
         }
-        if lens_size < 8 || !lens_size.is_multiple_of(2) || lens_size > MAX_VIDEO_WIDTH {
-            return unsupported(format!("unsupported lens stream size {lens_size}"));
-        }
+        check_lens_size(lens_size)?;
         if width == 0 || !width.is_multiple_of(4) || width > MAX_VIDEO_WIDTH {
             return invalid(format!(
                 "the output width must be a multiple of 4 and at most {MAX_VIDEO_WIDTH}, not {width}"
@@ -182,6 +187,22 @@ impl FrameStitcher {
                 .map(|i| column_angle(i * step, width))
                 .collect(),
         })
+    }
+
+    /// Changes the size of the input frames: the caller scales the lens streams to `lens_size` x `lens_size` before
+    /// the stitch, for example for an output that is narrower than two lens streams. Make the stitcher for the size of
+    /// the streams in the file, then call this. A stitcher that is made for the smaller size reads each lens up to
+    /// 0.5 pixel from the correct position.
+    pub fn with_scaled_lenses(mut self, lens_size: usize) -> Result<Self> {
+        check_lens_size(lens_size)?;
+        if lens_size != self.lens_size {
+            self.model.resize(self.lens_size, lens_size);
+            self.lens_size = lens_size;
+            // They are for the old size.
+            self.strips = OnceLock::new();
+            self.fusion = OnceLock::new();
+        }
+        Ok(self)
     }
 
     pub fn width(&self) -> usize {
