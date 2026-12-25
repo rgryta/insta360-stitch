@@ -839,6 +839,29 @@ mod tests {
     }
 
     #[test]
+    fn a_colour_difference_on_one_part_of_the_seam_is_corrected_on_that_part() {
+        // Lens 1 is darker only on the seam columns 30..70.
+        let flat = |v: u8| vec![[v, v, v]; BAND.len() * W];
+        let mut darker = flat(60);
+        for (i, pixel) in darker.iter_mut().enumerate() {
+            if (30..70).contains(&(i % W)) {
+                *pixel = [48; 3];
+            }
+        }
+        let maps = mgp(
+            &[flat(60), darker],
+            &vec![false; BAND.len() * W],
+            &mut FusionHistory::default(),
+        );
+        let gain = |col: f64| {
+            maps.gains_at(&camera_from_pano(&seam_direction(49.5, col)))[1][1] as f64 - 1.0
+        };
+        // Lens 1 gets lighter in the middle of that part, and does not change at the mirrored place of the seam.
+        let (there, mirrored) = (gain(50.0), gain(150.0));
+        assert!(there > 0.01 && mirrored.abs() < 0.001, "{there} {mirrored}");
+    }
+
+    #[test]
     fn a_flat_seam_with_an_offset_gets_an_equal_correction_on_each_lens() {
         // No texture: the correlation with the mean subtraction is 0 here, Insta360's correlation is 1.
         let flat = |v: u8| vec![[v, v, v]; BAND.len() * W];
