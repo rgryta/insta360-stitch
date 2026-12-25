@@ -1936,6 +1936,8 @@ fn decoder_command(
     command
         // Else the HEVC decoder is silent about damage inside a frame.
         .args(["-err_detect", "explode"])
+        // Else ffmpeg ends with the status 69 when most frames are damaged, and the good frames are lost.
+        .args(["-max_error_rate", "1"])
         // After the defaults: thus an option of the user replaces a default.
         .args(&options.decoder_args)
         .arg("-i")
@@ -2141,7 +2143,9 @@ fn video(
         None => options.width.unwrap_or(2 * probe.lens_size),
     };
     let lens_size = probe.lens_size.min(width / 2);
-    let frames = stitcher.frame_stitcher(lens_size, Some(width))?;
+    let frames = stitcher
+        .frame_stitcher(probe.lens_size, Some(width))?
+        .with_scaled_lenses(lens_size)?;
     let frames = match seam_model {
         Some(model) => seam_model::add(frames, model, options.seam_mix)?,
         None => frames,

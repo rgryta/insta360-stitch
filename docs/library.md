@@ -47,9 +47,11 @@ have it, and Windows on ARM needs clang.
 
 The main entry points: `read_trailer` reads the trailer from a seekable source, and `Stitcher::new` makes the stitcher.
 Then use `Stitcher::photo`, `photo_into` or `photo_bands` for a photo, `Stitcher::frame_stitcher` for a stabilized
-video, and `Stitcher::video_maps` for the remap planes. `read_preview` and `preview_rgb` give the camera preview. The
-Rust library also has functions that the packages do not have: the merge of an HDR bracket (`merge_bracket`) and the
-GPS track (`gps_track`, `gpx`). See the API documentation on docs.rs.
+video, and `Stitcher::video_maps` for the remap planes. For these two, give the size of the lens streams in the file. If
+you scale the streams down before a stabilized stitch, also call `FrameStitcher::with_scaled_lenses` with the new size.
+`read_preview` and `preview_rgb` give the camera preview. The Rust library also has functions that the packages do not
+have: the merge of an HDR bracket (`merge_bracket`) and the GPS track (`gps_track`, `gpx`). See the API documentation on
+docs.rs.
 
 ## Node.js
 
@@ -78,7 +80,8 @@ const { width, height, rgb } = await file.preview();
 await sharp(rgb, { raw: { width, height, channels: 3 } }).jpeg().toFile('poster.jpg');
 ```
 
-For a video, `await file.videoMaps(lensWidth, lensHeight)` gives five planes. The default output
+For a video, `await file.videoMaps(lensWidth, lensHeight)` gives five planes. Give the size of the lens
+streams in the file, and do not scale the streams before the filter. The default output
 width is `2 * lensWidth`. Give the planes to ffmpeg as raw inputs with `FFMPEG_FILTER`. Then use
 `await addSphericalMetadata(ffmpegOutput, finalOutput)` to add the 360 video metadata. Do not use
 `-movflags +faststart` in ffmpeg, because `addSphericalMetadata` also moves the `moov` box to the
@@ -171,7 +174,8 @@ while the function runs.
 
 Other members of `Insta360File`: `preview()` and `preview_size` (the small preview of the camera), `local_time`,
 `offset_state`, `is_pure_video` and `iso`. `video_maps` gives a dict with the keys `width`, `height`, `x0`, `y0`,
-`x1`, `y1` and `mask`; give the planes to ffmpeg with `FFMPEG_FILTER`. The module also has
+`x1`, `y1` and `mask`; give the planes to ffmpeg with `FFMPEG_FILTER`. Its arguments are the size of the lens
+streams in the file: do not scale the streams before the filter. The module also has
 `camera_utc_offset_minutes(local_time, utc_unix_seconds)`. A `Denoiser` has `frame_bytes`, the size of one frame.
 
 ### Denoise
@@ -258,7 +262,9 @@ The Kotlin library has no video stitcher. For a video without stabilization, dec
 `MediaCodec` and stitch them in a GLES or Vulkan shader of the app. `file.videoMaps(lensWidth, lensHeight)` gives the
 planes that `FFMPEG_FILTER` uses: for each output pixel, the pixel position in the stream of lens 0 (`x0`, `y0`) and of
 lens 1 (`x1`, `y1`), as 16-bit little-endian values (65535: outside that lens), and the blend weight of lens 0 (`mask`,
-0 to 255). Load the planes as textures once, then mix the two samples with the weight for each frame. A stabilized
+0 to 255). Load the planes as textures once, then mix the two samples with the weight for each frame. Give `videoMaps`
+the size of the lens streams in the file. The texture coordinate of a position is `(x0 + 0.5) / lensWidth`: it is
+correct also for a texture that is smaller than the stream. A stabilized
 video needs a different rotation for each frame, thus the planes do not apply to it.
 
 To stitch a full-resolution photo, use the `Bitmap` form. It reads and writes the pixels of the bitmaps directly, thus

@@ -10,7 +10,8 @@ cargo test -p insta360-stitch -p insta360-stitch-cli -p insta360-stitch-jni --lo
 (cd bindings/python && uv run pytest)
 ```
 
-CI runs the same commands. It runs the Python tests on Python 3.12 and on the free-threaded Python 3.14t
+CI runs the same commands. It runs the Node.js tests on Node.js 26 (the active LTS) and 18 (the lowest version that the
+package supports). It runs the Python tests on Python 3.12 and on the free-threaded Python 3.14t
 (`uv run --python 3.14t pytest`). The video tests of the CLI need `ffmpeg` and `ffprobe`, and some tests need a GPU.
 Without them, these tests do not run, and the output of `cargo test` has a line `SKIPPED` for each of them. If you set
 `INSTA360_EXPECT_FFMPEG`, `INSTA360_EXPECT_GPU` or `INSTA360_EXPECT_REAL_GPU` (a GPU that is not a software adapter),

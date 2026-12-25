@@ -29,10 +29,11 @@ jobs:
       INSTA360_EXPECT_FFMPEG: 1
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
+          toolchain: stable
           components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --all --check
         if: runner.os == 'Linux'
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -68,8 +69,10 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.91
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "1.91"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo check -p insta360-stitch -p insta360-stitch-cli --locked
 
   node:
@@ -86,16 +89,26 @@ jobs:
         working-directory: bindings/node
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 26
       - run: npm ci
       - run: npm run build
       # The build makes these two files again: the committed files must be the same.
       - run: git diff --exit-code index.js index.d.ts
+      # The active LTS.
       - run: npm test
+      # The lowest version of `engines`. Node.js 18 has no build for Windows on Arm.
+      - uses: actions/setup-node@v7
+        if: matrix.os != 'windows-11-arm'
+        with:
+          node-version: 18
+      - run: npm test
+        if: matrix.os != 'windows-11-arm'
 
   python:
     strategy:
@@ -108,9 +121,11 @@ jobs:
         working-directory: bindings/python
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv run --python 3.12 pytest -q
       # Python 3.14t has no GIL. The module must not turn the GIL on again when Python imports it.
       - run: uv run --python 3.14t pytest -q
