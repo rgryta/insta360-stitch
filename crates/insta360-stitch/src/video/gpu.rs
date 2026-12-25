@@ -16,6 +16,7 @@ use super::{FrameFlow, FrameFusion, FrameRotation, FrameStitcher};
 use crate::blend::{H as GH, W as GW};
 use crate::error::{invalid, unsupported, Result};
 use crate::gpu::{lost, Fail};
+use crate::lens::LensModel;
 use crate::seamflow::SeamFlow;
 
 /// The most row rotations of a lens (the CLI uses 5).
@@ -32,6 +33,8 @@ pub struct GpuVideo {
     name: String,
     /// The output width, the output height and the lens size of the frame stitcher.
     size: (usize, usize, usize),
+    /// The camera of the frame stitcher (see `camera`).
+    camera: Option<(Vec<f32>, bool)>,
     pipelines: [wgpu::ComputePipeline; 3],
     luma: wgpu::Texture,
     chroma: wgpu::Texture,
@@ -50,6 +53,12 @@ struct Pending {
     out: Vec<u8>,
     submission: wgpu::SubmissionIndex,
     mapped: mpsc::Receiver<std::result::Result<(), wgpu::BufferAsyncError>>,
+}
+
+/// The lens data that a [`GpuVideo`] keeps on the GPU, to compare two cameras: the lens model, and the lens guard, which
+/// selects the masks.
+fn camera(model: &LensModel) -> Option<(Vec<f32>, bool)> {
+    Some((crate::photo_gpu::head(model)?, model.blend.as_ref()?.guard))
 }
 
 impl GpuVideo {
@@ -274,6 +283,7 @@ impl FrameStitcher {
             queue,
             name: info.name,
             size: (w, h, self.lens_size),
+            camera: camera(&self.model),
             pipelines,
             luma,
             chroma,
@@ -302,6 +312,9 @@ impl FrameStitcher {
         self.check_frame(rotation, src, &out)?;
         if gpu.size != (self.width, self.height(), self.lens_size) {
             return invalid("the GPU video was made for a frame stitcher of a different size");
+        }
+        if gpu.camera != camera(&self.model) {
+            return invalid("the GPU video was made for a frame stitcher of a different camera");
         }
         if rotation.rows.iter().any(|rows| rows.len() > MAX_ROWS) {
             return invalid(format!(
@@ -454,7 +467,6 @@ mod tests {
     use crate::fusion::FusionMaps;
     use crate::math::{rotate_matrix, IDENTITY};
     use crate::photo_gpu::common::{self, *};
-    use crate::LensModel;
 
     #[test]
     fn the_gpu_stitch_is_near_the_stitch_on_the_processor() {
@@ -606,5 +618,20 @@ mod tests {
             vec![0; other.output_frame_bytes()],
         );
         assert!(matches!(wrong, Err(crate::Error::InvalidArgument(_))));
+        // The GPU has the lens data of the first camera: it refuses another camera of the same size, but not another
+        // stitcher of the same camera.
+        let with = |offset: &str| {
+            let file = trailer(&[metadata(&[field_bytes(5, offset.as_bytes())])]);
+            let model = LensModel::new(&crate::parse_trailer(&file).unwrap(), 128, IDENTITY);
+            let frames = FrameStitcher::new(&model.unwrap(), 128, 256).unwrap();
+            frames.stitch_yuv420_gpu(&gpu, &rotation, None, None, &frame(1), vec![0; bytes])
+        };
+        assert!(with(OFFSET).is_ok());
+        let other = OFFSET.replacen("2700.400", "2690.400", 1);
+        assert_ne!(other, OFFSET);
+        assert!(matches!(
+            with(&other),
+            Err(crate::Error::InvalidArgument(_))
+        ));
     }
 }

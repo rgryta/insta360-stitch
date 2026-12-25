@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHook } from 'node:async_hooks';
 import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -100,6 +101,18 @@ test('close frees the denoiser, and a later call is an error', async () => {
   assert.equal(denoiser.frameBytes, (WIDTH * HEIGHT * 3) / 2);
 });
 
+// The release of a GPU can take 100 ms. A clock and a GPU are not in each test run, thus this test looks for the work
+// on the libuv pool.
+test('close frees the denoiser off the event loop', () => {
+  const denoiser = new Denoiser(WIDTH, HEIGHT);
+  const works = [];
+  const hook = createHook({ init: (_, type) => type === 'napi_rs_async_work' && works.push(type) }).enable();
+  denoiser.close();
+  denoiser.close(); // Has nothing to free.
+  hook.disable();
+  assert.equal(works.length, 1);
+});
+
 test('creates a denoiser off the event loop', async () => {
   const creating = Denoiser.create(WIDTH, HEIGHT, 2);
   assert.ok(creating instanceof Promise);
@@ -184,6 +197,9 @@ test('gives the denoise setting of Studio for the mode and the ISO, and the deno
   const denoiser = new Denoiser(WIDTH, HEIGHT, 16, { knee: 1800 / 64, limit: 20 });
   assert.equal(denoiser.frameBytes, WIDTH * HEIGHT * 3 / 2);
   assert.throws(() => new Denoiser(WIDTH, HEIGHT, 1, { knee: 0, limit: 4 }), /invalid argument/);
+  for (const limit of [0, -4, NaN]) {
+    assert.throws(() => new Denoiser(WIDTH, HEIGHT, 1, { knee: 9, limit }), /invalid argument/);
+  }
 });
 
 test('stitches off the event loop, in full and in bands', async () => {
@@ -205,6 +221,12 @@ test('stitches off the event loop, in full and in bands', async () => {
   else assert.ok(band.length === rows.length && band.every((b, i) => Math.abs(b - rows[i]) <= 2));
   await assert.rejects(file.stitchPhotoBand(pattern, 64, 32, 3, 30, 7), /^Error: invalid argument/);
   await assert.rejects(file.stitchPhotoBand(pattern, 64, 32, 3, 0, 4_000_000_000), /^Error: invalid argument/);
+  // A photo or a frame of the wrong type throws at the call.
+  for (const wrong of ['abc', new ArrayBuffer(64 * 32 * 3), undefined]) {
+    assert.throws(() => file.stitchPhoto(wrong, 64, 32, 3), /^Error: invalid argument: .*Buffer/);
+    assert.throws(() => file.stitchPhotoBand(wrong, 64, 32, 3, 0, 1), /^Error: invalid argument: .*Buffer/);
+    assert.throws(() => new Denoiser(WIDTH, HEIGHT).push(wrong), /^Error: invalid argument: .*Buffer/);
+  }
   // A wrong buffer size is also a caller error, not an unsupported file.
   await assert.rejects(file.stitchPhoto(Buffer.alloc(10), 64, 32, 3), /^Error: invalid argument/);
 });

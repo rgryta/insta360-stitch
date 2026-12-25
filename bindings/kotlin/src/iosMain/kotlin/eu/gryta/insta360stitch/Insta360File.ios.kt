@@ -90,6 +90,7 @@ private inline fun <T> ByteArray.pinned(block: (CPointer<ByteVar>?) -> T): T =
 @OptIn(ExperimentalForeignApi::class)
 private fun I360Buffer.bytes(): ByteArray = data?.reinterpret<ByteVar>()?.readBytes(len.toInt()) ?: ByteArray(0)
 
+// `@Throws` gives the exceptions to a Swift caller as errors. Without it, they end the app.
 @OptIn(ExperimentalForeignApi::class, ExperimentalNativeApi::class)
 actual class Insta360File private constructor(file: CPointer<I360File>) : AutoCloseable {
     private val handle = NativeHandle(file)
@@ -112,6 +113,7 @@ actual class Insta360File private constructor(file: CPointer<I360File>) : AutoCl
             }
         }
 
+    @Throws(Exception::class)
     actual suspend fun preview(): PreviewImage = withContext(Dispatchers.IO) {
         handle.use { file ->
             checked { error ->
@@ -126,9 +128,11 @@ actual class Insta360File private constructor(file: CPointer<I360File>) : AutoCl
         }
     }
 
+    @Throws(Exception::class)
     actual suspend fun stitchPhoto(raw: ByteArray, width: Int, height: Int, channels: Int): ByteArray =
         stitchPhotoBand(raw, width, height, channels, 0, height)
 
+    @Throws(Exception::class)
     actual suspend fun stitchPhotoBand(
         raw: ByteArray,
         width: Int,
@@ -163,6 +167,7 @@ actual class Insta360File private constructor(file: CPointer<I360File>) : AutoCl
     // The C API reads the pinned photo without a copy, thus a band call for each band costs nothing extra.
     // shortcut: the bands use the seam cache of the file, which tells photos apart by a sample of their bytes. Add
     // a C function with a callback if two photos ever differ only between the samples.
+    @Throws(Exception::class)
     actual suspend fun stitchPhotoBands(
         raw: ByteArray,
         width: Int,
@@ -181,8 +186,10 @@ actual class Insta360File private constructor(file: CPointer<I360File>) : AutoCl
         } while (row < height)
     }
 
+    @Throws(Exception::class)
     actual suspend fun videoMaps(lensWidth: Int, lensHeight: Int): VideoMaps = videoMaps(lensWidth, lensHeight, null)
 
+    @Throws(Exception::class)
     actual suspend fun videoMaps(lensWidth: Int, lensHeight: Int, width: Int?): VideoMaps = withContext(Dispatchers.IO) {
         // -1 is the default width in the bridge. A negative width from the caller is an error there.
         require(width != -1) { "invalid argument: width must not be negative, it is -1" }
@@ -206,6 +213,7 @@ actual class Insta360File private constructor(file: CPointer<I360File>) : AutoCl
 
     actual companion object {
         // The C library has no GPU: the processor does the work for each value of gpu.
+        @Throws(Exception::class)
         actual suspend fun open(path: String, gpu: GpuMode): Insta360File = withContext(Dispatchers.IO) {
             checked { error ->
                 val out = alloc<CPointerVar<I360File>>()

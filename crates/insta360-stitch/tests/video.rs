@@ -661,6 +661,24 @@ fn a_time_shift_takes_the_exposure_of_each_recorded_capture_time() {
 }
 
 #[test]
+fn a_rolling_shutter_time_or_a_gyro_delay_that_is_not_possible_is_not_used() {
+    let read = |sweep, delay| {
+        let fields = metadata(&[
+            field_bytes(5, OFFSET.as_bytes()),
+            field_f64(25, sweep),
+            field_f64(28, delay),
+        ]);
+        let t = parse_trailer(&trailer(&[fields])).unwrap();
+        (t.rolling_shutter_ms, t.gyro_delay_ms)
+    };
+    assert_eq!(read(1000.0, -1000.0), (1000.0, -1000.0));
+    for wrong in [1000.1, 1e306, f64::INFINITY, f64::NAN] {
+        assert_eq!(read(wrong, wrong), (0.0, 0.0));
+        assert_eq!(read(-wrong, -wrong), (0.0, 0.0));
+    }
+}
+
+#[test]
 fn frame_times_are_the_middle_of_each_exposure_plus_the_gyro_delay() {
     // 10 entries; the first video frame is the entry that ends at the first-frame time (entry 2).
     let table = exposure_table(10, 0, |i| if i == 3 { 0.004 } else { 0.01 });
@@ -764,6 +782,68 @@ fn the_averaged_imu_stream_gives_the_rotations_of_the_sensor_rate_stream() {
     for (frame, (a, b)) in rotations(&averaged).iter().zip(rotations(&raw)).enumerate() {
         let error = angle_between(a, &b);
         assert!(error < 0.02, "frame {frame} is {error:.3} degrees off");
+    }
+}
+
+#[test]
+fn one_wrong_time_in_the_motion_data_does_not_change_the_level() {
+    // 20 s of a camera that turns slowly, with noise on the accelerometer: a short gravity window shows as a shaking level.
+    let file = |wrong: Option<(usize, i64)>| {
+        let mut samples = imu_samples(20_000, 1000, [0, 0, -4096], 101_000_000);
+        for (i, sample) in samples.chunks_mut(20).enumerate() {
+            for k in 0..3 {
+                let noise = (((i * 7919 + k * 104_729) * 2_654_435_761) >> 7) % 801;
+                let raw = u16::from_le_bytes([sample[8 + k * 2], sample[9 + k * 2]]);
+                let raw = raw + noise as u16 - 400;
+                sample[8 + k * 2..10 + k * 2].copy_from_slice(&raw.to_le_bytes());
+            }
+            sample[18..20].copy_from_slice(&(32768u16 + 200).to_le_bytes());
+            if let Some((_, change)) = wrong.filter(|&(at, _)| at == i) {
+                let time = 101_000_000 + i as i64 * 1000 + change;
+                sample[..8].copy_from_slice(&time.to_le_bytes());
+            }
+        }
+        trailer(&[
+            record(0x300, &samples),
+            metadata(&[
+                field_bytes(5, OFFSET.as_bytes()),
+                field_varint(24, 113_000_000),
+            ]),
+        ])
+    };
+    // The frames from 12 s to 18 s of the motion data: with the full stream, and with the part that `Trailer` keeps.
+    let times: Vec<f64> = frame_times().iter().map(|t| t + 100e6).collect();
+    let rotations = |wrong| {
+        let bytes = file(wrong);
+        let t = parse_trailer(&bytes).unwrap();
+        let full = read_imu(&mut std::io::Cursor::new(&bytes), &t).unwrap();
+        let mut all = frame_orientations(&t, &full, &times, Stabilization::Lock).unwrap();
+        let part = t.imu.as_ref().unwrap();
+        all.extend(frame_orientations(&t, part, &times, Stabilization::Lock).unwrap());
+        all.push(orientation(&t).unwrap());
+        all
+    };
+    let clean = rotations(None);
+    // (sample, change of its time in us)
+    for wrong in [
+        (0, -100_000_000),
+        (0, 4_050_000),
+        (0, 3_600_000_000),
+        (5_000, 500_000),
+        (5_000, 3_600_000_000),
+        (5_000, -50_000_000),
+        (4_095, 3_600_000_000),
+        (4_096, 3_600_000_000),
+        (15_000, 3_600_000_000),
+        (19_999, 3_600_000_000),
+    ] {
+        let error = clean
+            .iter()
+            .zip(rotations(Some(wrong)))
+            .map(|(a, b)| angle_between(a, &b))
+            .fold(0.0, f64::max);
+        println!("{wrong:?}: {error:.4} degrees");
+        assert!(error < 0.05, "{wrong:?}: {error:.3} degrees off");
     }
 }
 
@@ -941,6 +1021,23 @@ fn the_stitcher_gives_the_rows_the_rolling_shutter_time_of_the_file() {
         .frame_motions(&imu, 48, 24.0, Stabilization::Lock, false)
         .unwrap();
     assert!(fixed[24].rows[0].is_empty());
+}
+
+#[test]
+fn motion_data_without_six_values_for_each_time_is_an_error() {
+    let mut t = trailer_for(20.0);
+    let mut imu = turning_imu(20.0, |_| 15.0);
+    let times = frame_times();
+    let frames = frame_orientations(&t, &imu, &times, Stabilization::Lock).unwrap();
+    imu.raw.pop();
+    let lock = frame_orientations(&t, &imu, &times, Stabilization::Lock);
+    assert!(matches!(lock, Err(Error::InvalidArgument(_))));
+    let rows = rolling_rotations(&t, &imu, &frames, &[times.clone(), times.clone()], 1e5, 5);
+    assert!(matches!(rows, Err(Error::InvalidArgument(_))));
+    imu.raw.clear();
+    t.imu = Some(imu);
+    let off = frame_orientations(&t, &Imu::default(), &times, Stabilization::Off);
+    assert!(matches!(off, Err(Error::InvalidArgument(_))));
 }
 
 #[test]
