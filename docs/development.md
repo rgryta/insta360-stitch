@@ -44,9 +44,11 @@ the small files in the repository.
 
 ## CI
 
-- A pull request to `main` runs CI. A pull request that changes only Markdown files or `docs/` does not run CI.
+- A pull request to `main` runs CI. A pull request that changes only Markdown files, `docs/` or `training/` does not run CI.
+  The `Training` workflow tests `training/`.
 - A pull request from a fork runs CI only after the maintainer approves the run.
-- The Android and iOS tests run only when you start the Kotlin workflow manually.
+- The Android and iOS tests do not run for a pull request. They run in the `Release` workflow, and when you start the
+  `Kotlin` workflow manually.
 
 ## Release
 
@@ -60,6 +62,31 @@ the small files in the repository.
    crates.io and Maven Central, and makes a GitHub release.
 
 The documentation and the code comments use Simplified Technical English (ASD-STE100).
+
+### After a release that failed
+
+The jobs that publish start only after all the builds and tests are good. Thus, a failure before them publishes nothing.
+If one of these jobs fails, a registry can have the version, or only a part of its packages, and a different registry
+can have nothing. Look at the four registries before you continue.
+
+- **No change is necessary** (for example, a network error): run the failed jobs again, with "Re-run failed jobs" on the
+  page of the run or with `gh run rerun <run id> --failed`. GitHub permits this for 30 days. The jobs use the same commit,
+  and they skip the files, packages and crates that the registry has. If `publish-maven` failed, wait 30 minutes first:
+  Maven Central shows a new version only after 10 to 30 minutes, and it refuses the same version a second time.
+- **A change is necessary, and no registry has a part of the version**: merge the change, then move the tag. The `Tag`
+  workflow does not move a tag. The push of the tag starts the `Release` workflow:
+
+  ```sh
+  git fetch origin
+  git tag -f v<version> origin/main
+  git push -f origin v<version>
+  ```
+
+- **A change is necessary, and a registry has a part of the version**: do not move the tag. The registries would then have
+  different code with the same version. Release the next version.
+
+A version number that a registry has cannot be used again: PyPI and npm refuse it also after you delete the version, and
+crates.io and Maven Central do not delete or replace a version. Only the GitHub release can be deleted and made again.
 
 ## Contributing
 

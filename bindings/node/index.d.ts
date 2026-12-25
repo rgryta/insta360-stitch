@@ -88,8 +88,8 @@ export declare class Insta360File {
    */
   get photoGpu(): string | null
   /**
-   * Why the processor stitched the last full photo (no GPU, a photo that the GPU cannot stitch, or
-   * `INSTA360_STITCH_NO_GPU`), or null when a GPU stitched it or before the first full photo.
+   * Why the processor stitched the last full photo (no GPU, a photo that the GPU cannot stitch, the GPU
+   * option `off`, or `INSTA360_STITCH_NO_GPU`), or null when a GPU stitched it or before the first full photo.
    */
   get photoGpuReason(): string | null
   /** The width and height of the preview, or null if the trailer has no preview. */
@@ -139,7 +139,8 @@ export declare class Denoiser {
   /** The name of the GPU that filters the frames, or null when the processor filters them. */
   get gpu(): string | null
   /**
-   * Why the processor filters the frames (no GPU, a GPU that cannot do it, or `INSTA360_STITCH_NO_GPU`), or null
+   * Why the processor filters the frames (no GPU, a GPU that cannot do it, the GPU option `off`, or
+   * `INSTA360_STITCH_NO_GPU`), or null
    * when a GPU filters them.
    */
   get gpuReason(): string | null

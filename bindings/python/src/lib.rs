@@ -318,8 +318,8 @@ impl Insta360File {
         self.stitcher.photo_gpu()?.ok()
     }
 
-    /// Why the processor stitched the last full photo (no GPU, a photo that the GPU cannot stitch, or
-    /// ``INSTA360_STITCH_NO_GPU``), or ``None`` when a GPU stitched it or before the first full photo.
+    /// Why the processor stitched the last full photo (no GPU, a photo that the GPU cannot stitch, ``gpu="off"``
+    /// or ``INSTA360_STITCH_NO_GPU``), or ``None`` when a GPU stitched it or before the first full photo.
     #[getter]
     fn photo_gpu_reason(&self) -> Option<String> {
         self.stitcher.photo_gpu()?.err()

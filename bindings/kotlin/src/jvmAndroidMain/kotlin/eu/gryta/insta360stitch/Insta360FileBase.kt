@@ -40,8 +40,8 @@ abstract class Insta360FileBase internal constructor(value: Long) : AutoCloseabl
     val photoGpu: String? get() = handle.use { Native.photoGpu(it) }
 
     /**
-     * Why the processor stitched the last full photo (no GPU, a photo that the GPU cannot stitch, or
-     * `INSTA360_STITCH_NO_GPU`), or null when a GPU stitched it or before the first full photo.
+     * Why the processor stitched the last full photo (no GPU, a photo that the GPU cannot stitch,
+     * [GpuMode.OFF] or `INSTA360_STITCH_NO_GPU`), or null when a GPU stitched it or before the first full photo.
      */
     val photoGpuReason: String? get() = handle.use { Native.photoGpuReason(it) }
 

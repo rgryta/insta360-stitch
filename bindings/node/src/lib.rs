@@ -197,8 +197,8 @@ impl Insta360File {
         self.stitcher.photo_gpu()?.ok()
     }
 
-    /// Why the processor stitched the last full photo (no GPU, a photo that the GPU cannot stitch, or
-    /// `INSTA360_STITCH_NO_GPU`), or null when a GPU stitched it or before the first full photo.
+    /// Why the processor stitched the last full photo (no GPU, a photo that the GPU cannot stitch, the GPU
+    /// option `off`, or `INSTA360_STITCH_NO_GPU`), or null when a GPU stitched it or before the first full photo.
     #[napi(getter)]
     pub fn photo_gpu_reason(&self) -> Option<String> {
         self.stitcher.photo_gpu()?.err()
@@ -571,7 +571,8 @@ impl Denoiser {
         self.gpu.clone()
     }
 
-    /// Why the processor filters the frames (no GPU, a GPU that cannot do it, or `INSTA360_STITCH_NO_GPU`), or null
+    /// Why the processor filters the frames (no GPU, a GPU that cannot do it, the GPU option `off`, or
+    /// `INSTA360_STITCH_NO_GPU`), or null
     /// when a GPU filters them.
     #[napi(getter)]
     pub fn gpu_reason(&self) -> Option<String> {

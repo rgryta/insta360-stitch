@@ -74,8 +74,7 @@ of the 8K/24 video:
 - Seam flow: the difference does not show all of the effect. At the seam, the share of the 96 x 96
   tiles (at 4096 pixels width) that are more than 1 pixel from the Studio export goes from 41% to
   0% for the 72 MP photo. For the 18 MP photo, it does not go down (43% without the flow, 49% with
-  it), because Studio uses its neural flow for that photo, not the DIS flow (see below). This
-  agrees with the difference of the 18 MP photo, which goes from 0.96 to 1.00.
+  it), because Studio uses its neural flow for that photo, not the DIS flow (see below).
 - Colour fusion of a video: Studio calculates the colour fusion for each frame, and it starts from the solution of
   the frame before. The library does the same (#71). The library samples the video band without the seam flow,
   because Studio uses its neural flow there (#33, #94). Before #71 and #94, on 3 frames of the 8K/24 clip, the mean difference to the Studio frame within 6 degrees of the seam
