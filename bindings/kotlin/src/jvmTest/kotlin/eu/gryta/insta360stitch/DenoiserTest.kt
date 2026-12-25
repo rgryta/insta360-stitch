@@ -29,6 +29,9 @@ class DenoiserTest {
         // The largest strength on the strongest setting is valid (a knee above 255).
         Denoiser(w, h, 16f, DenoiseSettings(1800f / 64, 20)).use { assertEquals(w * h * 3 / 2, it.frameBytes) }
         assertFailsWith<IllegalArgumentException> { Denoiser(w, h, 1f, DenoiseSettings(0f, 4)) }
+        for (limit in listOf(0, -4)) {
+            assertFailsWith<IllegalArgumentException> { Denoiser(w, h, 1f, DenoiseSettings(9f, limit)) }
+        }
     }
 
     @Test

@@ -9,7 +9,7 @@ insta360-stitch video VID_20260101_100000_00_001.insv out.mp4 --preset veryfast
 ```
 
 Use `insta360-stitch <command> --help` for all the options of a command. `--threads` is an option
-of all commands: it sets the threads of the stitch. The default is one thread for each CPU core.
+of all commands: it sets the threads of the stitch (1 to 1024). The default is one thread for each CPU core.
 Use fewer threads to keep CPU time for other services on the same computer. The JPEG encode of
 a photo uses the same threads. `--gpu auto|off` is also an option of all commands, as "Image Processing Acceleration"
 in Insta360 Studio: `auto` (the default) uses the GPU for the photo stitch, the video stitch and the denoise when there is one, `off`
@@ -86,9 +86,9 @@ the processor when there is a GPU, use `--gpu off` or set the environment variab
 value). The command releases the decoded photo when the GPU has it: if the GPU then fails, the command stops with
 the error and does not go back to the processor. Then use `--gpu off`.
 
-If a part of the picture data of the photo is damaged or not there (for example, a copy that did not finish), the
-output shows only the part that the decoder could read, and the command ends with an error. The decoder does not see
-all damage: a part that is all zeros can give a wrong picture without an error.
+If a part of the picture data of the photo is damaged or not there, the output shows only the part that the decoder
+could read, and the command ends with an error. The decoder does not see all damage: a part that is all zeros can give
+a wrong picture without an error. A copy that did not finish has no trailer at its end: the command refuses it.
 
 ### HDR bracket (external HDR)
 
@@ -211,8 +211,9 @@ without smoothing: 15.2 and 14.9 dB). The colour and the brightness of the Studi
 PSNR stays low. `--width` sets the width of the flat video.
 
 If the IMU stream is too short for stabilization, the CLI shows a warning and uses
-`--stabilization off`. If the exposure table does not have all frames, the CLI shows a warning,
-and the frame times come from the frame rate. See
+`--stabilization off`. If the motion data is damaged or ends before the video, the CLI makes the video and
+shows a warning with the number of frames that are not stabilized. If the exposure table does not have all
+frames, the CLI shows a warning, and the frame times come from the frame rate. See
 [Video orientation](how-it-works.md#video-orientation).
 
 ### Encoder and decoder
@@ -441,15 +442,26 @@ make sure that the output folder has space for approximately two times the size 
 ### Errors
 
 If a part of the recording is damaged, the output has all the frames and stays in step with the audio. A damaged frame
-shows the nearest good picture. The CLI then ends with an error that gives a frame shortly before the damage. If the end of
-the recording is not there (for example, a copy that did not finish), the output has only the frames before it, and the
-error gives the number of these frames. ffmpeg sees a missing part of a picture, but not all damage: a few wrong bytes in a
-picture of an HEVC recording can give wrong pictures without an error.
+shows the nearest good picture. The CLI then ends with an error that gives a frame shortly before the damage. If ffmpeg
+cannot read the end of the recording, the output has only the frames before it, and the error gives the number of these
+frames. A copy that did not finish has no trailer at its end: the CLI refuses it.
+
+The CLI knows of damage only from the messages of ffmpeg, and ffmpeg does not find all damage. We damaged one frame at a
+time in HEVC streams of the X5:
+
+- A frame that was all zeros: ffmpeg found it in all of 36 tests.
+- A frame with zeros in its second half: ffmpeg found it in 70 of 72 tests.
+- A small damaged part (4 kB of zeros or of random bytes): ffmpeg found it in 74 of 144 tests, but only in 12 of 48 tests
+  with lens streams of 3840x3840 or more. With `--hwaccel cuda`, it found approximately half as many.
+
+Damage that ffmpeg does not find can give wrong pictures without an error: the exit code is then 0.
 
 The video of a damaged recording does not replace an output file that is already there from an earlier run: the new
 video stays in the temporary folder next to the output, and the error gives its path.
 
-If the camera did not write a frame, the output repeats the frame before it. This is not an error.
+If the camera did not write a frame, the output repeats the frame before it. This is not an error. If the frame times
+of a recording are not usable (the video would be more than 10 times longer than its frames), the CLI shows a warning and
+does not use them: each frame of the recording is one output frame.
 
 If a read of the recording fails while ffmpeg copies or filters the audio (for example, a network drive that drops),
 the CLI ends with an error and writes no output. Try again. If the part stays unreadable, `--encoder-arg=-an` makes the

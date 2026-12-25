@@ -3,6 +3,7 @@
 
 use std::fmt::Write;
 
+use crate::error::{invalid, Result};
 use crate::trailer::GpsFix;
 
 /// The track points of a GPX file, as Insta360 Studio. An entry before `start_ms` (UTC, ms; see
@@ -114,8 +115,15 @@ impl Kalman {
 }
 
 /// A GPX 1.1 file with one track segment of the points. The file has no creation time, thus the same points give
-/// the same file.
-pub fn gpx(track: &[GpsFix]) -> String {
+/// the same file. A value that is not finite, or an angle of more than 360 degrees, is an error.
+pub fn gpx(track: &[GpsFix]) -> Result<String> {
+    // Not 90 and 180 degrees: a smoothed track can go a little over a pole. A NaN fails the comparison.
+    let usable = |t: &GpsFix| {
+        t.latitude.abs() <= 360.0 && t.longitude.abs() <= 360.0 && t.altitude_m.is_finite()
+    };
+    if let Some(wrong) = track.iter().find(|t| !usable(t)) {
+        return invalid(format!("not a GPS position: {wrong:?}"));
+    }
     let mut s = String::from(concat!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
         "<gpx creator=\"insta360-stitch\" version=\"1.1\" xmlns=\"http://www.topografix.com/GPX/1/1\">\n",
@@ -145,7 +153,7 @@ pub fn gpx(track: &[GpsFix]) -> String {
         );
     }
     s.push_str("    </trkseg>\n  </trk>\n</gpx>\n");
-    s
+    Ok(s)
 }
 
 /// The value with 17 significant digits and without the zeros at the end (C `%.17g`), as Studio writes the degrees.
@@ -319,6 +327,16 @@ mod tests {
   </trk>
 </gpx>
 "#;
-        assert_eq!(gpx(&track), want);
+        assert_eq!(gpx(&track).unwrap(), want);
+    }
+
+    #[test]
+    fn a_value_that_is_not_a_position_gives_no_gpx_file() {
+        for wrong in [f64::NAN, f64::INFINITY, -1e17] {
+            assert!(gpx(&[fix(100, 0, wrong, 0.0, 0.0)]).is_err());
+            assert!(gpx(&[fix(100, 0, 0.0, wrong, 0.0)]).is_err());
+        }
+        assert!(gpx(&[fix(100, 0, 0.0, 0.0, f64::NAN)]).is_err());
+        assert!(gpx(&[fix(100, 0, 90.001, -180.0, 0.0)]).is_ok());
     }
 }
