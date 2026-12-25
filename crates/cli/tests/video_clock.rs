@@ -26,15 +26,16 @@ fn no_ffmpeg() -> bool {
 /// lens stream goes through its own filter (`lenses`: first and second video stream), with the times in 1/30000 s.
 /// `kept`: the frames that have an entry in the exposure table.
 fn recording(name: &str, lenses: [&str; 2], kept: impl Fn(usize) -> bool) -> (PathBuf, PathBuf) {
-    recording_of(&["libx264", "-qp", "0"], name, lenses, kept)
+    recording_of(&["libx264", "-qp", "0"], name, lenses, kept, &[])
 }
 
-/// As `recording`, with the video encoder and its options.
+/// As `recording`, with the video encoder and its options, and with more fields in the metadata (`fields`).
 fn recording_of(
     encoder: &[&str],
     name: &str,
     lenses: [&str; 2],
     kept: impl Fn(usize) -> bool,
+    fields: &[Vec<u8>],
 ) -> (PathBuf, PathBuf) {
     let dir = std::env::temp_dir().join(format!("insta360-clock-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -89,10 +90,16 @@ fn recording_of(
     insv.extend(trailer::trailer(&[
         trailer::record(0x300, &imu),
         trailer::record(0x400, &exposures),
-        trailer::metadata(&[
-            trailer::field_bytes(5, trailer::OFFSET.as_bytes()),
-            trailer::field_varint(24, first_frame),
-        ]),
+        trailer::metadata(
+            &[
+                &[
+                    trailer::field_bytes(5, trailer::OFFSET.as_bytes()),
+                    trailer::field_varint(24, first_frame),
+                ],
+                fields,
+            ]
+            .concat(),
+        ),
     ]));
     let input = dir.join("in.insv");
     std::fs::write(&input, insv).unwrap();
@@ -125,11 +132,17 @@ fn damage(input: &Path, stream: usize, packets: std::ops::Range<usize>, inside: 
 
 /// The error text (`None`: exit code 0) and the grey pictures of the output.
 fn stitch(input: &Path, extra: &[&str]) -> (Option<String>, Vec<Vec<u8>>) {
+    let plain = ["--no-denoise", "--no-seam-flow", "--no-color-fusion"];
+    stitch_with(input, &[&plain, extra].concat())
+}
+
+/// As `stitch`, but only with the options `options`: the denoise, the seam flow and the colour fusion stay on.
+fn stitch_with(input: &Path, options: &[&str]) -> (Option<String>, Vec<Vec<u8>>) {
     let output = input.with_file_name("out.mp4");
     let run = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
-        .args(["video", "--gpu", "off", "--no-denoise", "--no-seam-flow"])
-        .args(["--no-color-fusion", "--crf", "0", "--preset", "ultrafast"])
-        .args(extra)
+        .args(["video", "--gpu", "off", "--crf", "0"])
+        .args(["--preset", "ultrafast"])
+        .args(options)
         .arg(input)
         .arg(&output)
         .output()
@@ -288,7 +301,7 @@ fn damage_inside_the_frames_of_an_hevc_recording_is_an_error() {
         "lossless=1:open-gop=0:log-level=error",
     ];
     let lenses = ["setpts=N*1000"; 2];
-    let (dir, input) = recording_of(&encoder, "hevc", lenses, |_| true);
+    let (dir, input) = recording_of(&encoder, "hevc", lenses, |_| true, &[]);
     let (error, want) = whole(&input);
     assert_eq!((error, want.len()), (None, FRAMES));
     damage(&input, 0, 23..28, true);
@@ -371,5 +384,48 @@ fn the_error_of_a_time_range_gives_the_frame_of_the_recording() {
         .collect();
     assert_eq!(durations.len(), 2, "{durations:?}");
     assert!((durations[0] - durations[1]).abs() < 0.05, "{durations:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_rolling_shutter_correction_is_on_without_its_option_and_off_with_it() {
+    if no_ffmpeg() {
+        return;
+    }
+    let lenses = ["setpts=N*1000"; 2];
+    // The sensor reads its rows in 20 ms. The camera turns 1.8 degrees in this time.
+    let sweep = [trailer::field_f64(25, 20.0)];
+    let encoder = ["libx264", "-qp", "0"];
+    let (dir, input) = recording_of(&encoder, "rolling", lenses, |_| true, &sweep);
+    let (plain_dir, plain) = recording("no-rolling", lenses, |_| true);
+    let (error, corrected) = whole(&input);
+    assert_eq!((error, corrected.len()), (None, FRAMES));
+    // Without the correction, the video is as the video of a recording that has no time for the rows.
+    let (_, off) = stitch(&input, &["--end", "1.967", "--no-rolling-shutter"]);
+    assert!(off == whole(&plain).1);
+    assert!(corrected != off);
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&plain_dir).unwrap();
+}
+
+#[test]
+fn the_denoise_and_the_colour_fusion_are_on_without_their_options() {
+    if no_ffmpeg() {
+        return;
+    }
+    // Noise that changes with each frame, and a second lens that is darker.
+    let noise = "setpts=N*1000,noise=alls=30:allf=t";
+    let lenses = [
+        noise,
+        "setpts=N*1000,noise=alls=30:allf=t,eq=brightness=-0.2",
+    ];
+    let (dir, input) = recording("defaults", lenses, |_| true);
+    let (error, all) = stitch_with(&input, &["--no-seam-flow"]);
+    assert_eq!((error, all.len()), (None, FRAMES + 1));
+    for off in ["--no-denoise", "--no-color-fusion"] {
+        let (error, frames) = stitch_with(&input, &["--no-seam-flow", off]);
+        assert_eq!((error, frames.len()), (None, FRAMES + 1), "{off}");
+        assert!(frames != all, "{off}");
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
