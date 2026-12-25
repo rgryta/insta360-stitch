@@ -731,6 +731,68 @@ fn the_averaged_imu_stream_gives_the_rotations_of_the_sensor_rate_stream() {
 }
 
 #[test]
+fn one_wrong_time_in_the_motion_data_does_not_change_the_level() {
+    // 20 s of a camera that turns slowly, with noise on the accelerometer: a short gravity window shows as a shaking level.
+    let file = |wrong: Option<(usize, i64)>| {
+        let mut samples = imu_samples(20_000, 1000, [0, 0, -4096], 101_000_000);
+        for (i, sample) in samples.chunks_mut(20).enumerate() {
+            for k in 0..3 {
+                let noise = (((i * 7919 + k * 104_729) * 2_654_435_761) >> 7) % 801;
+                let raw = u16::from_le_bytes([sample[8 + k * 2], sample[9 + k * 2]]);
+                let raw = raw + noise as u16 - 400;
+                sample[8 + k * 2..10 + k * 2].copy_from_slice(&raw.to_le_bytes());
+            }
+            sample[18..20].copy_from_slice(&(32768u16 + 200).to_le_bytes());
+            if let Some((_, change)) = wrong.filter(|&(at, _)| at == i) {
+                let time = 101_000_000 + i as i64 * 1000 + change;
+                sample[..8].copy_from_slice(&time.to_le_bytes());
+            }
+        }
+        trailer(&[
+            record(0x300, &samples),
+            metadata(&[
+                field_bytes(5, OFFSET.as_bytes()),
+                field_varint(24, 113_000_000),
+            ]),
+        ])
+    };
+    // The frames from 12 s to 18 s of the motion data: with the full stream, and with the part that `Trailer` keeps.
+    let times: Vec<f64> = frame_times().iter().map(|t| t + 100e6).collect();
+    let rotations = |wrong| {
+        let bytes = file(wrong);
+        let t = parse_trailer(&bytes).unwrap();
+        let full = read_imu(&mut std::io::Cursor::new(&bytes), &t).unwrap();
+        let mut all = frame_orientations(&t, &full, &times, Stabilization::Lock).unwrap();
+        let part = t.imu.as_ref().unwrap();
+        all.extend(frame_orientations(&t, part, &times, Stabilization::Lock).unwrap());
+        all.push(orientation(&t).unwrap());
+        all
+    };
+    let clean = rotations(None);
+    // (sample, change of its time in us)
+    for wrong in [
+        (0, -100_000_000),
+        (0, 4_050_000),
+        (0, 3_600_000_000),
+        (5_000, 500_000),
+        (5_000, 3_600_000_000),
+        (5_000, -50_000_000),
+        (4_095, 3_600_000_000),
+        (4_096, 3_600_000_000),
+        (15_000, 3_600_000_000),
+        (19_999, 3_600_000_000),
+    ] {
+        let error = clean
+            .iter()
+            .zip(rotations(Some(wrong)))
+            .map(|(a, b)| angle_between(a, &b))
+            .fold(0.0, f64::max);
+        println!("{wrong:?}: {error:.4} degrees");
+        assert!(error < 0.05, "{wrong:?}: {error:.3} degrees off");
+    }
+}
+
+#[test]
 fn lock_and_follow_refuse_an_imu_stream_that_is_too_short() {
     let t = trailer_for(20.0);
     let imu = turning_imu(0.001, |_| 15.0);

@@ -442,6 +442,50 @@ fn the_rolling_shutter_correction_is_on_without_its_option_and_off_with_it() {
 }
 
 #[test]
+fn motion_data_that_ends_early_gives_a_message_and_a_video_that_is_stabilized_before_its_end() {
+    if no_ffmpeg() {
+        return;
+    }
+    let (good_dir, good) = recording("all-motion", ["setpts=N*1000"; 2], |_| true);
+    let (dir, input) = recording("part-motion", ["setpts=N*1000"; 2], |_| true);
+    // The frames are from 6 s to 8 s. The samples from 7 s are damaged (zeros).
+    let mut bytes = std::fs::read(&input).unwrap();
+    let sample = [&7_000_000u64.to_le_bytes()[..], &28_672u16.to_le_bytes()].concat();
+    let at = bytes.windows(10).position(|w| w == sample).unwrap();
+    bytes[at..at + 4000 * 20].fill(0);
+    std::fs::write(&input, bytes).unwrap();
+    let message = |input: &Path, options: &[&str]| {
+        let run = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+            .args(["video", "--gpu", "off", "--width", "128", "--no-denoise"])
+            .args(["--no-seam-flow", "--no-color-fusion"])
+            .args(options)
+            .arg(input)
+            .arg(input.with_file_name("message.mp4"))
+            .output()
+            .unwrap();
+        assert!(run.status.success());
+        let text = String::from_utf8(run.stderr).unwrap();
+        let line = text.lines().find(|line| line.contains("motion data"));
+        line.map(str::to_owned)
+    };
+    // The last sample is at 6.999 s: frame 33 (7.0995 s) is the first one more than 0.1 s after it.
+    assert_eq!(
+        message(&input, &["--end", "1.967"]).unwrap(),
+        "insta360-stitch: the motion data has no samples at 27 of the 60 frames, the first is frame 33. The video is not stabilized there"
+    );
+    // A range before the end, a video without stabilization and a good recording have no message.
+    assert_eq!(message(&input, &["--end", "1"]), None);
+    assert_eq!(message(&input, &["--stabilization", "off"]), None);
+    assert_eq!(message(&good, &[]), None);
+    let ((error, frames), (_, want)) = (whole(&input), whole(&good));
+    assert_eq!((error, frames.len()), (None, FRAMES));
+    assert!(frames[..25] == want[..25]);
+    assert!(frames[40] != want[40]);
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&good_dir).unwrap();
+}
+
+#[test]
 fn the_denoise_and_the_colour_fusion_are_on_without_their_options() {
     if no_ffmpeg() {
         return;

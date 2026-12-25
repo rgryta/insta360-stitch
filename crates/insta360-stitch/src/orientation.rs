@@ -17,6 +17,8 @@ use std::collections::VecDeque;
 const GRAVITY_BOX_WINDOW_S: f64 = 10.0;
 const GRAVITY_LOWPASS_HZ: f64 = 0.02;
 const QUAT_TIME_OFFSET_S: f64 = 0.001;
+/// A larger step between two motion samples needs a check. The X5 writes a sample each 1.0 to 1.2 ms.
+const TIME_JUMP_US: f64 = 100_000.0;
 
 // These are signed-permutation frames. They give the axes of the X5 IMU,
 // and the sphere <- camera and output <- sphere conventions of the projection.
@@ -202,6 +204,24 @@ fn finite(m: Mat3) -> Result<Mat3> {
     Ok(m)
 }
 
+/// Tells if a motion sample is after the correct samples before it, and if its time can be correct. One wrong late time
+/// would stop the stream there and change the mean time step, thus the gravity window of all the samples. After a
+/// large step (or at the first sample), the next sample must continue from the new time. `last_us`: the time of the
+/// last correct sample, `-inf` before the first. `next_us`: the time of the next sample, if there is one.
+pub(crate) fn time_fits(ts: f64, next_us: Option<f64>, last_us: &mut f64) -> bool {
+    let small_step = ts - *last_us <= TIME_JUMP_US;
+    let continues = match next_us {
+        Some(next) => (0.0..=TIME_JUMP_US).contains(&(next - ts)),
+        // The only sample of a stream has nothing to compare with.
+        None => last_us.is_infinite(),
+    };
+    let fits = ts > *last_us && (small_step || continues);
+    if fits {
+        *last_us = ts;
+    }
+    fits
+}
+
 /// The levelled orientation of the camera over the IMU stream, and the levelling of the first sample.
 /// `sequence` is `None` for the cases of [`box_gravity_quats`].
 struct Levelled {
@@ -253,12 +273,12 @@ fn levelled(trailer: &Trailer, imu: &Imu, with_sequence: bool) -> Result<Levelle
     let sequence_frame = mul(&IMU_ALIGN, &transpose(&body));
     let gyro_limit = gyro_range.to_radians();
     let (mut ts, mut seq_acc, mut kept_gyr) = (Vec::new(), Vec::new(), Vec::new());
-    let mut last_ts = -1.0f64;
+    let mut last_ts = f64::NEG_INFINITY;
     for i in 0..count {
-        let keep = acc[i].iter().all(|v| v.abs() < acc_range)
-            && gyr[i].iter().all(|v| v.abs() < gyro_limit)
-            && imu.ts[i] > last_ts;
-        last_ts = last_ts.max(imu.ts[i]);
+        let fits = time_fits(imu.ts[i], imu.ts.get(i + 1).copied(), &mut last_ts);
+        let keep = fits
+            && acc[i].iter().all(|v| v.abs() < acc_range)
+            && gyr[i].iter().all(|v| v.abs() < gyro_limit);
         if !keep {
             continue;
         }
@@ -473,6 +493,8 @@ const VERTICAL_COS: f64 = 0.866_025_403_784_438_7;
 /// A stream shorter than the 10 s gravity window uses the mean gravity of all its samples. `Lock` and `Follow`
 /// give [`crate::Error::Unsupported`] when the stream gives no orientations: it has fewer than 2 usable samples,
 /// or its gravity is not finite. Then use `Off`.
+/// A frame time before the first or after the last sample gets the rotation of that sample, with no error: compare the
+/// times with `imu.ts` to find these frames.
 pub fn frame_orientations(
     trailer: &Trailer,
     imu: &Imu,
