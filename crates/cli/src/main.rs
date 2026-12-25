@@ -21,6 +21,7 @@ use insta360_stitch::{
 };
 use jpeg_encoder::{ColorType, Encoder, EncodingError};
 use rayon::prelude::*;
+use zune_jpeg::zune_core::{bytestream::ZCursor, options::DecoderOptions};
 
 mod bullet_time_cut;
 use bullet_time_cut::bullet_time_cut;
@@ -698,11 +699,36 @@ fn exif_segment(jpeg: impl Read) -> Option<Vec<u8>> {
     }
 }
 
-/// Decodes the JPEG of a .insp file (a usual JPEG with the trailer at the end).
-fn decode_photo(path: &Path) -> Result<image::RgbImage> {
-    let decoded = ImageReader::with_format(BufReader::new(open(path)?), ImageFormat::Jpeg)
-        .decode()?
-        .into_rgb8();
+/// Decodes the JPEG of a .insp file (a usual JPEG with the trailer at the end). The decoder of `image` fills the part
+/// of a damaged photo that it cannot read with grey, and gives no error. Thus a strict decode comes first. When only
+/// the strict decode fails, the photo is damaged: `damaged` gets a message with its path and the reason. The strict decode finds
+/// data that is not there and most wrong data, but not a part that is all zeros.
+fn decode_photo(path: &Path, damaged: &mut Vec<String>) -> Result<image::RgbImage> {
+    let mut bytes = Vec::new();
+    open(path)?.read_to_end(&mut bytes)?;
+    let options = DecoderOptions::default()
+        .set_strict_mode(true)
+        .set_max_width(usize::MAX)
+        .set_max_height(usize::MAX);
+    let mut strict = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(&bytes[..]), options);
+    let strict = strict.decode().map(|pixels| {
+        let (width, height) = strict.dimensions()?;
+        image::RgbImage::from_raw(width as u32, height as u32, pixels)
+    });
+    let decoded = match strict {
+        Ok(Some(decoded)) => decoded,
+        strict => {
+            let decoded = ImageReader::with_format(std::io::Cursor::new(&bytes), ImageFormat::Jpeg)
+                .decode()?
+                .into_rgb8();
+            if let Err(error) = strict {
+                let error = error.to_string();
+                let (path, why) = (path.display(), error.trim_matches('"'));
+                damaged.push(format!("the photo {path} is damaged ({why})"));
+            }
+            decoded
+        }
+    };
     check_photo_layout(decoded.width() as usize, decoded.height() as usize)?;
     Ok(decoded)
 }
@@ -747,6 +773,35 @@ fn photo(
     bracket: &[PathBuf],
     gpu: GpuMode,
 ) -> Result<()> {
+    let mut damaged = Vec::new();
+    stitch_photo_file(
+        input,
+        output,
+        quality,
+        level_from,
+        bracket,
+        gpu,
+        &mut damaged,
+    )?;
+    // As for a damaged video: the output is there, and the exit code tells that it is not good.
+    match damaged.first() {
+        Some(damaged) => Err(format!(
+            "{damaged}. The output shows only the part of it that the decoder could read"
+        )
+        .into()),
+        None => Ok(()),
+    }
+}
+
+fn stitch_photo_file(
+    input: &Path,
+    output: &Path,
+    quality: u8,
+    level_from: Option<&Path>,
+    bracket: &[PathBuf],
+    gpu: GpuMode,
+    damaged: &mut Vec<String>,
+) -> Result<()> {
     check_output(input, output)?;
     // The GPU starts while the photo is decoded: its setup can take half a second.
     #[cfg(feature = "gpu")]
@@ -769,7 +824,7 @@ fn photo(
         }
         None => None,
     };
-    let mut decoded = decode_photo(input)?;
+    let mut decoded = decode_photo(input, damaged)?;
     let mut trailer = trailer_of(input)?;
     let level = if bracket.is_empty() {
         level
@@ -779,7 +834,7 @@ fn photo(
     if !bracket.is_empty() {
         let mut photos = vec![(decoded, trailer)];
         for other in bracket {
-            photos.push((decode_photo(other)?, trailer_of(other)?));
+            photos.push((decode_photo(other, damaged)?, trailer_of(other)?));
         }
         let size = (photos[0].0.width(), photos[0].0.height());
         if photos.iter().any(|(p, _)| (p.width(), p.height()) != size) {
@@ -1842,7 +1897,9 @@ fn encoder_command(
     };
     let mut command = Command::new(&options.ffmpeg);
     command
-        .args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "yuv420p"])
+        // Without -xerror, ffmpeg ends the audio at a part of the file that it cannot read, and gives no error.
+        .args(["-v", "error", "-y", "-xerror"])
+        .args(["-f", "rawvideo", "-pix_fmt", "yuv420p"])
         .args(["-s", &format!("{width}x{height}"), "-framerate", rate])
         // The colour tags of the source on the pipe input. Thus, the output gets them, and ffmpeg does not
         // convert the frames: with the tags on the output only, ffmpeg changes full range to limited range.
@@ -1903,7 +1960,7 @@ fn encoder_command(
         // The global metadata (for example creation_time) of the .insv. ffmpeg copies it from input 0 only.
         .args(["-map_metadata", "1"])
         .args(args)
-        // ffmpeg writes moov at the end. finish_video moves it to the start and adds the 360 video metadata.
+        // ffmpeg writes moov at the end. with_360_metadata moves it to the start and adds the 360 video metadata.
         .arg(ffmpeg_file(stitched));
     command
 }
@@ -2296,26 +2353,45 @@ fn video(
             .map(|n| range.first + n);
         Ok((count, damaged))
     })();
-    if encoded.is_ok() {
-        // After an error here, the folder stays: it has the finished video.
-        match flat {
-            Some(_) => move_video(&stitched, output)?,
-            None => finish_video(&stitched, output)?,
+    // After an error here, the folder stays: it has the finished video.
+    let mut kept = None;
+    if let Ok((count, damaged)) = &encoded {
+        let video = match flat {
+            Some(_) => stitched,
+            None => with_360_metadata(&stitched)?,
+        };
+        // A video of a damaged recording does not replace the video of an earlier run.
+        if (*count < range.count || damaged.is_some()) && output.exists() {
+            kept = Some(video);
+        } else {
+            move_video(&video, output)?;
         }
     }
-    std::fs::remove_dir_all(&folder).ok();
+    if kept.is_none() {
+        std::fs::remove_dir_all(&folder).ok();
+    }
     let (count, damaged) = encoded?;
+    let result = |has: &str| match &kept {
+        Some(video) => format!(
+            "The file {} of an earlier run did not change: the new video is in {}. It has {has}",
+            output.display(),
+            video.display()
+        ),
+        None => format!("The output has {has}"),
+    };
     if count < range.count {
         return Err(format!(
-            "the decoder gave {count} of {} frames: the recording is damaged or not complete. The output has only these frames",
-            range.count
+            "the decoder gave {count} of {} frames: the recording is damaged or not complete. {}",
+            range.count,
+            result("only these frames")
         )
         .into());
     }
     if let Some(frame) = damaged {
         return Err(format!(
-            "the recording is damaged after frame {frame} ({:.2} s). The damage starts in the next second or two. The output has all the frames: a damaged frame shows the nearest good picture",
-            frame as f64 / probe.fps
+            "the recording is damaged after frame {frame} ({:.2} s). The damage starts in the next second or two. {}",
+            frame as f64 / probe.fps,
+            result("all the frames: a damaged frame shows the nearest good picture")
         )
         .into());
     }
@@ -2411,16 +2487,28 @@ fn bullet_time_rotations(rotations: &mut [FrameRotation], levels: &[Mat3], fps: 
     }
 }
 
-/// Adds the 360 video metadata to the ffmpeg output `stitched` and writes it to `output`.
-/// If that fails, the CLI keeps the encode: it moves `stitched` to `output` without the metadata.
-/// Without the metadata, the video is correct, but players show it flat.
-fn finish_video(stitched: &Path, output: &Path) -> Result<()> {
-    if let Err(error) = write_spherical_mp4_file(stitched, output) {
-        eprintln!("insta360-stitch: the output has no 360 video metadata: {error}");
-        move_video(stitched, output)
-            .map_err(|error| format!("{error} (without the 360 video metadata)"))?;
+/// Adds the 360 video metadata to the ffmpeg output `stitched`, in a new file in the same folder, and gives that
+/// file. Thus an output that cannot be written (a file that is in use, a long name) does not lose the metadata.
+/// If `stitched` is not an MP4 file that can have the metadata, the function gives `stitched`: the video is correct,
+/// but players show it flat. A different error (a full disk) is an error: the CLI has no command that adds the
+/// metadata later.
+fn with_360_metadata(stitched: &Path) -> Result<PathBuf> {
+    let finished = stitched.with_file_name("finished.mp4");
+    match write_spherical_mp4_file(stitched, &finished) {
+        Ok(()) => {
+            std::fs::remove_file(stitched).ok();
+            Ok(finished)
+        }
+        Err(insta360_stitch::Error::Unsupported(why)) => {
+            eprintln!("insta360-stitch: the output has no 360 video metadata: {why}");
+            Ok(stitched.to_path_buf())
+        }
+        Err(error) => Err(format!(
+            "cannot add the 360 video metadata: {error}. The video without it is in {}",
+            stitched.display()
+        )
+        .into()),
     }
-    Ok(())
 }
 
 /// Moves the finished video to `output`. The error tells where the video is.
@@ -2663,6 +2751,11 @@ mod tests {
         [ftyp, mdat, make_box(b"moov", &trak)].concat()
     }
 
+    /// The last step of `video` for a 360 video.
+    fn finish_video(stitched: &Path, output: &Path) -> Result<()> {
+        move_video(&with_360_metadata(stitched)?, output)
+    }
+
     #[test]
     fn finish_video_keeps_the_encode_when_the_metadata_step_fails() {
         let folder = test_folder("finish");
@@ -2684,13 +2777,40 @@ mod tests {
     }
 
     #[test]
+    fn finish_video_keeps_the_360_metadata_when_the_output_cannot_be_written() {
+        let folder = test_folder("finish-kept");
+        let (stitched, output) = (folder.join("stitched.mp4"), folder.join("out.mp4"));
+        // A folder at the output: the move fails, as for an output that a player has open.
+        std::fs::create_dir(&output).unwrap();
+        std::fs::write(&stitched, minimal_mp4()).unwrap();
+        let error = finish_video(&stitched, &output).unwrap_err().to_string();
+        let kept = folder.join("finished.mp4");
+        assert!(error.contains(&*kept.to_string_lossy()), "{error}");
+        let video = std::fs::read(&kept).unwrap();
+        assert!(video.windows(4).any(|w| w == b"sv3d"));
+        assert!(!stitched.exists());
+
+        // An error of the disk does not mean that the file cannot have the metadata: the older output must stay.
+        std::fs::remove_dir(&output).unwrap();
+        std::fs::write(&output, b"older").unwrap();
+        std::fs::remove_file(&kept).unwrap();
+        std::fs::create_dir(&kept).unwrap();
+        std::fs::write(&stitched, minimal_mp4()).unwrap();
+        let error = finish_video(&stitched, &output).unwrap_err().to_string();
+        assert!(error.contains(&*stitched.to_string_lossy()), "{error}");
+        assert_eq!(std::fs::read(&output).unwrap(), b"older");
+        assert!(stitched.exists());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
     fn a_file_that_is_not_there_gives_an_error_with_its_path() {
         let folder = test_folder("no-file");
         let (input, output) = (folder.join("no-such.insp"), folder.join("out.jpg"));
         for error in [
             gpx(&input, &output, false).unwrap_err(),
             preview(&input, &output).unwrap_err(),
-            decode_photo(&input).unwrap_err(),
+            decode_photo(&input, &mut Vec::new()).unwrap_err(),
             write_atomically(&folder.join("no-such/out.jpg"), |_| Ok(())).unwrap_err(),
             new_temp_folder(&folder.join("no-such")).unwrap_err(),
         ] {
@@ -2788,6 +2908,44 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("--bracket"), "{error}");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_photo_is_stitched_and_gives_an_error() {
+        let folder = test_folder("damaged-photo");
+        let fixture = include_bytes!("../../../tests/fixtures/synthetic_x5.insp");
+        let tail = &fixture[fixture.len() - insta360_stitch::TAIL_LENGTH..];
+        let trailer = insta360_stitch::trailer_length(tail, fixture.len() as u64).unwrap() as usize;
+        let trailer = &fixture[fixture.len() - trailer..];
+        let (width, height) = (256, 128);
+        let (_, pixels) = test_photo(width, height);
+        let mut jpeg = Vec::new();
+        Encoder::new(&mut jpeg, 90)
+            .encode(&pixels, width as u16, height as u16, ColorType::Rgb)
+            .unwrap();
+        let write = |name: &str, jpeg: &[u8]| {
+            let path = folder.join(name);
+            std::fs::write(&path, [jpeg, trailer].concat()).unwrap();
+            path
+        };
+        let good = write("good.insp", &jpeg);
+        // The second half of the picture data is not there, as in a copy that did not finish.
+        let cut = write("cut.insp", &jpeg[..jpeg.len() / 2]);
+        let out = folder.join("out.jpg");
+        photo(&good, &out, 90, None, &[], GpuMode::Off).unwrap();
+        std::fs::remove_file(&out).unwrap();
+        let error = photo(&cut, &out, 90, None, &[], GpuMode::Off).unwrap_err();
+        let error = error.to_string();
+        assert!(
+            error.contains("damaged") && error.contains("cut.insp"),
+            "{error}"
+        );
+        // The output has the part of the photo that the decoder could read.
+        assert!(std::fs::metadata(&out).unwrap().len() > 0);
+        let others = [good.clone(), cut];
+        let error = photo(&good, &out, 90, None, &others, GpuMode::Off).unwrap_err();
+        assert!(error.to_string().contains("cut.insp"), "{error}");
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

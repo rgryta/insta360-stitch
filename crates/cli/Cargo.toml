@@ -25,6 +25,7 @@ seam-dump = ["insta360-stitch/seam-dump"]
 insta360-stitch = { workspace = true, features = ["wind-filter", "seam-model"] }
 clap = { version = "4", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["jpeg"] } # Decode only
+zune-jpeg = "0.5" # The decoder of `image`, for a strict decode
 serde_json = "1"
 jpeg-encoder = { version = "0.7", features = ["simd"] }
 rayon = "1"

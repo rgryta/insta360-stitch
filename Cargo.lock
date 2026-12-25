@@ -699,6 +699,7 @@ dependencies = [
  "jpeg-encoder",
  "rayon",
  "serde_json",
+ "zune-jpeg",
 ]
 
 [[package]]
