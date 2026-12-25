@@ -299,6 +299,53 @@ fn on_own_threads<T>(work: impl FnOnce() -> T) -> Result<T> {
     Ok(work())
 }
 
+/// A place for one photo in rayon. A rayon thread that waits for a part of its photo takes other work of the pool. That
+/// work can be the start of a different photo, on the same stack: some hundred photos at one time overflow it. The
+/// pool cannot do more photos at one time than it has threads, thus the limit does not make the work slower.
+struct PhotoSlot(bool);
+
+/// The number of places that are in use.
+#[cfg(feature = "parallel")]
+static PHOTO_SLOTS: (std::sync::Mutex<usize>, std::sync::Condvar) =
+    (std::sync::Mutex::new(0), std::sync::Condvar::new());
+
+impl PhotoSlot {
+    /// 150 photos on one stack were good in our test, and 200 were not.
+    #[cfg(feature = "parallel")]
+    fn limit() -> usize {
+        rayon::current_num_threads().clamp(1, 32)
+    }
+
+    #[cfg(feature = "parallel")]
+    fn take() -> PhotoSlot {
+        // A rayon thread does not wait: the photos that have the places can need this thread.
+        if rayon::current_thread_index().is_some() {
+            return PhotoSlot(false);
+        }
+        let mut used = PHOTO_SLOTS.0.lock().unwrap_or_else(|e| e.into_inner());
+        while *used >= Self::limit() {
+            used = PHOTO_SLOTS.1.wait(used).unwrap_or_else(|e| e.into_inner());
+        }
+        *used += 1;
+        PhotoSlot(true)
+    }
+
+    #[cfg(not(feature = "parallel"))]
+    fn take() -> PhotoSlot {
+        PhotoSlot(false)
+    }
+}
+
+impl Drop for PhotoSlot {
+    fn drop(&mut self) {
+        #[cfg(feature = "parallel")]
+        if self.0 {
+            *PHOTO_SLOTS.0.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+            PHOTO_SLOTS.1.notify_one();
+        }
+    }
+}
+
 /// The number of bytes of the stitched photo, or of the band `(first_row, rows)`. It checks the arguments.
 pub fn photo_len(source: &Image, band: Option<(usize, usize)>) -> Result<usize> {
     stitch::check_source(source)?;
@@ -381,6 +428,7 @@ impl Stitcher {
     /// that owns the output buffer (a Python `bytes`, a bitmap) then needs no second copy.
     pub fn photo_into(&self, source: &Image, first_row: usize, out: &mut [u8]) -> Result<()> {
         stitch::check_band(source, first_row, out)?;
+        let _slot = PhotoSlot::take();
         // A full photo has no next band: it does not need the cache, and the fingerprint of the cache cannot then
         // give it the seam of a different photo.
         if out.len() == source.data.len() {
@@ -418,13 +466,20 @@ impl Stitcher {
         mut each: impl FnMut(usize, &[u8]) -> std::result::Result<(), E>,
     ) -> std::result::Result<(), E> {
         stitch::check_source(source)?;
-        let mut photo = FullPhoto::new(source, self.model(source.height)?, self.gpu)?;
+        // `each` can start a stitch, thus it runs without a place.
+        let mut photo = {
+            let _slot = PhotoSlot::take();
+            FullPhoto::new(source, self.model(source.height)?, self.gpu)?
+        };
         let (height, row_len) = (source.height, source.width * source.channels);
         let band_rows = band_rows.clamp(1, height);
         let mut buffer = vec![0; band_rows * row_len];
         for first in (0..height).step_by(band_rows) {
             let band = &mut buffer[..band_rows.min(height - first) * row_len];
-            photo.band(source, first, band)?;
+            {
+                let _slot = PhotoSlot::take();
+                photo.band(source, first, band)?;
+            }
             each(first, band)?;
         }
         self.set_photo_gpu(photo.device());
@@ -518,6 +573,41 @@ impl Stitcher {
     ) -> Result<VideoMaps> {
         let width = width.unwrap_or(lens_width.saturating_mul(2));
         video_maps(&self.model(lens_width)?, width, lens_width, lens_height)
+    }
+}
+
+#[cfg(all(test, feature = "parallel"))]
+mod photo_slot_tests {
+    use super::*;
+
+    /// Without the limit, some hundred photos at one time overflow the stack of a rayon thread.
+    #[test]
+    fn the_photos_that_are_in_rayon_at_one_time_have_a_limit() {
+        let bytes = include_bytes!("../../../tests/fixtures/synthetic_x5.insp");
+        let stitcher = Stitcher::new(parse_trailer(bytes).unwrap()).with_gpu(GpuMode::Off);
+        let (width, height) = (64, 32);
+        let data = vec![90u8; width * height * 3];
+        let source = Image {
+            width,
+            height,
+            channels: 3,
+            data: &data,
+        };
+        let limit = PhotoSlot::limit();
+        let used = || *PHOTO_SLOTS.0.lock().unwrap();
+        let most = std::thread::scope(|scope| {
+            let photos: Vec<_> = (0..limit + 4)
+                .map(|_| scope.spawn(|| stitcher.photo(&source, None).unwrap()))
+                .collect();
+            let mut most = 0;
+            while !photos.iter().all(|photo| photo.is_finished()) {
+                most = most.max(used());
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            most
+        });
+        assert_eq!(most, limit);
+        assert_eq!(used(), 0);
     }
 }
 

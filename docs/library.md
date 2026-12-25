@@ -154,7 +154,8 @@ stitched = await file.stitch_photo_async(source.tobytes(), *source.size)
 
 Each async call starts its own thread and allocates its own output. Thus, `asyncio.gather` over
 many photos stitches all of them at the same time and needs memory for all of them. To limit the
-memory, use an `asyncio.Semaphore`. If you cancel an async call, the work continues to the end on
+memory, use an `asyncio.Semaphore`. The library works on as many photos at the same time as the processor has
+threads (32 at most). The other calls wait for their turn. If you cancel an async call, the work continues to the end on
 its thread, and the result is not used. Do not change its input buffer until that work is complete.
 
 The sync forms release the GIL. Thus, you can also use them from many threads at the same time.
