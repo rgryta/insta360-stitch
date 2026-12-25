@@ -213,7 +213,8 @@ denoiser = Denoiser(7680, 3840, settings=settings)
 The Kotlin Multiplatform library is `eu.gryta:insta360-stitch` on Maven Central, since version 0.0.3. It has these
 targets: the JVM (Linux, macOS and Windows, x64 and arm64), Android 16 or later (arm64-v8a, and x86_64 for the
 emulator), and iOS (devices, and the simulator on Apple silicon). For iOS, there is no Swift package: use the library
-from Kotlin. The slow operations are `suspend` functions. They run on `Dispatchers.IO`.
+from Kotlin. If your framework also shows these classes to Swift, an exception of a `suspend` function is an error
+there (`try await`). The slow operations are `suspend` functions. They run on `Dispatchers.IO`.
 
 ```kotlin
 // build.gradle.kts
@@ -494,12 +495,12 @@ Each API has three types of error, and an internal error:
 Kotlin and Java also throw `IllegalStateException` for a call after `close()` and for a call to a `Denoiser` during
 another call.
 
-In Python, `UnsupportedError` is also a `ValueError`. Thus, catch `UnsupportedError` before
 A value of the wrong type is an error in the calling code too. In Node.js, the call then throws immediately and gives no
 promise. If the photo or the frame is not a `Buffer` or a `Uint8Array`, the message starts with `invalid argument:`. For
 the other arguments, `error.code` tells the type, for example `NumberExpected`. Python raises `TypeError`,
 `BufferError` for an array that is not `uint8`, or `OverflowError` for a negative size or row.
 
+In Python, `UnsupportedError` is also a `ValueError`. Thus, catch `UnsupportedError` before
 `ValueError`.
 
 Use only complete files. If a copy operation did not finish, the end of the file is not there.
