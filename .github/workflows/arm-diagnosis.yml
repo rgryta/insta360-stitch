@@ -5,8 +5,12 @@ permissions:
   contents: read
 jobs:
   rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6]
     runs-on: windows-11-arm
-    timeout-minutes: 30
+    timeout-minutes: 40
     defaults:
       run:
         shell: bash
@@ -25,21 +29,24 @@ jobs:
           exe=$(cargo test $P --lib --no-run --message-format=json 2>/dev/null | grep -oE '"executable":"[^"]*insta360_stitch-[^"]*exe"' | cut -d'"' -f4 | sed 's/\\\\/\//g' | head -1)
           echo "exe=$exe" >> "$GITHUB_ENV"; echo "$exe"
           ls "/c/Program Files (x86)/Windows Kits/10/Debuggers/" "/c/Program Files (x86)/Windows Kits/10/Debuggers/arm64/cdb.exe" || true
-      - name: one test at a time
+      - name: full runs, with a dump of a crash
         run: |
-          for t in video::gpu::tests::a_gpu_that_is_lost video::gpu::tests::the_gpu_gives_each video::gpu::tests::the_gpu_stitch_is_near seam_model_makes_the_flow seam_mix_mixes photo_gpu denoise::gpu; do
-            for n in 1 2 3; do timeout 100 "$exe" --test-threads 1 "$t" > out.txt 2>&1; echo "$t run $n: rc $?"; done; tail -4 out.txt
+          export MSYS_NO_PATHCONV=1
+          key='HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps'
+          reg add "$key" /v DumpFolder /t REG_EXPAND_SZ /d 'D:\dumps' /f
+          reg add "$key" /v DumpType /t REG_DWORD /d 2 /f
+          mkdir -p /d/dumps
+          bad=0
+          for n in 1 2 3 4 5 6 7 8; do
+            rc=0; "$exe" > "out$n.txt" 2>&1 || rc=$?
+            echo "run $n rc $rc"
+            [ $rc = 0 ] || { bad=1; tail -8 "out$n.txt"; break; }
           done
-      - name: the gpu tests together
-        if: always()
-        run: for n in 1 2 3; do timeout 150 "$exe" gpu > out.txt 2>&1; echo "run $n rc $?"; grep -E '^test ' out.txt | tail -4; done
-      - name: all with the debugger
-        if: always()
-        run: |
-          cdb="/c/Program Files (x86)/Windows Kits/10/Debuggers/arm64/cdb.exe"
-          if [ -f "$cdb" ]; then
-            timeout 400 "$cdb" -g -G -lines -y "$(cygpath -w "$(dirname "$exe")")" -c ".lastevent; .ecxr; kn 40; lm; ~*kn 25; q" "$(cygpath -w "$exe")" > cdb.txt 2>&1; echo "rc $?"
-            grep -n 'Access violation' cdb.txt | head; tail -c 60000 cdb.txt
-          else
-            timeout 400 "$exe" > out.txt 2>&1; echo "rc $?"; tail -5 out.txt
-          fi
+          [ $bad = 0 ] && exit 0
+          sleep 20; ls -la /d/dumps
+          cdb='/c/Program Files (x86)/Windows Kits/10/Debuggers/arm64/cdb.exe'
+          for d in /d/dumps/*.dmp; do
+            "$cdb" -z "$(cygpath -w "$d")" -lines -y "srv*D:\\sym*https://msdl.microsoft.com/download/symbols;$(cygpath -w "$(dirname "$exe")")" -c ".lastevent; .ecxr; r; kn 60; ~*kn 40; lm; q" > cdb.txt 2>&1 || true
+            tail -c 90000 cdb.txt
+          done
+          exit 1
