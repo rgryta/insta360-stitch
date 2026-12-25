@@ -29,7 +29,7 @@ check_cli() {
 }
 
 # Installs the npm packages into a new project, as a user does, and runs the Node.js tests against that install.
-# The arguments are the command that runs the shell command, for example "docker run ... node:20-bullseye-slim" or "env".
+# The arguments are the command that runs the shell command, for example "docker run ... node:26-bullseye-slim" or "env".
 check_npm() {
   mkdir -p "$out/npm-app"
   cp "$npm_main" "$npm_platform" "$out/npm-app/"
@@ -37,7 +37,7 @@ check_npm() {
     set -e
     cd '$out/npm-app' && npm init -y >/dev/null && npm install --no-audit --no-fund ./*.tgz
     cd ../../../bindings/node && node -p process.arch
-    INSTA360_STITCH_MODULE=\"\$(node -p \"require('path').resolve('../../$out/npm-app/node_modules/@cradgear/insta360-stitch')\")\" node --test test/"
+    INSTA360_STITCH_MODULE=\"\$(node -p \"require('path').resolve('../../$out/npm-app/node_modules/@cradgear/insta360-stitch')\")\" node --test"
 }
 
 # Installs one wheel into a new virtual environment and runs the Python tests against it.
@@ -91,7 +91,8 @@ case $target in
     check_cli docker run --rm -v "$PWD:/w" -w /w debian:bullseye-slim "/w/$cli"
     done_step
     step "npm packages on Debian bullseye ($target)"
-    check_npm docker run --rm -v "$PWD:/w" -w /w node:20-bullseye-slim
+    # The lowest version of `engines`, and the active LTS.
+    for node in 18 26; do check_npm docker run --rm -v "$PWD:/w" -w /w node:$node-bullseye-slim; done
     done_step
     step "abi3 wheel on Debian bullseye, Python 3.11 ($target)"
     w=$(wheel "cp311-abi3-manylinux.*_$arch\.whl")

@@ -401,7 +401,7 @@ jobs:
       - uses: actions/setup-node@v7
         if: runner.os != 'Linux'
         with:
-          node-version: 20
+          node-version: 26
           architecture: ${{ matrix.node-arch }}
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Check the builds
