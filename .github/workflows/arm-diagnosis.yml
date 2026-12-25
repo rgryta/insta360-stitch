@@ -1,0 +1,45 @@
+# Temporary: finds the test that crashes on Windows ARM. Removed before the merge.
+name: arm-diagnosis
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  rust:
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+      - run: |
+          P="-p insta360-stitch -p insta360-stitch-cli -p insta360-stitch-jni --locked"
+          cargo test $P --lib --no-run
+          exe=$(cargo test $P --lib --no-run --message-format=json 2>/dev/null | grep -oE '"executable":"[^"]*insta360_stitch-[^"]*exe"' | cut -d'"' -f4 | sed 's/\\\\/\//g' | head -1)
+          echo "exe=$exe" >> "$GITHUB_ENV"; echo "$exe"
+          ls "/c/Program Files (x86)/Windows Kits/10/Debuggers/" "/c/Program Files (x86)/Windows Kits/10/Debuggers/arm64/cdb.exe" || true
+      - name: one test at a time
+        run: |
+          for t in video::gpu::tests::a_gpu_that_is_lost video::gpu::tests::the_gpu_gives_each video::gpu::tests::the_gpu_stitch_is_near seam_model_makes_the_flow seam_mix_mixes photo_gpu denoise::gpu; do
+            for n in 1 2 3; do timeout 100 "$exe" --test-threads 1 "$t" > out.txt 2>&1; echo "$t run $n: rc $?"; done; tail -4 out.txt
+          done
+      - name: the gpu tests together
+        if: always()
+        run: for n in 1 2 3; do timeout 150 "$exe" gpu > out.txt 2>&1; echo "run $n rc $?"; grep -E '^test ' out.txt | tail -4; done
+      - name: all with the debugger
+        if: always()
+        run: |
+          cdb="/c/Program Files (x86)/Windows Kits/10/Debuggers/arm64/cdb.exe"
+          if [ -f "$cdb" ]; then
+            timeout 400 "$cdb" -g -G -lines -y "$(cygpath -w "$(dirname "$exe")")" -c ".lastevent; .ecxr; kn 40; lm; ~*kn 25; q" "$(cygpath -w "$exe")" > cdb.txt 2>&1; echo "rc $?"
+            grep -n 'Access violation' cdb.txt | head; tail -c 60000 cdb.txt
+          else
+            timeout 400 "$exe" > out.txt 2>&1; echo "rc $?"; tail -5 out.txt
+          fi
