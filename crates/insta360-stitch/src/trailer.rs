@@ -290,15 +290,18 @@ impl Trailer {
     }
 }
 
+const NO_TRAILER: &str =
+    "no Insta360 trailer at the end of the file (not a file of the camera, or a copy that did not finish)";
+
 /// Gives the total length of the trailer from the last 78 bytes of a file.
 /// This function checks the length before the reader reads that number of bytes.
 pub fn trailer_length(tail: &[u8], file_size: u64) -> Result<u64> {
     if tail.len() != TAIL_LENGTH || &tail[46..] != MAGIC {
-        return unsupported("no Insta360 trailer");
+        return unsupported(NO_TRAILER);
     }
     let length = u64::from(u32::from_le_bytes(tail[38..42].try_into().unwrap()));
     if length < TAIL_LENGTH as u64 || length > file_size {
-        return unsupported("no Insta360 trailer");
+        return unsupported(NO_TRAILER);
     }
     Ok(length)
 }
@@ -323,7 +326,7 @@ fn u32_at(bytes: &[u8], at: usize) -> u32 {
 pub fn read_trailer<R: Read + Seek>(reader: &mut R) -> Result<Trailer> {
     let size = reader.seek(SeekFrom::End(0))?;
     if size < TAIL_LENGTH as u64 {
-        return unsupported("no Insta360 trailer");
+        return unsupported(NO_TRAILER);
     }
     let tail = read_at(reader, size - TAIL_LENGTH as u64, TAIL_LENGTH)?;
     let length = trailer_length(&tail, size)?;

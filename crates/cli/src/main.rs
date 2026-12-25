@@ -371,7 +371,17 @@ fn open(path: &Path) -> Result<File> {
 }
 
 fn trailer_of(path: &Path) -> Result<Trailer> {
-    Ok(read_trailer(&mut BufReader::new(open(path)?))?)
+    read_trailer(&mut BufReader::new(open(path)?))
+        .map_err(|e| format!("cannot read {}: {e}", path.display()).into())
+}
+
+/// Refuses a file that the library cannot stitch. The commands call this before they look at the pictures: another
+/// camera can have other pictures, and an error about them does not tell the cause.
+fn check_supported(path: &Path, stitcher: &Stitcher) -> Result<()> {
+    match stitcher.unsupported_reason() {
+        Some(why) => Err(format!("cannot stitch {}: {why}", path.display()).into()),
+        None => Ok(()),
+    }
 }
 
 fn gpx(input: &Path, output: &Path, smooth: bool) -> Result<()> {
@@ -657,6 +667,17 @@ fn write_atomically(
     output: &Path,
     write: impl FnOnce(&mut BufWriter<File>) -> Result<()>,
 ) -> Result<()> {
+    // An error of the system (a file that is in use, a full disk) does not have the path.
+    write_and_rename(output, write).map_err(|error| match error.is::<std::io::Error>() {
+        true => format!("cannot write {}: {error}", output.display()).into(),
+        false => error,
+    })
+}
+
+fn write_and_rename(
+    output: &Path,
+    write: impl FnOnce(&mut BufWriter<File>) -> Result<()>,
+) -> Result<()> {
     // A pipe or a device has no directory for a temporary file: write to it directly. Append: `>> file` keeps its data.
     if is_stream(output) {
         let mut out = BufWriter::new(std::fs::OpenOptions::new().append(true).open(output)?);
@@ -675,8 +696,7 @@ fn write_atomically(
     let file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&part)
-        .map_err(|e| format!("cannot write {}: {e}", output.display()))?;
+        .open(&part)?;
     let result = (|| -> Result<()> {
         let mut out = BufWriter::new(file);
         write(&mut out)?;
@@ -840,17 +860,27 @@ fn stitch_photo_file(
         }
         None => None,
     };
-    let mut decoded = decode_photo(input, damaged)?;
-    let mut trailer = trailer_of(input)?;
+    let trailer = trailer_of(input)?;
     let level = if bracket.is_empty() {
         level
     } else {
         Some(level.unwrap_or_else(|| trailer.clone()))
     };
+    let stitcher_for = |path: &Path, trailer: Trailer| -> Result<Stitcher> {
+        let mut stitcher = Stitcher::new(trailer);
+        if let Some(level) = &level {
+            stitcher = stitcher.with_level_of(level);
+        }
+        check_supported(path, &stitcher)?;
+        Ok(stitcher)
+    };
+    let mut stitcher = stitcher_for(input, trailer)?;
+    let mut decoded = decode_photo(input, damaged)?;
     if !bracket.is_empty() {
-        let mut photos = vec![(decoded, trailer)];
+        let mut photos = vec![(decoded, stitcher)];
         for other in bracket {
-            photos.push((decode_photo(other, damaged)?, trailer_of(other)?));
+            let stitcher = stitcher_for(other, trailer_of(other)?)?;
+            photos.push((decode_photo(other, damaged)?, stitcher));
         }
         let size = (photos[0].0.width(), photos[0].0.height());
         if photos.iter().any(|(p, _)| (p.width(), p.height()) != size) {
@@ -866,17 +896,12 @@ fn stitch_photo_file(
             })
             .collect();
         // The photos of one bracket come from one camera: the calibration of the first photo serves for all.
-        let lens = LensModel::new(&photos[0].1, size.1 as usize, IDENTITY)?;
+        let lens = LensModel::new(&photos[0].1.trailer, size.1 as usize, IDENTITY)?;
         let merged = merge_bracket(&images, Some(&lens))?;
         drop(images);
-        let (_, reference) = photos.swap_remove(merged.reference);
-        trailer = reference;
+        stitcher = photos.swap_remove(merged.reference).1;
         decoded = image::RgbImage::from_raw(size.0, size.1, merged.data)
             .ok_or("the merged photo has a wrong size")?;
-    }
-    let mut stitcher = Stitcher::new(trailer);
-    if let Some(level) = &level {
-        stitcher = stitcher.with_level_of(level);
     }
     let (width, height) = (decoded.width() as usize, decoded.height() as usize);
     let model = stitcher.model(height)?;
@@ -935,8 +960,8 @@ fn reason(error: &insta360_stitch::Error) -> String {
 
 fn preview(input: &Path, output: &Path) -> Result<()> {
     check_output(input, output)?;
+    let trailer = trailer_of(input)?;
     let mut reader = BufReader::new(open(input)?);
-    let trailer = read_trailer(&mut reader)?;
     let preview = read_preview(&mut reader, &trailer)?;
     let rgb = preview_rgb(&preview);
     let rows = Rows::Plain {
@@ -2005,8 +2030,9 @@ fn video(
         .as_deref()
         .map(seam_model::open)
         .transpose()?;
+    let stitcher = Stitcher::new(trailer_of(input)?);
+    check_supported(input, &stitcher)?;
     let mut reader = BufReader::new(open(input)?);
-    let trailer = read_trailer(&mut reader)?;
     let mut probe = probe(&options.ffprobe, input)?;
     // From here, `probe.frame_count` is the number of output frames.
     let file_frames = probe.frame_count;
@@ -2029,7 +2055,9 @@ fn video(
     // The camera data has one entry for each frame of the file, or also the entries of the missing frames.
     let all_frames = timeline
         .zip(video_times.as_deref())
-        .and_then(|(timeline, times)| timeline_of_all_frames(&trailer, times, timeline, probe.fps));
+        .and_then(|(timeline, times)| {
+            timeline_of_all_frames(&stitcher.trailer, times, timeline, probe.fps)
+        });
     let (camera_frames, camera_timeline) = match all_frames.as_deref() {
         Some(entries) => (entries.len(), Some(entries)),
         None => (file_frames, timeline),
@@ -2037,7 +2065,7 @@ fn video(
     let trim_ms = if options.no_camera_trim {
         [0, 0]
     } else {
-        trailer.trim_ms
+        stitcher.trailer.trim_ms
     };
     let (start, end) = camera_trim(
         probe.fps,
@@ -2046,7 +2074,6 @@ fn video(
         options.start,
         options.end,
     );
-    let stitcher = Stitcher::new(trailer);
     // Studio cuts a Bullet Time clip to the part where the camera turns (see `bullet_time_cut`).
     let cut_bullet_time = !options.no_camera_trim
         && stitcher.trailer.is_bullet_time()
@@ -2838,6 +2865,113 @@ mod tests {
             assert!(error.to_string().contains("no-such"), "{error}");
         }
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_file_without_a_trailer_gives_an_error_with_its_path() {
+        let folder = test_folder("cut");
+        let (whole, output) = (folder.join("whole.insp"), folder.join("out.jpg"));
+        let fixture = include_bytes!("../../../tests/fixtures/synthetic_x5.insp");
+        std::fs::write(&whole, fixture).unwrap();
+        let cut = folder.join("cut.insp");
+        std::fs::write(&cut, &fixture[..fixture.len() - 1000]).unwrap();
+        let photo = |input: &Path, level: Option<&Path>, bracket: &[PathBuf]| {
+            photo(input, &output, 95, level, bracket, GpuMode::Off).unwrap_err()
+        };
+        for error in [
+            info(&cut).unwrap_err(),
+            gpx(&cut, &output, false).unwrap_err(),
+            preview(&cut, &output).unwrap_err(),
+            photo(&cut, None, &[]),
+            photo(&whole, Some(&cut), &[]),
+            photo(&whole, None, &[whole.clone(), cut.clone()]),
+            video(&cut, &output, &test_video_options(), 1, GpuMode::Off).unwrap_err(),
+        ] {
+            let error = error.to_string();
+            assert!(error.contains("cut.insp"), "{error}");
+            assert!(error.contains("a copy that did not finish"), "{error}");
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_camera_that_is_not_supported_gives_that_reason_before_an_error_of_its_pictures() {
+        let folder = test_folder("other-camera");
+        let fixture = include_bytes!("../../../tests/fixtures/synthetic_x5.insp");
+        let tail = &fixture[fixture.len() - insta360_stitch::TAIL_LENGTH..];
+        let length = insta360_stitch::trailer_length(tail, fixture.len() as u64).unwrap() as usize;
+        // One square picture, and the trailer with a different lens type (the low byte of the last number).
+        let mut file = Vec::new();
+        Encoder::new(&mut file, 90)
+            .encode(&[0; 16 * 16 * 3], 16, 16, ColorType::Rgb)
+            .unwrap();
+        file.extend(&fixture[fixture.len() - length..]);
+        let x5 = folder.join("x5.insp");
+        std::fs::write(&x5, &file).unwrap();
+        let at = file.windows(5).position(|w| w == b"_1137").unwrap();
+        file[at..][..5].copy_from_slice(b"_1121");
+        let other = folder.join("other.insp");
+        std::fs::write(&other, &file).unwrap();
+
+        let output = folder.join("out.jpg");
+        let whole = folder.join("whole.insp");
+        std::fs::write(&whole, fixture).unwrap();
+        let photo = |input: &Path, bracket: &[PathBuf]| {
+            photo(input, &output, 95, None, bracket, GpuMode::Off)
+                .unwrap_err()
+                .to_string()
+        };
+        for error in [
+            photo(&other, &[]),
+            photo(&whole, &[whole.clone(), other.clone()]),
+            // ffprobe finds no lens streams in this file.
+            video(&other, &output, &test_video_options(), 1, GpuMode::Off)
+                .unwrap_err()
+                .to_string(),
+        ] {
+            assert!(error.contains("unsupported lens type 97"), "{error}");
+            assert!(error.contains("other.insp"), "{error}");
+        }
+        assert!(photo(&x5, &[]).contains("layout 16x16"));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn an_output_that_cannot_be_written_gives_an_error_with_its_path() {
+        let folder = test_folder("in-use");
+        let output = folder.join("out.jpg");
+        // A folder at the output: the rename fails, as for a file that another program has open.
+        let error = write_atomically(&output, |_| Ok(std::fs::create_dir(&output)?)).unwrap_err();
+        assert!(error.to_string().contains("out.jpg"), "{error}");
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+        std::fs::remove_dir(&output).unwrap();
+        // A full disk, and an error that does not come from the output.
+        let full = || std::io::Error::from(std::io::ErrorKind::StorageFull);
+        let error = write_atomically(&output, |_| Err(full().into())).unwrap_err();
+        assert!(error.to_string().contains("out.jpg"), "{error}");
+        let error = write_atomically(&output, |_| Err("no frame".into())).unwrap_err();
+        assert_eq!(error.to_string(), "no frame");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn nul_is_a_device_and_not_a_file() {
+        for name in ["NUL", "nul", r"some-folder\NUL", r"\\.\NUL"] {
+            assert!(is_stream(Path::new(name)), "{name}");
+        }
+        assert!(!is_stream(Path::new("annul.mp4")));
+        write_atomically(Path::new("NUL"), |out| Ok(out.write_all(b"new")?)).unwrap();
+        let input = Path::new("no-such.insv");
+        let error = video(
+            input,
+            Path::new("NUL"),
+            &test_video_options(),
+            1,
+            GpuMode::Off,
+        );
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains("the output NUL is not a file"), "{error}");
     }
 
     #[cfg(unix)]
@@ -4063,6 +4197,8 @@ mod tests {
             Some(2)
         );
         assert!(parse(&["photo", "a", "b", "--threads", "0"]).is_err());
+        assert!(parse(&["photo", "a", "b", "--threads", "1024"]).is_ok());
+        assert!(parse(&["photo", "a", "b", "--threads", "1025"]).is_err());
         let Commands::Video { options, .. } = parse(&["video", "a", "b"]).unwrap().command else {
             panic!("not the video command")
         };
@@ -4197,8 +4333,6 @@ mod tests {
                     assert_eq!(writer.pending.capacity(), 0);
                 }
                 rest = next;
-        assert!(parse(&["photo", "a", "b", "--threads", "1024"]).is_ok());
-        assert!(parse(&["photo", "a", "b", "--threads", "1025"]).is_err());
             }
             writer.flush().unwrap();
             drop(writer);
