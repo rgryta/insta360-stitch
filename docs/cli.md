@@ -440,9 +440,9 @@ make sure that the output folder has space for approximately two times the size 
 ### Errors
 
 If a part of the recording is damaged, the output has all the frames and stays in step with the audio. A damaged frame
-shows the nearest good picture. The CLI then ends with an error that gives a frame shortly before the damage. If the end of
-the recording is not there (for example, a copy that did not finish), the output has only the frames before it, and the
-error gives the number of these frames.
+shows the nearest good picture. The CLI then ends with an error that gives a frame shortly before the damage. If ffmpeg
+cannot read the end of the recording, the output has only the frames before it, and the error gives the number of these
+frames. A copy that did not finish has no trailer at its end: the CLI refuses it.
 
 The CLI knows of damage only from the messages of ffmpeg, and ffmpeg does not find all damage. We damaged one frame at a
 time in HEVC streams of the X5:
