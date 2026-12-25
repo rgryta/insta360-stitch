@@ -23,15 +23,22 @@ impl std::fmt::Display for Fail {
 
 /// The adapter of the fastest GPU. A GPU that is a processor (a software adapter) is used only if `software`.
 pub(crate) fn adapter(software: bool) -> Result<(wgpu::Adapter, wgpu::AdapterInfo), Fail> {
-    let instance =
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        force_fallback_adapter: false,
-        compatible_surface: None,
-        apply_limit_buckets: false,
-    }))
-    .map_err(|e| Fail::Unavailable(format!("no GPU adapter: {e}")))?;
+    let all = wgpu::Backends::all();
+    // Windows: DirectX 12 needs 0.2 s to start, also when the GPU is then used with Vulkan.
+    let adapter = if cfg!(windows) {
+        let vulkan = wgpu::Backends::VULKAN;
+        best(
+            request(vulkan).ok(),
+            || request(all - vulkan).ok(),
+            |adapter| adapter.get_info().device_type,
+        )
+    } else {
+        None
+    };
+    let adapter = match adapter {
+        Some(adapter) => adapter,
+        None => request(all).map_err(|e| Fail::Unavailable(format!("no GPU adapter: {e}")))?,
+    };
     let info = adapter.get_info();
     if info.device_type == wgpu::DeviceType::Cpu && !software {
         return Err(Fail::Unavailable(format!(
@@ -40,6 +47,38 @@ pub(crate) fn adapter(software: bool) -> Result<(wgpu::Adapter, wgpu::AdapterInf
         )));
     }
     Ok((adapter, info))
+}
+
+/// The adapter that wgpu gives for these backends (without those that the environment variable `WGPU_BACKEND` leaves
+/// out).
+fn request(backends: wgpu::Backends) -> Result<wgpu::Adapter, wgpu::RequestAdapterError> {
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+    descriptor.backends &= backends;
+    let instance = wgpu::Instance::new(descriptor);
+    pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        force_fallback_adapter: false,
+        compatible_surface: None,
+        apply_limit_buckets: false,
+    }))
+}
+
+/// The adapter that wgpu gives when Vulkan and the other backends start together: the best type of GPU, and Vulkan for
+/// the same type. The other backends start only when Vulkan has no discrete GPU: only then can they have a better one.
+fn best<A>(
+    vulkan: Option<A>,
+    others: impl FnOnce() -> Option<A>,
+    kind: impl Fn(&A) -> wgpu::DeviceType,
+) -> Option<A> {
+    use wgpu::DeviceType::*;
+    if vulkan.as_ref().is_some_and(|a| kind(a) == DiscreteGpu) {
+        return vulkan;
+    }
+    let order = [DiscreteGpu, IntegratedGpu, Other, VirtualGpu, Cpu];
+    vulkan
+        .into_iter()
+        .chain(others())
+        .min_by_key(|a| order.iter().position(|&k| k == kind(a)))
 }
 
 /// The error scopes of a GPU setup. wgpu panics for an error that no scope catches. A failed allocation is an
@@ -114,4 +153,41 @@ pub(crate) fn wait(device: &wgpu::Device, poll: wgpu::PollType) -> std::io::Resu
 /// the process.
 pub(crate) fn lost(e: &dyn std::fmt::Display) -> std::io::Error {
     std::io::Error::other(format!("the GPU stopped: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wgpu::DeviceType::*;
+
+    #[test]
+    fn the_other_backends_start_only_when_vulkan_has_no_discrete_gpu() {
+        for (vulkan, others, name, started) in [
+            (Some(DiscreteGpu), Some(DiscreteGpu), "vulkan", false),
+            (Some(IntegratedGpu), Some(IntegratedGpu), "vulkan", true),
+            (Some(IntegratedGpu), Some(DiscreteGpu), "others", true),
+            (Some(Cpu), Some(IntegratedGpu), "others", true),
+            (Some(IntegratedGpu), None, "vulkan", true),
+            (None, Some(Cpu), "others", true),
+        ] {
+            let mut start = false;
+            let others = || {
+                start = true;
+                others.map(|kind| ("others", kind))
+            };
+            let found = best(vulkan.map(|kind| ("vulkan", kind)), others, |a| a.1);
+            assert_eq!(found.unwrap().0, name, "{vulkan:?}");
+            assert_eq!(start, started, "{vulkan:?}");
+        }
+        assert!(best(None, || None, |a: &wgpu::DeviceType| *a).is_none());
+    }
+
+    /// The choice on this computer is the same as when wgpu starts all the backends.
+    #[test]
+    fn the_adapter_is_the_one_of_all_the_backends() {
+        let all = request(wgpu::Backends::all()).ok().map(|a| a.get_info());
+        let ours = adapter(true).ok().map(|(_, info)| info);
+        let key = |info: &wgpu::AdapterInfo| (info.name.clone(), info.backend, info.device);
+        assert_eq!(ours.as_ref().map(key), all.as_ref().map(key));
+    }
 }
