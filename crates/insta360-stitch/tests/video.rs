@@ -857,6 +857,38 @@ fn the_sweep_covers_only_the_band_of_a_bullet_time_stream() {
 }
 
 #[test]
+fn a_fast_turn_has_its_angle_at_the_time_of_the_motion_data() {
+    // The camera is still, then it turns with 300 degrees per second from 13.5 s. One frame is before the turn, one is
+    // 0.1 s into it: 30 degrees. Motion data that is 1 ms late gives 29.7 degrees.
+    let t = trailer_for(20.0);
+    let imu = turning_imu(20.0, |t| if t >= 13.5 { 300.0 } else { 0.0 });
+    let times = [14_400_000.0, 14_600_000.0];
+    let lock = frame_orientations(&t, &imu, &times, Stabilization::Lock).unwrap();
+    let turned = angle_between(&lock[1], &lock[0]);
+    assert!((turned - 30.0).abs() < 0.1, "{turned:.3} degrees");
+}
+
+#[test]
+fn the_stitcher_gives_the_rows_the_rolling_shutter_time_of_the_file() {
+    let mut t = trailer_for(20.0);
+    // The time of the file is in milliseconds. At 15 degrees per second, a sweep of 100 ms is 1.5 degrees.
+    t.rolling_shutter_ms = 100.0;
+    let imu = turning_imu(20.0, |_| 15.0);
+    let stitcher = Stitcher::new(t);
+    let motions = stitcher
+        .frame_motions(&imu, 48, 24.0, Stabilization::Lock, true)
+        .unwrap();
+    let rows = &motions[24].rows[0];
+    let sweep = angle_between(&rows[rows.len() - 1], &rows[0]);
+    assert!((sweep - 1.5).abs() < 0.05, "{sweep:.3} degrees");
+    // Without the correction, there are no rows.
+    let fixed = stitcher
+        .frame_motions(&imu, 48, 24.0, Stabilization::Lock, false)
+        .unwrap();
+    assert!(fixed[24].rows[0].is_empty());
+}
+
+#[test]
 fn rolling_rotations_span_the_sweep_around_the_frame_time() {
     let t = trailer_for(20.0);
     // 15 degrees per second: a sweep of 100 ms turns the camera by 1.5 degrees.

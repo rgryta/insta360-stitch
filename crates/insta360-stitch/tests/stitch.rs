@@ -970,6 +970,28 @@ fn a_camera_with_gravity_along_a_sensor_axis_gets_an_axis_aligned_level() {
 }
 
 #[test]
+fn a_still_camera_gets_the_same_vertical_from_the_first_sample_and_from_the_full_motion_data() {
+    // With the time of the first frame, the level comes from all the samples. They are all equal here. The two
+    // levels can have a different view direction, thus the test compares only the vertical (the y axis of the output).
+    for gravity in [[0, -1024, 0], [1024, 0, 0], [-1024, 0, 0], [600, -700, 300]] {
+        let level = |fields: &[Vec<u8>]| {
+            let bytes = trailer(&[
+                record(0x300, &imu_samples(400, 1000, gravity, 1_000_000)),
+                metadata(&[&[field_bytes(5, OFFSET.as_bytes())], fields].concat()),
+            ]);
+            orientation(&parse_trailer(&bytes).unwrap()).unwrap()
+        };
+        let (first, full) = (level(&[]), level(&[field_varint(24, 1_200_000)]));
+        for (a, b) in first.iter().zip(&full) {
+            assert!(
+                (a[1] - b[1]).abs() < 1e-6,
+                "{gravity:?}: {first:?} {full:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn the_lenses_use_the_v6_angles_and_the_levelling_uses_none() {
     // The first calibration with the v6 angles of the lenses.
     let v1_with_v6_angles = OFFSET
