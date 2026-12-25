@@ -184,6 +184,9 @@ test('gives the denoise setting of Studio for the mode and the ISO, and the deno
   const denoiser = new Denoiser(WIDTH, HEIGHT, 16, { knee: 1800 / 64, limit: 20 });
   assert.equal(denoiser.frameBytes, WIDTH * HEIGHT * 3 / 2);
   assert.throws(() => new Denoiser(WIDTH, HEIGHT, 1, { knee: 0, limit: 4 }), /invalid argument/);
+  for (const limit of [0, -4, NaN]) {
+    assert.throws(() => new Denoiser(WIDTH, HEIGHT, 1, { knee: 9, limit }), /invalid argument/);
+  }
 });
 
 test('stitches off the event loop, in full and in bands', async () => {
