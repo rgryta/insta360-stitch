@@ -64,6 +64,19 @@ def test_a_wrong_shape_is_an_error_that_names_the_file(tmp_path, name, shape):
         load_dump(path)
 
 
+def test_the_flows_of_a_model_are_those_that_the_stitch_reads(tmp_path):
+    # With a model, the stitch reads the flow columns 18 to 41: another belt column takes the nearest of them.
+    path = make_dump(tmp_path, "a", n=2, flows=True)
+    flows = np.zeros((2, 4, 1080, 60), np.float32)
+    flows[...] = np.arange(60)
+    np.save(path / "flows.npy", flows)
+    assert np.array_equal(load_dump(path).flows, flows)  # the DIS flow: all columns
+    meta = json.loads((path / "meta.json").read_text())
+    (path / "meta.json").write_text(json.dumps(meta | {"flow_source": "model"}))
+    read = load_dump(path).flows
+    assert read[1, 3, 1079].tolist() == [18.0] * 18 + list(range(18, 42)) + [41.0] * 18
+
+
 SPLITS = """
 [occasion.garden]
 part = "train"

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .contract import BELT_H, BELT_W, IN_H, IN_W, RENDER_H, RENDER_W
+from .contract import BELT_H, BELT_W, FLOW_COLS, IN_H, IN_W, RENDER_H, RENDER_W
 
 # train: for the training. select: for the selection of checkpoints, runs and constants. report: for the
 # reported numbers only; no training and no selection reads it.
@@ -25,7 +25,7 @@ class Dump:
     belt_masks: np.ndarray  # uint8 [2, 1080, 60]
     belts: np.ndarray | None  # memory-mapped uint8 [M, 2, 3240, 180]
     belt_frames: np.ndarray | None
-    flows: np.ndarray | None  # memory-mapped float32 [N, 4, 1080, 60]
+    flows: np.ndarray | None  # float32 [N, 4, 1080, 60], as the stitch reads them (memory-mapped for the DIS flow)
 
 
 def _array(path: Path, dtype, shape: tuple, mmap: bool) -> np.ndarray:
@@ -42,6 +42,11 @@ def load_dump(path: Path) -> Dump:
     belt_frames = np.asarray(meta["belt_frames"], dtype=np.int64)
     n, m = len(frames), len(belt_frames)
     has = lambda name: (path / name).exists()
+    flows = _array(path / "flows.npy", np.float32, (n, 4, BELT_H, BELT_W), True) if has("flows.npy") else None
+    if meta["flow_source"] == "model":
+        # The stitch gives the other belt columns the flow of the nearest of these. The values of a model there have
+        # no effect on the picture.
+        flows = flows[..., np.arange(BELT_W).clip(*FLOW_COLS)]
     return Dump(
         path=path,
         clip=meta["clip"],
@@ -52,7 +57,7 @@ def load_dump(path: Path) -> Dump:
         belt_masks=_array(path / "belt_masks.npy", np.uint8, (2, BELT_H, BELT_W), False),
         belts=_array(path / "belts.npy", np.uint8, (m, 2, RENDER_H, RENDER_W), True) if has("belts.npy") else None,
         belt_frames=belt_frames if has("belts.npy") else None,
-        flows=_array(path / "flows.npy", np.float32, (n, 4, BELT_H, BELT_W), True) if has("flows.npy") else None,
+        flows=flows,
     )
 
 

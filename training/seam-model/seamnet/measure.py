@@ -169,5 +169,7 @@ if __name__ == "__main__":
     parser.add_argument("--work", type=Path, required=True, help="a folder for the dumps; each is removed after use")
     parser.add_argument("--start", type=float, default=0.0)
     args = parser.parse_args()
+    if args.seam_mix and not args.model:
+        parser.error("--seam-mix needs --model")
     for clip in args.clips:
         print(json.dumps(measure_clip(args.bin, clip, args.model, args.work, args.start, args.seam_mix)), flush=True)
