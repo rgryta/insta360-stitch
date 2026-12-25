@@ -44,7 +44,6 @@ fn npy(path: &Path) -> (String, Vec<usize>, usize) {
 #[test]
 fn seam_dump_writes_the_arrays_of_each_selected_frame() {
     if !has("ffmpeg") || !has("ffprobe") {
-        eprintln!("no ffmpeg: the test did not run");
         return;
     }
     let (dir, input) = synthetic_insv("seam-dump", false);
@@ -108,7 +107,6 @@ fn seam_dump_writes_the_arrays_of_each_selected_frame() {
 #[test]
 fn seam_dump_counts_the_frames_that_the_decoder_gave() {
     if !has("ffmpeg") || !has("ffprobe") {
-        eprintln!("no ffmpeg: the test did not run");
         return;
     }
     let (dir, input) = synthetic_insv("seam-dump-count", false);
@@ -136,7 +134,6 @@ fn seam_dump_counts_the_frames_that_the_decoder_gave() {
 #[test]
 fn seam_dump_stops_before_it_writes_when_the_clip_has_no_square_lens_streams() {
     if !has("ffmpeg") || !has("ffprobe") {
-        eprintln!("no ffmpeg: the test did not run");
         return;
     }
     // The band streams of a Bullet Time clip are not square: the strips of the dump are for a full lens image.
@@ -179,7 +176,6 @@ fn short_decoder(dir: &Path, status: Option<i32>) -> std::path::PathBuf {
 #[test]
 fn seam_dump_writes_the_true_count_when_the_decoder_ends_early() {
     if !has("ffmpeg") || !has("ffprobe") {
-        eprintln!("no ffmpeg: the test did not run");
         return;
     }
     let (dir, input) = synthetic_insv("seam-dump-early-end", false);
@@ -207,7 +203,6 @@ fn seam_dump_writes_the_true_count_when_the_decoder_ends_early() {
 #[test]
 fn seam_dump_fails_when_the_decoder_fails() {
     if !has("ffmpeg") || !has("ffprobe") {
-        eprintln!("no ffmpeg: the test did not run");
         return;
     }
     // The system stops a decoder for lack of memory with signal 9. A dump of the frames before that is not

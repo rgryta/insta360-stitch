@@ -3,23 +3,18 @@
 //! PATH.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 mod common;
-use common::has;
-#[path = "../../insta360-stitch/tests/common/mod.rs"]
-mod trailer;
+use common::trailer::skipped;
+use common::{has, trailer};
 
 const FRAMES: usize = 60;
 const SIZE: usize = 256;
 const OUT: usize = 2 * SIZE * SIZE;
 
 fn no_ffmpeg() -> bool {
-    let missing = !has("ffmpeg") || !has("ffprobe");
-    if missing {
-        eprintln!("no ffmpeg: the test did not run");
-    }
-    missing
+    !has("ffmpeg") || !has("ffprobe")
 }
 
 /// A recording of 2 s at 30 fps with audio, a key frame each 10 frames and a camera that turns with 90 degrees/s. Each
@@ -138,9 +133,16 @@ fn stitch(input: &Path, extra: &[&str]) -> (Option<String>, Vec<Vec<u8>>) {
 
 /// As `stitch`, but only with the options `options`: the denoise, the seam flow and the colour fusion stay on.
 fn stitch_with(input: &Path, options: &[&str]) -> (Option<String>, Vec<Vec<u8>>) {
+    let (run, frames) = stitch_on("off", input, options);
+    let error = (!run.status.success()).then(|| String::from_utf8_lossy(&run.stderr).into_owned());
+    (error, frames)
+}
+
+/// The run of the program with `--gpu` `gpu`, and the grey pictures of the output.
+fn stitch_on(gpu: &str, input: &Path, options: &[&str]) -> (Output, Vec<Vec<u8>>) {
     let output = input.with_file_name("out.mp4");
     let run = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
-        .args(["video", "--gpu", "off", "--crf", "0"])
+        .args(["video", "--gpu", gpu, "--crf", "0"])
         .args(["--preset", "ultrafast"])
         .args(options)
         .arg(input)
@@ -154,9 +156,7 @@ fn stitch_with(input: &Path, options: &[&str]) -> (Option<String>, Vec<Vec<u8>>)
         .args(["-pix_fmt", "gray", "pipe:1"])
         .output()
         .unwrap();
-    let error = (!run.status.success()).then(|| String::from_utf8_lossy(&run.stderr).into_owned());
-    let frames = raw.stdout.chunks(OUT).map(<[u8]>::to_vec).collect();
-    (error, frames)
+    (run, raw.stdout.chunks(OUT).map(<[u8]>::to_vec).collect())
 }
 
 /// The time in the last output of `stitch` where the tone starts.
@@ -289,10 +289,13 @@ fn the_audio_before_the_start_is_not_in_the_file() {
 
 #[test]
 fn damage_inside_the_frames_of_an_hevc_recording_is_an_error() {
+    if no_ffmpeg() {
+        return;
+    }
     // The X5 records HEVC.
-    let encoders = Command::new("ffmpeg").arg("-encoders").output();
-    let hevc = |out: std::process::Output| String::from_utf8_lossy(&out.stdout).contains("libx265");
-    if no_ffmpeg() || !encoders.is_ok_and(hevc) {
+    let encoders = Command::new("ffmpeg").arg("-encoders").output().unwrap();
+    if !String::from_utf8_lossy(&encoders.stdout).contains("libx265") {
+        skipped("INSTA360_EXPECT_FFMPEG", "no libx265 in ffmpeg");
         return;
     }
     let encoder = [

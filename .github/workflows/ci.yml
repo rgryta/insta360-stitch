@@ -24,6 +24,9 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest, windows-11-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    # A test that does not have its tool does not run. With these variables it fails.
+    env:
+      INSTA360_EXPECT_FFMPEG: 1
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -33,10 +36,23 @@ jobs:
       - run: cargo fmt --all --check
         if: runner.os == 'Linux'
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      # The video test of the CLI runs ffmpeg. Without ffmpeg (the other systems), it does nothing.
+      # The tests of the CLI run ffmpeg. No runner image has it.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
         if: runner.os == 'Linux'
+      - run: brew install ffmpeg
+        if: runner.os == 'macOS'
+      # The folder of the program itself: the program that Chocolatey puts on the PATH only starts it, and a kill does
+      # not stop it. On ARM, Windows emulates this x64 program.
+      - run: |
+          choco install ffmpeg --yes --no-progress
+          "$env:ChocolateyInstall\lib\ffmpeg\tools\ffmpeg\bin" >> $env:GITHUB_PATH
+        if: runner.os == 'Windows'
+      # The Linux runner has no GPU. The GPU of the Windows runners is a software adapter: most GPU tests use it, but
+      # the CLI does not.
       - run: cargo test -p insta360-stitch -p insta360-stitch-cli -p insta360-stitch-jni --locked
+        env:
+          INSTA360_EXPECT_GPU: ${{ runner.os != 'Linux' && '1' || '' }}
+          INSTA360_EXPECT_REAL_GPU: ${{ runner.os == 'macOS' && '1' || '' }}
       # A new crate can have a licence that the release does not know.
       - run: python3 scripts/third-party-licenses.py
         if: runner.os == 'Linux'

@@ -686,7 +686,8 @@ mod gpu_slot_tests {
         let name = match gpu {
             Ok(name) => name,
             Err(reason) => {
-                eprintln!("no GPU ({reason}): the test of the lost GPU did not run");
+                let why = format!("no GPU that is not a processor ({reason})");
+                photo_gpu::common::skipped("INSTA360_EXPECT_REAL_GPU", why);
                 return;
             }
         };

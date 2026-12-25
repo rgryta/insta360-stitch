@@ -1241,21 +1241,16 @@ mod tests {
             cpu.gpu = None;
             let mut on_gpu = Denoiser::with_settings(WIDTH, HEIGHT, settings).unwrap();
             // A GPU whose setup fails (for example a shader that does not compile) fails the test.
-            on_gpu.gpu = match gpu::Gpu::new(
+            on_gpu.gpu = crate::gpu::for_test(gpu::Gpu::new(
                 WIDTH,
                 HEIGHT,
                 &weight_table(settings.knee),
                 limits(settings),
                 true,
-            ) {
-                Ok(gpu) => Some(gpu),
-                Err(gpu::Fail::Unavailable(reason)) => {
-                    eprintln!("no GPU ({reason}): the test of the GPU denoise did not run");
-                    return;
-                }
-                Err(fail) => panic!("{fail}"),
+            ));
+            let Some(name) = on_gpu.gpu() else {
+                return;
             };
-            let name = on_gpu.gpu().unwrap();
             eprintln!("GPU: {name}");
             let (a, b) = (run_with(cpu, &frames), run_with(on_gpu, &frames));
             assert_eq!(a.len(), b.len());

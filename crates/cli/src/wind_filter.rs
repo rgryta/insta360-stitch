@@ -116,11 +116,18 @@ fn decoder_command(ffmpeg: &str, input: &Path, range: &[String]) -> Command {
 }
 
 #[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod common;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn a_short_gap_in_the_audio_does_not_move_the_sound_after_it() {
+        if !common::has("ffmpeg") {
+            return;
+        }
         // A click each second. The recording has no AAC packets from 3.41 s to 3.50 s.
         let folder = std::env::temp_dir().join(format!("insta360-gap-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
@@ -135,11 +142,7 @@ mod tests {
         let clicks = "aevalsrc='if(lt(mod(t,1),0.002),0.8,0)':s=48000:d=6";
         let whole = file("whole.mp4");
         let made = ffmpeg(&["-f", "lavfi", "-i", clicks, "-c:a", "aac"], &whole);
-        if !made.is_ok_and(|status| status.success()) {
-            eprintln!("no ffmpeg: the test did not run");
-            std::fs::remove_dir_all(&folder).unwrap();
-            return;
-        }
+        assert!(made.unwrap().success());
         let gap = file("gap.mp4");
         let drop = "noise=drop='between(n,160,163)'";
         let input = whole.to_str().unwrap();

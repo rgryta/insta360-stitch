@@ -452,6 +452,7 @@ fn collect(gpu: &GpuVideo, p: Pending) -> Result<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::fusion::FusionMaps;
+    use crate::gpu::for_test;
     use crate::math::{rotate_matrix, IDENTITY};
     use crate::photo_gpu::common::{self, *};
     use crate::LensModel;
@@ -514,15 +515,8 @@ mod tests {
                     .unwrap(),
             ];
             for frames in &stitchers {
-                let gpu = match frames.gpu_video_with(true) {
-                    Ok(gpu) => gpu,
-                    Err(Fail::Unavailable(reason)) => {
-                        eprintln!(
-                            "no GPU ({reason}): the test of the GPU video stitch did not run"
-                        );
-                        return;
-                    }
-                    Err(fail) => panic!("{fail}"),
+                let Some(gpu) = for_test(frames.gpu_video_with(true)) else {
+                    return;
                 };
                 eprintln!("GPU: {}", gpu.name());
                 let flow = frames.frame_flow(&src).unwrap();
@@ -569,7 +563,7 @@ mod tests {
         )
         .unwrap();
         let frames = FrameStitcher::new(&model, 128, 256).unwrap();
-        let Ok(gpu) = frames.gpu_video_with(true) else {
+        let Some(gpu) = for_test(frames.gpu_video_with(true)) else {
             return;
         };
         let rotation = FrameRotation::fixed(IDENTITY);

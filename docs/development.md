@@ -11,7 +11,10 @@ cargo test -p insta360-stitch -p insta360-stitch-cli -p insta360-stitch-jni --lo
 ```
 
 CI runs the same commands. It runs the Python tests on Python 3.12 and on the free-threaded Python 3.14t
-(`uv run --python 3.14t pytest`). The video test of the CLI needs `ffmpeg`. Without it, the test does nothing.
+(`uv run --python 3.14t pytest`). The video tests of the CLI need `ffmpeg` and `ffprobe`, and some tests need a GPU.
+Without them, these tests do not run, and the output of `cargo test` has a line `SKIPPED` for each of them. If you set
+`INSTA360_EXPECT_FFMPEG`, `INSTA360_EXPECT_GPU` or `INSTA360_EXPECT_REAL_GPU` (a GPU that is not a software adapter),
+such a test fails. CI sets the variables of the tools that its computers have.
 
 For the Kotlin and Java library (`bindings/kotlin`), install JDK 25: the Gradle daemon must run on Java 25
 (`gradle/gradle-daemon-jvm.properties`). `./gradlew jvmTest` builds the bridge crate with cargo, then runs the JVM

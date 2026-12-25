@@ -41,7 +41,6 @@ fn audio(path: &Path) -> Vec<f32> {
 #[test]
 fn a_video_stitches_with_ffmpeg_and_keeps_its_filters_with_a_filter_of_the_user() {
     if !has("ffmpeg") || !has("ffprobe") {
-        eprintln!("no ffmpeg: the test did not run");
         return;
     }
     let (dir, input) = synthetic_insv("video", false);
@@ -72,7 +71,6 @@ fn a_video_stitches_with_ffmpeg_and_keeps_its_filters_with_a_filter_of_the_user(
 #[test]
 fn a_finished_video_that_cannot_move_to_the_output_is_not_deleted() {
     if !has("ffmpeg") || !has("ffprobe") {
-        eprintln!("no ffmpeg: the test did not run");
         return;
     }
     let (dir, input) = synthetic_insv("move", false);
@@ -102,7 +100,6 @@ fn a_finished_video_that_cannot_move_to_the_output_is_not_deleted() {
 #[test]
 fn a_video_to_a_link_goes_to_the_file_of_the_link() {
     if !has("ffmpeg") || !has("ffprobe") {
-        eprintln!("no ffmpeg: the test did not run");
         return;
     }
     let (dir, input) = synthetic_insv("link", false);
@@ -123,7 +120,6 @@ fn a_video_to_a_link_goes_to_the_file_of_the_link() {
 #[test]
 fn a_damaged_recording_gives_the_good_frames_and_an_error() {
     if !has("ffmpeg") || !has("ffprobe") {
-        eprintln!("no ffmpeg: the test did not run");
         return;
     }
     let (dir, input) = synthetic_insv("damaged", false);
@@ -183,7 +179,6 @@ fn a_damaged_recording_gives_the_good_frames_and_an_error() {
 #[test]
 fn the_wind_filter_gives_aac_stereo_audio_at_48_khz() {
     if !has("ffmpeg") || !has("ffprobe") {
-        eprintln!("no ffmpeg: the test did not run");
         return;
     }
     let (dir, input) = synthetic_insv("wind", true);
@@ -226,7 +221,6 @@ fn the_wind_filter_gives_aac_stereo_audio_at_48_khz() {
 #[test]
 fn audio_that_ffmpeg_cannot_read_gives_an_error() {
     if !has("ffmpeg") || !has("ffprobe") {
-        eprintln!("no ffmpeg: the test did not run");
         return;
     }
     let (dir, input) = synthetic_insv("audio-error", true);
@@ -261,7 +255,6 @@ const SEAM_MODELS: &str = concat!(
 #[test]
 fn a_seam_model_makes_the_seam_flow_of_the_video() {
     if !has("ffmpeg") || !has("ffprobe") {
-        eprintln!("no ffmpeg: the test did not run");
         return;
     }
     let (dir, input) = synthetic_insv("seam-model", false);
@@ -352,7 +345,6 @@ fn first_frame(input: &Path, map: &str) -> Vec<u8> {
 #[test]
 fn the_ffmpeg_filter_of_the_library_takes_each_pixel_from_the_lens_of_its_map() {
     if !has("ffmpeg") || !has("ffprobe") {
-        eprintln!("no ffmpeg: the test did not run");
         return;
     }
     let (dir, input) = synthetic_insv("filter", false);
