@@ -17,7 +17,7 @@ use std::io::{Read, Seek, SeekFrom};
 use crate::error::{unsupported, Error, Result};
 use crate::math::Vec3;
 use crate::metadata::{HdrMode, HdrProcessType, MctfProcessType, OffsetState, SubMediaType};
-use crate::orientation::StillBias;
+use crate::orientation::{time_fits, StillBias};
 
 /// The number of bytes at the end of each Insta360 file that give the position of the trailer.
 pub const TAIL_LENGTH: usize = 78;
@@ -466,41 +466,35 @@ pub fn read_imu<R: Read + Seek>(reader: &mut R, trailer: &Trailer) -> Result<Imu
     };
     // As Insta360, the still bias comes from the samples at the sensor rate, before the averages.
     let mut still = StillBias::new();
-    let (mut warm_up, mut index, mut last_ts) = (0, 0, -1.0f64);
+    let (mut warm_up, mut index, mut last_ts) = (0, 0, f64::NEG_INFINITY);
     while index < total && warm_up < StillBias::WARM_UP {
-        let count = IMU_READ_CHUNK.min(total - index);
-        let chunk = read_at(
-            reader,
-            at + (index * IMU_SAMPLE_BYTES) as u64,
-            count * IMU_SAMPLE_BYTES,
-        )?;
-        for sample in chunk.as_chunks::<IMU_SAMPLE_BYTES>().0 {
-            if warm_up < StillBias::WARM_UP && usable_sample(sample, &mut last_ts) {
+        for (sample, next) in &read_imu_chunk(reader, at, index, total)? {
+            if warm_up < StillBias::WARM_UP && usable_sample(sample, *next, &mut last_ts) {
                 still.process(&gyro_rate(sample, trailer.gyro_range));
                 warm_up += 1;
             }
         }
-        index += count;
+        index += IMU_READ_CHUNK;
     }
     let raw_per_rad = 32768.0 / trailer.gyro_range.to_radians();
-    let (mut first, mut last_ts) = (true, -1.0f64);
+    let (mut first, mut last_ts) = (true, f64::NEG_INFINITY);
     let mut group: usize = 0; // samples in each average, from the sample rate of the first chunk
     let (mut group_ts, mut raw_sum, mut in_group) = (0f64, [0f64; 6], 0usize);
     let mut remainder = [0f64; 6];
     let mut index = 0;
     while index < total {
-        let count = IMU_READ_CHUNK.min(total - index);
-        let chunk = read_at(
-            reader,
-            at + (index * IMU_SAMPLE_BYTES) as u64,
-            count * IMU_SAMPLE_BYTES,
-        )?;
-        let samples = chunk.as_chunks::<IMU_SAMPLE_BYTES>().0;
+        let samples = read_imu_chunk(reader, at, index, total)?;
         if group == 0 {
-            let first = u64::from_le_bytes(samples[0][..8].try_into().unwrap()) as f64;
-            let last =
-                u64::from_le_bytes(samples[samples.len() - 1][..8].try_into().unwrap()) as f64;
-            let rate = (samples.len() - 1) as f64 / ((last - first) / 1e6);
+            // A wrong time at an end of the chunk would give a wrong rate.
+            let (mut start, mut last, mut count) = (None, f64::NEG_INFINITY, 0usize);
+            for (sample, next) in &samples {
+                if time_fits(sample_time(sample), *next, &mut last) {
+                    start.get_or_insert(last);
+                    count += 1;
+                }
+            }
+            let span = last - start.unwrap_or(last);
+            let rate = count.saturating_sub(1) as f64 / (span / 1e6);
             group = if rate.is_finite() && rate > IMU_FULL_MAX_RATE_HZ {
                 // The tolerance keeps exactly 1000 Hz at groups of 4, not 5.
                 (rate / IMU_FULL_MAX_RATE_HZ - 1e-3).ceil() as usize
@@ -508,13 +502,13 @@ pub fn read_imu<R: Read + Seek>(reader: &mut R, trailer: &Trailer) -> Result<Imu
                 1
             };
         }
-        for sample in samples {
+        for (sample, next) in &samples {
             // As Insta360 (`PrecomputeStabilization::ConverToInsGyroData`), the stream does not get a sample at
             // the end of a range or with an earlier time.
-            if !usable_sample(sample, &mut last_ts) {
+            if !usable_sample(sample, *next, &mut last_ts) {
                 continue;
             }
-            group_ts = u64::from_le_bytes(sample[..8].try_into().unwrap()) as f64;
+            group_ts = sample_time(sample);
             // Each sample after the first loses the bias of the statistic after that sample.
             let mut bias = [0.0; 3];
             if !first {
@@ -536,7 +530,7 @@ pub fn read_imu<R: Read + Seek>(reader: &mut R, trailer: &Trailer) -> Result<Imu
                 (raw_sum, in_group) = ([0.0; 6], 0);
             }
         }
-        index += count;
+        index += IMU_READ_CHUNK;
     }
     if in_group > 0 {
         push_average(&mut imu, group_ts, &raw_sum, in_group, &mut remainder);
@@ -544,17 +538,42 @@ pub fn read_imu<R: Read + Seek>(reader: &mut R, trailer: &Trailer) -> Result<Imu
     Ok(imu)
 }
 
-/// Gives `true` for a sample that the levelling uses: no channel at the end of its range (raw 0), and a time
-/// after the times of all earlier samples. `last_ts` is the latest time so far.
-fn usable_sample(sample: &[u8; IMU_SAMPLE_BYTES], last_ts: &mut f64) -> bool {
-    let ts = u64::from_le_bytes(sample[..8].try_into().unwrap()) as f64;
-    let usable = (0..6).all(|k| u16_at(sample, 8 + k * 2) != 0) && ts > *last_ts;
-    *last_ts = last_ts.max(ts);
-    usable
+type ImuSample = [u8; IMU_SAMPLE_BYTES];
+
+/// Reads the samples of an IMU record (`total` samples at `at`) from `index`, at most one chunk. Each sample has the
+/// time of the sample after it, also at the end of the chunk.
+fn read_imu_chunk<R: Read + Seek>(
+    reader: &mut R,
+    at: u64,
+    index: usize,
+    total: usize,
+) -> Result<Vec<(ImuSample, Option<f64>)>> {
+    let count = (IMU_READ_CHUNK + 1).min(total - index);
+    let position = at + (index * IMU_SAMPLE_BYTES) as u64;
+    let bytes = read_at(reader, position, count * IMU_SAMPLE_BYTES)?;
+    let samples = bytes.as_chunks::<IMU_SAMPLE_BYTES>().0;
+    let next = samples.iter().skip(1).map(|s| Some(sample_time(s)));
+    Ok(samples
+        .iter()
+        .copied()
+        .zip(next.chain([None]))
+        .take(IMU_READ_CHUNK)
+        .collect())
+}
+
+fn sample_time(sample: &ImuSample) -> f64 {
+    u64::from_le_bytes(sample[..8].try_into().unwrap()) as f64
+}
+
+/// Gives `true` for a sample that the levelling uses: no channel at the end of its range (raw 0), and a time that
+/// fits (see [`time_fits`]).
+fn usable_sample(sample: &ImuSample, next_ts: Option<f64>, last_ts: &mut f64) -> bool {
+    time_fits(sample_time(sample), next_ts, last_ts)
+        && (0..6).all(|k| u16_at(sample, 8 + k * 2) != 0)
 }
 
 /// The gyroscope rate of a sample (rad/s, sensor axes).
-fn gyro_rate(sample: &[u8; IMU_SAMPLE_BYTES], gyro_range: f64) -> Vec3 {
+fn gyro_rate(sample: &ImuSample, gyro_range: f64) -> Vec3 {
     std::array::from_fn(|k| {
         (gyro_range * (f64::from(u16_at(sample, 14 + k * 2)) - 32768.0) / 32768.0).to_radians()
     })
@@ -877,17 +896,15 @@ fn read_imu_window<R: Read + Seek>(
         return Ok(None);
     }
     let mut imu = Imu::default();
-    let mut limit = f64::INFINITY;
+    let (mut limit, mut last_ts) = (f64::INFINITY, f64::NEG_INFINITY);
     let mut index = 0;
-    'chunks: while index < total {
-        let count = IMU_READ_CHUNK.min(total - index);
-        let chunk = read_at(
-            reader,
-            at + (index * IMU_SAMPLE_BYTES) as u64,
-            count * IMU_SAMPLE_BYTES,
-        )?;
-        for sample in chunk.as_chunks::<IMU_SAMPLE_BYTES>().0 {
-            let ts = u64::from_le_bytes(sample[..8].try_into().unwrap()) as f64;
+    'chunks: while index < total.min(MAX_IMU_WINDOW_SAMPLES) {
+        for (sample, next) in &read_imu_chunk(reader, at, index, total)? {
+            let ts = sample_time(sample);
+            // A wrong late time would end the window.
+            if ts > last_ts && !time_fits(ts, *next, &mut last_ts) {
+                continue;
+            }
             if imu.ts.is_empty() {
                 let first_frame = first_frame_us.unwrap_or(ts);
                 limit = first_frame.clamp(ts, ts + MAX_FIRST_FRAME_DELAY_US) + IMU_WINDOW_US;
@@ -898,7 +915,7 @@ fn read_imu_window<R: Read + Seek>(
             imu.ts.push(ts);
             imu.raw.extend((0..6).map(|k| u16_at(sample, 8 + k * 2)));
         }
-        index += count;
+        index += IMU_READ_CHUNK;
     }
     Ok((!imu.is_empty()).then_some(imu))
 }
