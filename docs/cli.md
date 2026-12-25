@@ -9,7 +9,7 @@ insta360-stitch video VID_20260101_100000_00_001.insv out.mp4 --preset veryfast
 ```
 
 Use `insta360-stitch <command> --help` for all the options of a command. `--threads` is an option
-of all commands: it sets the threads of the stitch. The default is one thread for each CPU core.
+of all commands: it sets the threads of the stitch (1 to 1024). The default is one thread for each CPU core.
 Use fewer threads to keep CPU time for other services on the same computer. The JPEG encode of
 a photo uses the same threads. `--gpu auto|off` is also an option of all commands, as "Image Processing Acceleration"
 in Insta360 Studio: `auto` (the default) uses the GPU for the photo stitch, the video stitch and the denoise when there is one, `off`
@@ -86,9 +86,9 @@ the processor when there is a GPU, use `--gpu off` or set the environment variab
 value). The command releases the decoded photo when the GPU has it: if the GPU then fails, the command stops with
 the error and does not go back to the processor. Then use `--gpu off`.
 
-If a part of the picture data of the photo is damaged or not there (for example, a copy that did not finish), the
-output shows only the part that the decoder could read, and the command ends with an error. The decoder does not see
-all damage: a part that is all zeros can give a wrong picture without an error.
+If a part of the picture data of the photo is damaged or not there, the output shows only the part that the decoder
+could read, and the command ends with an error. The decoder does not see all damage: a part that is all zeros can give
+a wrong picture without an error. A copy that did not finish has no trailer at its end: the command refuses it.
 
 ### HDR bracket (external HDR)
 
