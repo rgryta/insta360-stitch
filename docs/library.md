@@ -48,8 +48,9 @@ have it, and Windows on ARM needs clang.
 The main entry points: `read_trailer` reads the trailer from a seekable source, and `Stitcher::new` makes the stitcher.
 Then use `Stitcher::photo`, `photo_into` or `photo_bands` for a photo, `Stitcher::frame_stitcher` for a stabilized
 video, and `Stitcher::video_maps` for the remap planes. `read_preview` and `preview_rgb` give the camera preview. The
-Rust library also has functions that the packages do not have: the merge of an HDR bracket (`merge_bracket`) and the
-GPS track (`gps_track`, `gpx`). See the API documentation on docs.rs.
+Rust library also has functions that the packages do not have: the merge of an HDR bracket (`merge_bracket`, and
+`merge_bracket_owned`, which needs less memory) and the GPS track (`gps_track`, `gpx`). See the API documentation on
+docs.rs.
 
 ## Node.js
 

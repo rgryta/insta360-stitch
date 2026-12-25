@@ -14,7 +14,7 @@ use insta360_stitch::math::{apply, cross, dot, mul, norm, normalize, transpose, 
 use insta360_stitch::GpuStitcher;
 use insta360_stitch::{
     band_offset, check_different_files, check_photo_layout, frame_times_us, gps_track,
-    merge_bracket, preview_rgb, read_imu, read_preview, read_trailer, stitch_photo_band_with,
+    merge_bracket_owned, preview_rgb, read_imu, read_preview, read_trailer, stitch_photo_band_with,
     uses_recorded_frame_times, video_sample_times, write_spherical_mp4_file, DenoiseSettings,
     Denoiser, FrameFlow, FrameFusion, FrameRotation, GpuMode, Image, Imu, LensModel, PhotoSeam,
     Stabilization, Stitcher, Trailer, MAX_VIDEO_WIDTH,
@@ -824,40 +824,45 @@ fn stitch_photo_file(
         }
         None => None,
     };
-    let mut decoded = decode_photo(input, damaged)?;
+    // The messages and the errors keep the order of the photos.
+    let decode = |path: &&Path| {
+        let mut damaged = Vec::new();
+        let photo = decode_photo(path, &mut damaged).map_err(|error| error.to_string());
+        (photo, damaged)
+    };
+    let paths: Vec<&Path> = std::iter::once(input)
+        .chain(bracket.iter().map(PathBuf::as_path))
+        .collect();
+    let mut photos = Vec::new();
+    for (photo, messages) in paths.par_iter().map(decode).collect::<Vec<_>>() {
+        damaged.extend(messages);
+        photos.push(photo?);
+    }
     let mut trailer = trailer_of(input)?;
     let level = if bracket.is_empty() {
         level
     } else {
         Some(level.unwrap_or_else(|| trailer.clone()))
     };
-    if !bracket.is_empty() {
-        let mut photos = vec![(decoded, trailer)];
+    let decoded = if bracket.is_empty() {
+        photos.remove(0)
+    } else {
+        let size = photos[0].dimensions();
+        let mut trailers = vec![trailer];
         for other in bracket {
-            photos.push((decode_photo(other, damaged)?, trailer_of(other)?));
+            trailers.push(trailer_of(other)?);
         }
-        let size = (photos[0].0.width(), photos[0].0.height());
-        if photos.iter().any(|(p, _)| (p.width(), p.height()) != size) {
+        if photos.iter().any(|photo| photo.dimensions() != size) {
             return Err("the photos of the bracket must have the same size".into());
         }
-        let images: Vec<Image> = photos
-            .iter()
-            .map(|(p, _)| Image {
-                width: size.0 as usize,
-                height: size.1 as usize,
-                channels: 3,
-                data: p.as_raw(),
-            })
-            .collect();
+        let photos = photos.into_iter().map(|photo| photo.into_raw()).collect();
         // The photos of one bracket come from one camera: the calibration of the first photo serves for all.
-        let lens = LensModel::new(&photos[0].1, size.1 as usize, IDENTITY)?;
-        let merged = merge_bracket(&images, Some(&lens))?;
-        drop(images);
-        let (_, reference) = photos.swap_remove(merged.reference);
-        trailer = reference;
-        decoded = image::RgbImage::from_raw(size.0, size.1, merged.data)
-            .ok_or("the merged photo has a wrong size")?;
-    }
+        let lens = LensModel::new(&trailers[0], size.1 as usize, IDENTITY)?;
+        let merged = merge_bracket_owned(photos, size.0 as usize, size.1 as usize, Some(&lens))?;
+        trailer = trailers.swap_remove(merged.reference);
+        image::RgbImage::from_raw(size.0, size.1, merged.data)
+            .ok_or("the merged photo has a wrong size")?
+    };
     let mut stitcher = Stitcher::new(trailer);
     if let Some(level) = &level {
         stitcher = stitcher.with_level_of(level);
@@ -3029,7 +3034,9 @@ mod tests {
         );
         // The output has the part of the photo that the decoder could read.
         assert!(std::fs::metadata(&out).unwrap().len() > 0);
-        let others = [good.clone(), cut];
+        // The error is about the first damaged photo, although the photos are decoded at the same time.
+        let last = write("last.insp", &jpeg[..jpeg.len() / 2]);
+        let others = [good.clone(), cut, last];
         let error = photo(&good, &out, 90, None, &others, GpuMode::Off).unwrap_err();
         assert!(error.to_string().contains("cut.insp"), "{error}");
         std::fs::remove_dir_all(&folder).unwrap();
