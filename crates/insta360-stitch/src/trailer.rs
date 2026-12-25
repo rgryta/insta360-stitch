@@ -947,7 +947,7 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
             (7, Value::Varint(value)) => trailer.local_time = Some(value.to_string()),
             (24, Value::Varint(value)) => trailer.first_frame_us = Some(value as f64),
             (36, Value::Varint(value)) => trailer.gps_start_ms = Some(value),
-            // The X5 writes 5.5 to 21.2 ms and 1.6 ms. A damaged value would turn the frames by a wrong angle.
+            // The X5 writes 1.4 to 27.7 ms and 1.6 ms. A damaged value would turn the frames by a wrong angle.
             (25, Value::Fixed64(value)) if (0.0..=1000.0).contains(&value) => {
                 trailer.rolling_shutter_ms = value
             }
