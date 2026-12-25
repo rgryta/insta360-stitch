@@ -858,6 +858,32 @@ mod attitude_tests {
     }
 
     #[test]
+    fn the_heading_does_not_jump_where_the_lens_starts_to_point_up() {
+        // The lens points to the heading 0.3 rad. It tilts up to 80 degrees and comes back. The camera up axis is
+        // horizontal, a quarter turn from the lens.
+        let h = 0.3f64;
+        let world: Vec<(Vec3, Vec3)> = (0..100)
+            .map(|i| {
+                let tilt = match i {
+                    0..40 => 0.0,
+                    40..60 => (i - 40) as f64 * 4.0,
+                    60..70 => 80.0,
+                    70..90 => (90 - i) as f64 * 4.0,
+                    _ => 0.0,
+                };
+                let e = f64::to_radians(tilt);
+                let lens = [h.sin() * e.cos(), e.sin(), h.cos() * e.cos()];
+                (lens, [h.cos(), 0.0, -h.sin()])
+            })
+            .collect();
+        let near_vertical = world.iter().filter(|(lens, _)| lens[1] >= VERTICAL_COS);
+        assert!((10..70).contains(&near_vertical.count()));
+        for (i, heading) in path_plan(&world).into_iter().enumerate() {
+            assert!((heading - h).abs() < 1e-9, "sample {i}: {heading}");
+        }
+    }
+
+    #[test]
     fn the_level_of_a_tilted_first_frame_keeps_the_heading_of_the_camera_y_axis() {
         // A camera tilted 33 degrees about one horizontal axis and 10 degrees about the other (as timelapse 027).
         let half = |degrees: f64| (degrees.to_radians() / 2.0).sin_cos();
