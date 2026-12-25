@@ -375,7 +375,7 @@ fn gpx(input: &Path, output: &Path, smooth: bool) -> Result<()> {
     if track.is_empty() {
         return Err("the file has no GPS position after the start of the recording".into());
     }
-    let gpx = insta360_stitch::gpx(&track);
+    let gpx = insta360_stitch::gpx(&track)?;
     write_atomically(output, |out| Ok(out.write_all(gpx.as_bytes())?))
 }
 

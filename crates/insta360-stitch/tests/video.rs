@@ -907,6 +907,23 @@ fn the_stitcher_gives_the_rows_the_rolling_shutter_time_of_the_file() {
 }
 
 #[test]
+fn motion_data_without_six_values_for_each_time_is_an_error() {
+    let mut t = trailer_for(20.0);
+    let mut imu = turning_imu(20.0, |_| 15.0);
+    let times = frame_times();
+    let frames = frame_orientations(&t, &imu, &times, Stabilization::Lock).unwrap();
+    imu.raw.pop();
+    let lock = frame_orientations(&t, &imu, &times, Stabilization::Lock);
+    assert!(matches!(lock, Err(Error::InvalidArgument(_))));
+    let rows = rolling_rotations(&t, &imu, &frames, &[times.clone(), times.clone()], 1e5, 5);
+    assert!(matches!(rows, Err(Error::InvalidArgument(_))));
+    imu.raw.clear();
+    t.imu = Some(imu);
+    let off = frame_orientations(&t, &Imu::default(), &times, Stabilization::Off);
+    assert!(matches!(off, Err(Error::InvalidArgument(_))));
+}
+
+#[test]
 fn rolling_rotations_span_the_sweep_around_the_frame_time() {
     let t = trailer_for(20.0);
     // 15 degrees per second: a sweep of 100 ms turns the camera by 1.5 degrees.
