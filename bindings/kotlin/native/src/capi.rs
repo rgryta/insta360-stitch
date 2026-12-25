@@ -564,7 +564,8 @@ mod tests {
         let (code, file, error) = open("/nonexistent/IMG_1.insp");
         assert_eq!(code, I360_IO);
         assert!(file.is_null());
-        assert!(error.unwrap().starts_with("i/o error"));
+        let error = error.unwrap();
+        assert!(error.starts_with("i/o error") && error.contains("IMG_1.insp"));
         let (code, _, error) = open(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
         assert_eq!(code, I360_UNSUPPORTED);
         assert!(error

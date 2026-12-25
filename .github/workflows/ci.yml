@@ -37,6 +37,7 @@ jobs:
       - run: cargo fmt --all --check
         if: runner.os == 'Linux'
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo clippy -p insta360-stitch --no-default-features --locked -- -D warnings
       # The tests of the CLI run ffmpeg. No runner image has it.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
         if: runner.os == 'Linux'

@@ -11,12 +11,12 @@ use crate::trailer::GpsFix;
 /// Kalman filter smooths the positions as Studio. The GPX file has the first point of each second: the camera writes
 /// approximately 10 entries each second.
 pub fn gps_track(fixes: &[GpsFix], start_ms: Option<u64>, smooth: bool) -> Vec<GpsFix> {
-    let key = |f: &GpsFix| f.time_s * 1000 + u64::from(f.ms);
+    let key = |f: &GpsFix| u128::from(f.time_s) * 1000 + u128::from(f.ms);
     let mut track: Vec<GpsFix> = Vec::new();
     // The camera repeats an old fix at the start of a recording. Studio does not use a fix before the start time.
     for f in fixes
         .iter()
-        .filter(|f| start_ms.is_none_or(|start| key(f) >= start))
+        .filter(|f| start_ms.is_none_or(|start| key(f) >= u128::from(start)))
     {
         if track.last().is_none_or(|t| key(f) > key(t)) {
             track.push(*f);
@@ -225,6 +225,10 @@ mod tests {
         ];
         let track = gps_track(&fixes, None, false);
         assert_eq!(track, vec![fixes[0], fixes[4], fixes[5]]);
+        // A fix that a program made, with a time that is too large for milliseconds in 64 bits.
+        let mut far = fixes[0];
+        far.time_s = u64::MAX;
+        assert_eq!(gps_track(&[fixes[0], far], None, false), [fixes[0], far]);
     }
 
     #[test]

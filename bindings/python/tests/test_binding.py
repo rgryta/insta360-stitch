@@ -32,7 +32,7 @@ def test_exposes_the_ffmpeg_filter_and_the_camera_clock_helper():
 
 
 def test_tells_an_unreadable_file_from_an_unsupported_one():
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(FileNotFoundError, match="IMG_1.insp"):
         Insta360File("/nonexistent/IMG_1.insp")
     with pytest.raises(UnsupportedError, match="no Insta360 trailer"):
         Insta360File(Path(__file__))

@@ -614,6 +614,21 @@ fn the_attitude_needs_unit_quaternions_with_times_that_increase() {
 }
 
 #[test]
+fn one_wrong_late_time_in_the_attitude_does_not_stop_the_attitude() {
+    let q = [1.0, 0.0, 0.0, 0.0];
+    for wrong in [0, 3] {
+        let mut samples: Vec<_> = (0..8).map(|n| (1.0 + f64::from(n), q)).collect();
+        samples[wrong].0 = 3600.0;
+        let times: Vec<f64> = (attitude_trailer(&samples).attitude.unwrap().iter())
+            .map(|sample| sample.time_us)
+            .collect();
+        samples.remove(wrong);
+        let want: Vec<f64> = samples.iter().map(|sample| sample.0 * 1e6).collect();
+        assert_eq!(times, want, "sample {wrong}");
+    }
+}
+
+#[test]
 fn a_time_shift_takes_the_exposure_of_each_recorded_capture_time() {
     // The camera captured 10 frames and kept 3 of them (entries 1, 4 and 9). The exposure of each is its own.
     let table = exposure_table(10, 0, |i| 0.001 * (i + 1) as f64);
