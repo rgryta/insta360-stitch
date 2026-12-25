@@ -451,6 +451,7 @@ pub(crate) mod common;
 mod tests {
     use super::common::{self, *};
     use super::*;
+    use crate::gpu::for_test;
     use crate::math::{axis_rotation, mul};
     use crate::stitch::stitch_photo_band_with;
 
@@ -489,13 +490,8 @@ mod tests {
             data: &data,
         };
         let level = mul(&axis_rotation('x', 7.0), &axis_rotation('z', -4.0));
-        let gpu = match GpuStitcher::with(true) {
-            Ok(gpu) => gpu,
-            Err(Fail::Unavailable(reason)) => {
-                eprintln!("no GPU ({reason}): the test of the GPU stitch did not run");
-                return;
-            }
-            Err(fail) => panic!("{fail}"),
+        let Some(gpu) = for_test(GpuStitcher::with(true)) else {
+            return;
         };
         eprintln!("GPU: {}", gpu.name());
         // The third model has lens 0 near the edge of its crop: the samples there have only one neighbour in a row.
@@ -578,8 +574,7 @@ mod tests {
             channels: 3,
             data: &data,
         };
-        let Ok(gpu) = GpuStitcher::with(true) else {
-            eprintln!("no GPU: the test of the upload in parts did not run");
+        let Some(gpu) = for_test(GpuStitcher::with(true)) else {
             return;
         };
         let bytes = trailer(&[metadata(&[field_bytes(5, OFFSET.as_bytes())])]);
@@ -608,7 +603,7 @@ mod tests {
 
     #[test]
     fn a_lost_device_is_seen() {
-        let Ok(gpu) = GpuStitcher::with(true) else {
+        let Some(gpu) = for_test(GpuStitcher::with(true)) else {
             return;
         };
         assert!(!gpu.is_lost());
@@ -620,7 +615,7 @@ mod tests {
 
     #[test]
     fn a_device_that_is_lost_in_its_setup_is_an_error_of_the_setup() {
-        let Ok(gpu) = GpuStitcher::with(true) else {
+        let Some(gpu) = for_test(GpuStitcher::with(true)) else {
             return;
         };
         let scope = crate::gpu::Scopes::push(&gpu.device);
@@ -633,7 +628,7 @@ mod tests {
 
     #[test]
     fn error_scopes_that_are_not_popped_do_not_panic() {
-        let Ok(gpu) = GpuStitcher::with(true) else {
+        let Some(gpu) = for_test(GpuStitcher::with(true)) else {
             return;
         };
         // An early return (`?`) inside a scope drops it without `pop`.
@@ -642,7 +637,7 @@ mod tests {
 
     #[test]
     fn the_gpu_refuses_a_photo_that_it_cannot_stitch() {
-        let Ok(gpu) = GpuStitcher::with(true) else {
+        let Some(gpu) = for_test(GpuStitcher::with(true)) else {
             return;
         };
         let bytes = trailer(&[metadata(&[field_bytes(5, OFFSET.as_bytes())])]);

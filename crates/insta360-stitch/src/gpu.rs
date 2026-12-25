@@ -42,6 +42,20 @@ pub(crate) fn adapter(software: bool) -> Result<(wgpu::Adapter, wgpu::AdapterInf
     Ok((adapter, info))
 }
 
+/// The GPU of a test. Without one, the test does not run (see `skipped`). A setup that fails is a failure of the test.
+#[cfg(test)]
+pub(crate) fn for_test<G>(gpu: Result<G, Fail>) -> Option<G> {
+    match gpu {
+        Ok(gpu) => Some(gpu),
+        Err(Fail::Unavailable(reason)) => {
+            let why = format!("no GPU ({reason})");
+            crate::photo_gpu::common::skipped("INSTA360_EXPECT_GPU", why);
+            None
+        }
+        Err(fail) => panic!("{fail}"),
+    }
+}
+
 /// The error scopes of a GPU setup. wgpu panics for an error that no scope catches. A failed allocation is an
 /// out-of-memory error, and a driver that cannot compile a shader gives an internal error: the setup catches all of
 /// them and then uses the processor.

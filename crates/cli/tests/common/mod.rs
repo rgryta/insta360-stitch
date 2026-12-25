@@ -5,11 +5,20 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+#[path = "../../../insta360-stitch/tests/common/mod.rs"]
+pub mod trailer;
+use trailer::skipped;
+
+/// Whether `tool` is on the PATH. A test that does not have its tool does not run (see `skipped`).
 pub fn has(tool: &str) -> bool {
-    Command::new(tool)
+    let found = Command::new(tool)
         .arg("-version")
         .output()
-        .is_ok_and(|o| o.status.success())
+        .is_ok_and(|o| o.status.success());
+    if !found {
+        skipped("INSTA360_EXPECT_FFMPEG", format!("no {tool}"));
+    }
+    found
 }
 
 /// A synthetic .insv in a new folder `name`: two lens streams of 64x64, 6 frames, the trailer of the synthetic photo,

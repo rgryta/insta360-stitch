@@ -1,6 +1,20 @@
 //! Functions that make synthetic Insta360 trailers for the tests.
 #![allow(dead_code)]
 
+use std::io::Write;
+
+/// Says that a test does not run, because the computer does not have what it needs (`why`). `cargo test` hides the
+/// `eprintln` of a test that passes, but not this line. Where the variable `expect` is set and not empty (CI), the
+/// test fails.
+#[allow(clippy::explicit_write)]
+pub fn skipped(expect: &str, why: impl std::fmt::Display) {
+    let thread = std::thread::current();
+    let test = thread.name().unwrap_or("a test");
+    let must_run = std::env::var_os(expect).is_some_and(|value| !value.is_empty());
+    assert!(!must_run, "{test} must run, {expect} is set: {why}");
+    writeln!(std::io::stderr(), "SKIPPED {test}: {why}").unwrap();
+}
+
 pub fn varint(mut value: u64) -> Vec<u8> {
     let mut bytes = Vec::new();
     loop {
