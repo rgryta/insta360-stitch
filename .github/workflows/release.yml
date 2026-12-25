@@ -34,6 +34,24 @@ jobs:
           name: licenses
           path: LICENSE-THIRD-PARTY.txt
 
+  # The crates.io packages: each one must build from its own files, and crates.io refuses a file above 10 MB. Cargo
+  # builds the CLI with the packed library, thus the library version does not need to be on crates.io.
+  crates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - name: Pack and build the library and the CLI
+        run: |
+          # The same files as in publish-crates.
+          for dir in crates/insta360-stitch crates/cli; do cp LICENSE-MIT LICENSE-APACHE NOTICE "$dir/"; done
+          cargo package -p insta360-stitch -p insta360-stitch-cli --locked --allow-dirty
+          ls -l target/package/*.crate
+          large=$(find target/package -maxdepth 1 -name '*.crate' -size +10485760c)
+          [ -z "$large" ] || { echo "::error::larger than 10 MB: $large"; exit 1; }
+
   native:
     strategy:
       fail-fast: false
@@ -383,7 +401,7 @@ jobs:
       - uses: actions/setup-node@v7
         if: runner.os != 'Linux'
         with:
-          node-version: 20
+          node-version: 26
           architecture: ${{ matrix.node-arch }}
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Check the builds
@@ -428,7 +446,7 @@ jobs:
           java -cp "jvm-runtime/*" scripts/VerifyJvm.java tests/fixtures/synthetic_x5.insp
 
   publish-pypi:
-    needs: [check-version, verify, verify-jvm, verify-android]
+    needs: [check-version, crates, verify, verify-jvm, verify-android]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment: release
@@ -447,7 +465,7 @@ jobs:
           skip-existing: true
 
   publish-npm:
-    needs: [check-version, verify, verify-jvm, verify-android]
+    needs: [check-version, crates, verify, verify-jvm, verify-android]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment: release
@@ -483,7 +501,7 @@ jobs:
           done
 
   publish-crates:
-    needs: [check-version, verify, verify-jvm, verify-android]
+    needs: [check-version, crates, verify, verify-jvm, verify-android]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment: release
@@ -520,7 +538,7 @@ jobs:
 
   # Builds the same artifacts as maven-build, signs them and uploads them to Maven Central (released automatically).
   publish-maven:
-    needs: [check-version, verify, verify-jvm, verify-android]
+    needs: [check-version, crates, verify, verify-jvm, verify-android]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: macos-latest
     environment: release
@@ -533,7 +551,10 @@ jobs:
         with:
           distribution: temurin
           java-version: 25
+      # No cache: this job has the signing key, and other workflows can write the cache.
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-disabled: true
       # The Android part of the library needs the SDK platform of compileSdk.
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
