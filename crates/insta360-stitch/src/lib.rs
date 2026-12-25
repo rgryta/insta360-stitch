@@ -54,7 +54,7 @@ pub use denoise::{
 pub use error::{Error, Result};
 pub use fusion::FusionHistory;
 pub use gps::{gps_track, gpx};
-pub use hdr::{merge_bracket, Merged};
+pub use hdr::{merge_bracket, merge_bracket_owned, Merged};
 pub use lens::{band_offset, blend_weight, Lens, LensModel, Mei, RaySample, RowMaps};
 pub use metadata::{HdrMode, HdrProcessType, MctfProcessType, OffsetState, SubMediaType};
 pub use mp4::{

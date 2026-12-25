@@ -22,6 +22,7 @@ use crate::dis::{linear_columns, linear_coord, linear_row, reflect101};
 use crate::error::{invalid, unsupported, Result};
 use crate::lens::LensModel;
 use crate::stitch::Image;
+use std::borrow::Cow;
 
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
@@ -50,6 +51,35 @@ pub struct Merged {
 /// Brackets of 3 exposures and of 4 or more exposures are supported. `lens`: the lens model of the reference
 /// exposure, for lens crops of the image height. With it, the other exposures are first turned onto the reference.
 pub fn merge_bracket(exposures: &[Image], lens: Option<&LensModel>) -> Result<Merged> {
+    let (w, h) = exposures.first().map_or((0, 0), |e| (e.width, e.height));
+    if exposures
+        .iter()
+        .any(|e| e.channels != 3 || e.width != w || e.height != h)
+    {
+        return invalid("the exposures of an HDR bracket must be RGB images of the same size");
+    }
+    let pixels = exposures.iter().map(|e| Cow::Borrowed(e.data)).collect();
+    merge(pixels, w, h, lens)
+}
+
+/// As [`merge_bracket`], for exposures that the caller does not use again (RGB, `width` x `height`): the merge works in
+/// their memory. For `n` exposures it needs the memory of 1 more image, and not of `n - 1`.
+pub fn merge_bracket_owned(
+    exposures: Vec<Vec<u8>>,
+    width: usize,
+    height: usize,
+    lens: Option<&LensModel>,
+) -> Result<Merged> {
+    let pixels = exposures.into_iter().map(Cow::Owned).collect();
+    merge(pixels, width, height, lens)
+}
+
+fn merge(
+    mut exposures: Vec<Cow<[u8]>>,
+    w: usize,
+    h: usize,
+    lens: Option<&LensModel>,
+) -> Result<Merged> {
     let n = exposures.len();
     if n == 2 {
         return unsupported("an HDR bracket of 2 exposures");
@@ -57,12 +87,9 @@ pub fn merge_bracket(exposures: &[Image], lens: Option<&LensModel>) -> Result<Me
     if n < 3 {
         return invalid("an HDR bracket needs at least 3 exposures");
     }
-    let (w, h) = (exposures[0].width, exposures[0].height);
     let len = w.checked_mul(h).and_then(|pixels| pixels.checked_mul(3));
-    for e in exposures {
-        if e.channels != 3 || e.width != w || e.height != h || Some(e.data.len()) != len {
-            return invalid("the exposures of an HDR bracket must be RGB images of the same size");
-        }
+    if exposures.iter().any(|e| Some(e.len()) != len) {
+        return invalid("the exposures of an HDR bracket must be RGB images of the same size");
     }
     if w < 8 || h < 8 {
         return invalid("the exposures are too small");
@@ -71,26 +98,24 @@ pub fn merge_bracket(exposures: &[Image], lens: Option<&LensModel>) -> Result<Me
     if lens.is_some() {
         crate::stitch::check_photo_layout(w, h)?;
     }
-    let keys: Vec<f32> = exposures.iter().map(|e| key(e.data, w, h)).collect();
+    let keys: Vec<f32> = exposures.iter().map(|e| key(e, w, h)).collect();
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|&a, &b| keys[a].total_cmp(&keys[b]));
     let reference = if n == 3 { 1 } else { n / 2 };
-    // The reference is not changed, thus it is not copied. The others are copies in sorted order, without the
-    // reference.
-    let ref_image = exposures[order[reference]].data;
-    let mut others: Vec<Vec<u8>> = order
+    // The others are in sorted order, without the reference. A borrowed image is copied when it changes.
+    let mut others: Vec<Cow<[u8]>> = order
         .iter()
-        .enumerate()
-        .filter(|&(p, _)| p != reference)
-        .map(|(_, &i)| exposures[i].data.to_vec())
+        .map(|&i| std::mem::take(&mut exposures[i]))
         .collect();
+    let ref_image = others.remove(reference);
+    let ref_image = &*ref_image;
     if let Some(model) = lens {
         crate::align::align_all(ref_image, &mut others, w, h, model);
     }
-    let check = |(p, image): (usize, &mut Vec<u8>)| {
+    let check = |(p, image): (usize, &mut Cow<[u8]>)| {
         // Studio does not check the second exposure of a bracket of 4 or more (index 1 is before the reference).
         if !(n > 3 && p == 1) {
-            consistency(ref_image, image, w, h);
+            consistency(ref_image, image.to_mut(), w, h);
         }
     };
     #[cfg(feature = "parallel")]
@@ -98,8 +123,8 @@ pub fn merge_bracket(exposures: &[Image], lens: Option<&LensModel>) -> Result<Me
     #[cfg(not(feature = "parallel"))]
     others.iter_mut().enumerate().for_each(check);
     // The darkest exposure (never the reference) holds the merge.
-    let first = others.remove(0);
-    let mut rest: Vec<&[u8]> = others.iter().map(Vec::as_slice).collect();
+    let first = others.remove(0).into_owned();
+    let mut rest: Vec<&[u8]> = others.iter().map(|image| &**image).collect();
     rest.insert(reference - 1, ref_image);
     let data = fuse(first, &rest, w, h, n > 3);
     Ok(Merged {
@@ -720,6 +745,35 @@ mod tests {
                 4603930459711800099
             ]
         );
+    }
+
+    #[test]
+    fn the_owned_merge_gives_the_same_photo_in_the_memory_of_an_exposure() {
+        let (w, h) = (64, 32);
+        for gains in [vec![1.6f32, 0.5, 1.0], vec![1.6, 0.25, 0.5, 1.0, 1.2]] {
+            let data: Vec<Vec<u8>> = (0..)
+                .zip(&gains)
+                .map(|(k, &g)| bracket_image(w, h, g, k))
+                .collect();
+            let images: Vec<Image> = data
+                .iter()
+                .map(|data| Image {
+                    width: w,
+                    height: h,
+                    channels: 3,
+                    data,
+                })
+                .collect();
+            let copied = merge_bracket(&images, None).unwrap();
+            let darkest = data[1].as_ptr();
+            let owned = merge_bracket_owned(data, w, h, None).unwrap();
+            assert!(owned.data == copied.data);
+            assert_eq!(owned.reference, copied.reference);
+            assert_eq!(owned.data.as_ptr(), darkest, "a copy of the exposure");
+        }
+        let short = vec![vec![0u8; w * h * 3], vec![0; w * h * 3], vec![0; 9]];
+        assert!(merge_bracket_owned(short, w, h, None).is_err());
+        assert!(merge_bracket_owned(Vec::new(), w, h, None).is_err());
     }
 
     #[test]
