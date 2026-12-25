@@ -144,6 +144,12 @@ case $target in
     step "npm packages ($target)"
     check_npm env
     done_step
+    # Windows does not have this DLL. The runners have it, thus the other checks do not find that a file needs it.
+    step "No Visual C++ runtime DLL ($target)"
+    for file in "$cli" "$out"/npm-app/node_modules/@cradgear/insta360-stitch-win32-*/*.node; do
+      [ "$(grep -aci VCRUNTIME140 "$file")" = 0 ] || { echo "$file needs VCRUNTIME140.dll"; exit 1; }
+    done
+    done_step
     step "Windows wheels ($target)"
     check_wheel "$(wheel "cp311-abi3-$tag\.whl")" 3.12
     check_wheel "$(wheel "cp314t-$tag\.whl")" 3.14t
