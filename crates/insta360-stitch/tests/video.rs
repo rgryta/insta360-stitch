@@ -606,6 +606,24 @@ fn a_time_shift_takes_the_exposure_of_each_recorded_capture_time() {
 }
 
 #[test]
+fn a_rolling_shutter_time_or_a_gyro_delay_that_is_not_possible_is_not_used() {
+    let read = |sweep, delay| {
+        let fields = metadata(&[
+            field_bytes(5, OFFSET.as_bytes()),
+            field_f64(25, sweep),
+            field_f64(28, delay),
+        ]);
+        let t = parse_trailer(&trailer(&[fields])).unwrap();
+        (t.rolling_shutter_ms, t.gyro_delay_ms)
+    };
+    assert_eq!(read(1000.0, -1000.0), (1000.0, -1000.0));
+    for wrong in [1000.1, 1e306, f64::INFINITY, f64::NAN] {
+        assert_eq!(read(wrong, wrong), (0.0, 0.0));
+        assert_eq!(read(-wrong, -wrong), (0.0, 0.0));
+    }
+}
+
+#[test]
 fn frame_times_are_the_middle_of_each_exposure_plus_the_gyro_delay() {
     // 10 entries; the first video frame is the entry that ends at the first-frame time (entry 2).
     let table = exposure_table(10, 0, |i| if i == 3 { 0.004 } else { 0.01 });
@@ -886,6 +904,23 @@ fn the_stitcher_gives_the_rows_the_rolling_shutter_time_of_the_file() {
         .frame_motions(&imu, 48, 24.0, Stabilization::Lock, false)
         .unwrap();
     assert!(fixed[24].rows[0].is_empty());
+}
+
+#[test]
+fn motion_data_without_six_values_for_each_time_is_an_error() {
+    let mut t = trailer_for(20.0);
+    let mut imu = turning_imu(20.0, |_| 15.0);
+    let times = frame_times();
+    let frames = frame_orientations(&t, &imu, &times, Stabilization::Lock).unwrap();
+    imu.raw.pop();
+    let lock = frame_orientations(&t, &imu, &times, Stabilization::Lock);
+    assert!(matches!(lock, Err(Error::InvalidArgument(_))));
+    let rows = rolling_rotations(&t, &imu, &frames, &[times.clone(), times.clone()], 1e5, 5);
+    assert!(matches!(rows, Err(Error::InvalidArgument(_))));
+    imu.raw.clear();
+    t.imu = Some(imu);
+    let off = frame_orientations(&t, &Imu::default(), &times, Stabilization::Off);
+    assert!(matches!(off, Err(Error::InvalidArgument(_))));
 }
 
 #[test]

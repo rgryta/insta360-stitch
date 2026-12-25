@@ -616,8 +616,13 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_stitchBitmap<'local>(
                     "the output bitmap must have the size of the source bitmap",
                 ));
             }
-            let (width, height) = (source.width, source.height);
-            handle(file).stitch_into(source.bytes(), width, height, 4, output.bytes_mut())
+            let photo = core::Image {
+                width: source.width,
+                height: source.height,
+                channels: 4,
+                data: source.bytes(),
+            };
+            handle(file).stitch_into(&photo, (0, source.height), output.bytes_mut())
         })?)
     })
     .resolve::<ThrowJava>()

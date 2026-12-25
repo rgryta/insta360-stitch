@@ -179,10 +179,10 @@ pub struct Trailer {
     /// [`Trailer::flicker_spans_ms`].
     pub flicker: Option<Vec<(f64, bool)>>,
     /// The time from the first to the last row of a frame (rolling shutter, ExtraMetadata field 25
-    /// `rolling_shutter_time`, ms). 0 if the file does not give it.
+    /// `rolling_shutter_time`, ms). 0 if the file does not give it, or if it is not from 0 to 1000 ms.
     pub rolling_shutter_ms: f64,
     /// The time from an exposure to its IMU samples (ExtraMetadata field 28 `gyro_timestamp`, ms). Insta360 adds
-    /// it to the frame times.
+    /// it to the frame times. 0 if the file does not give it, or if it is not from -1000 to 1000 ms.
     pub gyro_delay_ms: f64,
     /// The time that the camera tells to cut from the start and from the end of a video (ExtraMetadata fields 154
     /// and 155, ms). Insta360 Studio removes these frames by default. 0 if the file does not give it.
@@ -290,15 +290,18 @@ impl Trailer {
     }
 }
 
+const NO_TRAILER: &str =
+    "no Insta360 trailer at the end of the file (not a file of the camera, or a copy that did not finish)";
+
 /// Gives the total length of the trailer from the last 78 bytes of a file.
 /// This function checks the length before the reader reads that number of bytes.
 pub fn trailer_length(tail: &[u8], file_size: u64) -> Result<u64> {
     if tail.len() != TAIL_LENGTH || &tail[46..] != MAGIC {
-        return unsupported("no Insta360 trailer");
+        return unsupported(NO_TRAILER);
     }
     let length = u64::from(u32::from_le_bytes(tail[38..42].try_into().unwrap()));
     if length < TAIL_LENGTH as u64 || length > file_size {
-        return unsupported("no Insta360 trailer");
+        return unsupported(NO_TRAILER);
     }
     Ok(length)
 }
@@ -323,7 +326,7 @@ fn u32_at(bytes: &[u8], at: usize) -> u32 {
 pub fn read_trailer<R: Read + Seek>(reader: &mut R) -> Result<Trailer> {
     let size = reader.seek(SeekFrom::End(0))?;
     if size < TAIL_LENGTH as u64 {
-        return unsupported("no Insta360 trailer");
+        return unsupported(NO_TRAILER);
     }
     let tail = read_at(reader, size - TAIL_LENGTH as u64, TAIL_LENGTH)?;
     let length = trailer_length(&tail, size)?;
@@ -826,10 +829,11 @@ fn read_gps<R: Read + Seek>(
                 longitude: if e[28] == b'W' { -1.0 } else { 1.0 } * f64_at(e, 20),
                 altitude_m: f64_at(e, 45),
             };
-            // A damaged entry (not a position, a time after 2106, or more than 999 ms) is not used.
+            // A damaged entry (not a position, an altitude of more than 100 km, a time after 2106, or more than
+            // 999 ms) is not used.
             let valid = fix.latitude.abs() <= 90.0
                 && fix.longitude.abs() <= 180.0
-                && fix.altitude_m.is_finite()
+                && fix.altitude_m.abs() <= 100_000.0
                 && time_s <= u64::from(u32::MAX)
                 && fix.ms <= 999;
             (time_s != 0 && e[10] == b'A' && valid).then_some(fix)
@@ -946,10 +950,11 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
             (7, Value::Varint(value)) => trailer.local_time = Some(value.to_string()),
             (24, Value::Varint(value)) => trailer.first_frame_us = Some(value as f64),
             (36, Value::Varint(value)) => trailer.gps_start_ms = Some(value),
-            (25, Value::Fixed64(value)) if value.is_finite() && value >= 0.0 => {
+            // The X5 writes 1.4 to 27.7 ms and 1.6 ms. A damaged value would turn the frames by a wrong angle.
+            (25, Value::Fixed64(value)) if (0.0..=1000.0).contains(&value) => {
                 trailer.rolling_shutter_ms = value
             }
-            (28, Value::Fixed64(value)) if value.is_finite() => trailer.gyro_delay_ms = value,
+            (28, Value::Fixed64(value)) if value.abs() <= 1000.0 => trailer.gyro_delay_ms = value,
             (68, Value::Varint(value)) => trailer.offset_state = value.into(),
             (74, Value::Varint(value)) => trailer.hdr_process_type = Some(value.into()),
             (97, Value::Varint(value)) => trailer.hdr_mode = Some(value.into()),
@@ -1212,6 +1217,8 @@ mod tests {
             gps_entry(1_764_578_487, b'A', 1.0, b'N', 1e300, b'E', 0.0),
             gps_entry(1_764_578_488, b'A', 91.0, b'N', 1.0, b'E', 0.0),
             gps_entry(1_764_578_489, b'A', 1.0, b'N', 1.0, b'E', f64::INFINITY),
+            gps_entry(1_764_578_489, b'A', 1.0, b'N', 1.0, b'E', 1e308),
+            gps_entry(1_764_578_489, b'A', 1.0, b'N', 1.0, b'E', -100_001.0),
             gps_entry(1 << 40, b'A', 1.0, b'N', 1.0, b'E', 0.0),
             gps_entry(0, b'A', 0.0, b'N', 0.0, b'E', 0.0),
             // A millisecond value of more than 999 would put the fix seconds later in the track.

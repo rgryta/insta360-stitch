@@ -228,6 +228,18 @@ fn a_missing_frame_does_not_move_the_picture_or_the_rotation_of_the_other_frames
     assert!((0..10).chain(11..FRAMES).all(same));
     assert!(frames[10] == want[9]);
     std::fs::remove_dir_all(&dir).unwrap();
+    // Two gaps, and the exposure table has the frame of only one of them.
+    let gaps = "setpts=N*1000,select='not(eq(n,10)+eq(n,30))'";
+    for not_in_table in [10, 30] {
+        let (dir, input) = recording("two-gaps", [gaps, gaps], |n| n != not_in_table);
+        let (error, frames) = whole(&input);
+        assert_eq!((error, frames.len()), (None, FRAMES));
+        for (n, frame) in frames.iter().enumerate() {
+            let shown = if [10, 30].contains(&n) { n - 1 } else { n };
+            assert!(*frame == want[shown], "without {not_in_table}: frame {n}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
     // A range that starts in a gap: its first picture is the one after the gap, with the rotation of that picture.
     let gap = "setpts=N*1000,select='not(between(n,10,12))'";
     let (dir, input) = recording("range-in-gap", [gap, gap], |n| !(10..13).contains(&n));
@@ -241,6 +253,27 @@ fn a_missing_frame_does_not_move_the_picture_or_the_rotation_of_the_other_frames
     let (error, frames) = stitch(&input, &["--end", "4.967"]);
     assert_eq!((error, frames.len()), (None, 150));
     assert!(frames[..40] == want[..40] && (40..130).all(|n| frames[n] == want[39]));
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&good_dir).unwrap();
+}
+
+#[test]
+fn a_wrong_frame_time_does_not_stop_a_short_clip() {
+    if no_ffmpeg() {
+        return;
+    }
+    let (good_dir, good) = recording("right-times", ["setpts=N*1000"; 2], |_| true);
+    let (_, want) = whole(&good);
+    // The time step before frame 5 is 20 s too long: a time of 660 frames, but the file has 60 frames.
+    let wrong = "setpts='N*1000+gte(N,5)*600000'";
+    let (dir, input) = recording("wrong-time", [wrong, wrong], |_| true);
+    let (error, frames) = stitch(&input, &[]);
+    assert_eq!((error, frames.len()), (None, FRAMES));
+    assert!(frames == want);
+    assert!((tone_start(&input) - 1.0).abs() < 0.03);
+    let (error, cut) = stitch(&input, &["--start", "0.1", "--end", "0.5"]);
+    assert_eq!((error, cut.len()), (None, 13));
+    assert!(cut[..] == want[3..16]);
     std::fs::remove_dir_all(&dir).unwrap();
     std::fs::remove_dir_all(&good_dir).unwrap();
 }

@@ -23,6 +23,14 @@ use jpeg_encoder::{ColorType, Encoder, EncodingError};
 use rayon::prelude::*;
 use zune_jpeg::zune_core::{bytestream::ZCursor, options::DecoderOptions};
 
+/// In place of `eprintln!` of std, which stops the program when nobody reads the messages (`2>&1 | head -1`).
+macro_rules! eprintln {
+    ($($message:tt)*) => {{
+        use std::io::Write as _;
+        writeln!(std::io::stderr(), $($message)*).ok();
+    }};
+}
+
 mod bullet_time_cut;
 use bullet_time_cut::bullet_time_cut;
 #[cfg(feature = "seam-dump")]
@@ -64,8 +72,8 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 struct Cli {
     /// The number of threads for the stitch. The default is one thread for each CPU core. Use fewer threads to keep
     /// CPU time for other services on the same computer. The seam flow and the colour fusion of a video use 1 or 2 of
-    /// these threads (with 1 thread, the video uses 2). The JPEG encode of a photo uses the same threads
-    #[arg(long, global = true, value_parser = clap::value_parser!(u16).range(1..))]
+    /// these threads (with 1 thread, the video uses 2). The JPEG encode of a photo uses the same threads. At most 1024
+    #[arg(long, global = true, value_parser = clap::value_parser!(u16).range(1..=1024))]
     threads: Option<u16>,
     /// The use of the GPU for the photo stitch, the video stitch and the denoise, as "Image Processing Acceleration" in
     /// Insta360 Studio. `auto` uses the GPU when there is one, and the processor when the GPU cannot do the work. `off`
@@ -363,7 +371,17 @@ fn open(path: &Path) -> Result<File> {
 }
 
 fn trailer_of(path: &Path) -> Result<Trailer> {
-    Ok(read_trailer(&mut BufReader::new(open(path)?))?)
+    read_trailer(&mut BufReader::new(open(path)?))
+        .map_err(|e| format!("cannot read {}: {e}", path.display()).into())
+}
+
+/// Refuses a file that the library cannot stitch. The commands call this before they look at the pictures: another
+/// camera can have other pictures, and an error about them does not tell the cause.
+fn check_supported(path: &Path, stitcher: &Stitcher) -> Result<()> {
+    match stitcher.unsupported_reason() {
+        Some(why) => Err(format!("cannot stitch {}: {why}", path.display()).into()),
+        None => Ok(()),
+    }
 }
 
 fn gpx(input: &Path, output: &Path, smooth: bool) -> Result<()> {
@@ -375,7 +393,7 @@ fn gpx(input: &Path, output: &Path, smooth: bool) -> Result<()> {
     if track.is_empty() {
         return Err("the file has no GPS position after the start of the recording".into());
     }
-    let gpx = insta360_stitch::gpx(&track);
+    let gpx = insta360_stitch::gpx(&track)?;
     write_atomically(output, |out| Ok(out.write_all(gpx.as_bytes())?))
 }
 
@@ -397,8 +415,12 @@ fn info(path: &Path) -> Result<()> {
         "flickerSpansMs": trailer.flicker_spans_ms(),
         "preview": trailer.preview_size().map(|(width, height)| serde_json::json!({ "width": width, "height": height })),
     });
-    println!("{}", serde_json::to_string_pretty(&json)?);
-    Ok(())
+    writeln!(
+        std::io::stdout(),
+        "{}",
+        serde_json::to_string_pretty(&json)?
+    )
+    .map_err(|e| format!("cannot write the JSON: {e}").into())
 }
 
 /// The number of output rows that the CLI stitches at one time on the processor.
@@ -632,12 +654,27 @@ fn is_stream(path: &Path) -> bool {
     let open_file = ["/dev", "/dev/fd", "/proc/self/fd"]
         .iter()
         .any(|folder| path.parent() == Some(Path::new(folder)));
-    path.exists() && (!path.is_file() || (cfg!(unix) && open_file))
+    // Windows gives a device (NUL, CON) the path \\.\NUL, in each folder.
+    let device = cfg!(windows)
+        && std::path::absolute(path)
+            .is_ok_and(|path| path.as_os_str().as_encoded_bytes().starts_with(br"\\.\"));
+    device || path.exists() && (!path.is_file() || (cfg!(unix) && open_file))
 }
 
 /// Writes `output` with `write` through a temporary file next to it, then renames it. Thus, a stop or an error does
 /// not leave a part of a file at `output`, and an older file stays until the new file is complete.
 fn write_atomically(
+    output: &Path,
+    write: impl FnOnce(&mut BufWriter<File>) -> Result<()>,
+) -> Result<()> {
+    // An error of the system (a file that is in use, a full disk) does not have the path.
+    write_and_rename(output, write).map_err(|error| match error.is::<std::io::Error>() {
+        true => format!("cannot write {}: {error}", output.display()).into(),
+        false => error,
+    })
+}
+
+fn write_and_rename(
     output: &Path,
     write: impl FnOnce(&mut BufWriter<File>) -> Result<()>,
 ) -> Result<()> {
@@ -659,8 +696,7 @@ fn write_atomically(
     let file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&part)
-        .map_err(|e| format!("cannot write {}: {e}", output.display()))?;
+        .open(&part)?;
     let result = (|| -> Result<()> {
         let mut out = BufWriter::new(file);
         write(&mut out)?;
@@ -824,17 +860,27 @@ fn stitch_photo_file(
         }
         None => None,
     };
-    let mut decoded = decode_photo(input, damaged)?;
-    let mut trailer = trailer_of(input)?;
+    let trailer = trailer_of(input)?;
     let level = if bracket.is_empty() {
         level
     } else {
         Some(level.unwrap_or_else(|| trailer.clone()))
     };
+    let stitcher_for = |path: &Path, trailer: Trailer| -> Result<Stitcher> {
+        let mut stitcher = Stitcher::new(trailer);
+        if let Some(level) = &level {
+            stitcher = stitcher.with_level_of(level);
+        }
+        check_supported(path, &stitcher)?;
+        Ok(stitcher)
+    };
+    let mut stitcher = stitcher_for(input, trailer)?;
+    let mut decoded = decode_photo(input, damaged)?;
     if !bracket.is_empty() {
-        let mut photos = vec![(decoded, trailer)];
+        let mut photos = vec![(decoded, stitcher)];
         for other in bracket {
-            photos.push((decode_photo(other, damaged)?, trailer_of(other)?));
+            let stitcher = stitcher_for(other, trailer_of(other)?)?;
+            photos.push((decode_photo(other, damaged)?, stitcher));
         }
         let size = (photos[0].0.width(), photos[0].0.height());
         if photos.iter().any(|(p, _)| (p.width(), p.height()) != size) {
@@ -850,17 +896,12 @@ fn stitch_photo_file(
             })
             .collect();
         // The photos of one bracket come from one camera: the calibration of the first photo serves for all.
-        let lens = LensModel::new(&photos[0].1, size.1 as usize, IDENTITY)?;
+        let lens = LensModel::new(&photos[0].1.trailer, size.1 as usize, IDENTITY)?;
         let merged = merge_bracket(&images, Some(&lens))?;
         drop(images);
-        let (_, reference) = photos.swap_remove(merged.reference);
-        trailer = reference;
+        stitcher = photos.swap_remove(merged.reference).1;
         decoded = image::RgbImage::from_raw(size.0, size.1, merged.data)
             .ok_or("the merged photo has a wrong size")?;
-    }
-    let mut stitcher = Stitcher::new(trailer);
-    if let Some(level) = &level {
-        stitcher = stitcher.with_level_of(level);
     }
     let (width, height) = (decoded.width() as usize, decoded.height() as usize);
     let model = stitcher.model(height)?;
@@ -919,8 +960,8 @@ fn reason(error: &insta360_stitch::Error) -> String {
 
 fn preview(input: &Path, output: &Path) -> Result<()> {
     check_output(input, output)?;
+    let trailer = trailer_of(input)?;
     let mut reader = BufReader::new(open(input)?);
-    let trailer = read_trailer(&mut reader)?;
     let preview = read_preview(&mut reader, &trailer)?;
     let rgb = preview_rgb(&preview);
     let rows = Rows::Plain {
@@ -987,6 +1028,9 @@ struct Probe {
     /// The time (s) of the first frame after the start of the file (the audio can start first). `probe` sets it; the
     /// parser leaves 0.
     start_s: f64,
+    /// The frame times of the file are not usable (see `timeline`): each frame of the file is one output frame. `video`
+    /// sets it.
+    wrong_times: bool,
 }
 
 fn parse_seconds(text: &str) -> std::result::Result<f64, String> {
@@ -1317,6 +1361,7 @@ fn parse_probe(text: &str) -> Result<Probe> {
         file_bitrate: 0,
         duration_us: None,
         start_s: 0.0,
+        wrong_times: false,
     })
 }
 
@@ -1559,7 +1604,12 @@ fn pipeline<P: Send>(
             }
             if (index + 1).is_multiple_of(30) {
                 let fps = (index + 1) as f64 / started.elapsed().as_secs_f64();
-                eprint!("\rframe {}/{limit} ({fps:.1} fps)", index + 1);
+                write!(
+                    std::io::stderr(),
+                    "\rframe {}/{limit} ({fps:.1} fps)",
+                    index + 1
+                )
+                .ok();
             }
             Ok(())
         };
@@ -1676,7 +1726,7 @@ fn timeline(video_s: &[f64], fps: f64) -> Result<Option<Vec<usize>>> {
         return Ok(None);
     }
     let count = video_s.last().map_or(0, |&t| place(t) + 1);
-    // A wrong time in the file would give an output without end.
+    // A wrong time in the file would give an output without end. `video` then does not use the times.
     if count > 10 * video_s.len() {
         return Err(format!(
             "the recording has {} frames in the time of {count}: its frame times are not usable",
@@ -1715,28 +1765,42 @@ fn on_timeline<T: Clone>(values: Vec<T>, timeline: Option<&[usize]>) -> Vec<T> {
     }
 }
 
-/// The entry of the camera data for each output frame, when the camera data also has the frames that are not in the video
-/// (see `timeline`). `None` if the entries fit the frames of the file, or if neither fits.
+/// The number of entries of the camera data, and the entry for each output frame, when the camera data also has frames that
+/// are not in the video (all or some of them, see `timeline`). `None` if the entries fit the frames of the file, or if
+/// they do not fit at all.
 fn timeline_of_all_frames(
     trailer: &Trailer,
     video_s: &[f64],
     timeline: &[usize],
     fps: f64,
-) -> Option<Vec<usize>> {
-    let (frames, all) = (video_s.len(), timeline.len());
+) -> Option<(usize, Vec<usize>)> {
+    let frames = video_s.len();
     let fits = |times: &[f64]| first_unmatched_frame(video_s, times, fps, frames).is_none();
     // A TimeShift or timelapse has one time for each frame of the file.
-    if trailer.frame_times.is_some()
-        || uses_recorded_frame_times(trailer, frames) != uses_recorded_frame_times(trailer, all)
-        || fits(&frame_times_us(trailer, frames, fps))
-    {
+    if trailer.frame_times.is_some() || fits(&frame_times_us(trailer, frames, fps)) {
         return None;
     }
-    // The first output frame that shows a frame of the file is at the time of that frame.
-    let entry = |frame: usize| timeline.partition_point(|&shown| shown < frame);
-    let times = frame_times_us(trailer, all, fps);
-    let of_file: Vec<f64> = (0..frames).map(|frame| times[entry(frame)]).collect();
-    fits(&of_file).then(|| timeline.iter().map(|&frame| entry(frame)).collect())
+    // The table can have fewer entries than there are output frames.
+    let recorded = |count: usize| uses_recorded_frame_times(trailer, count);
+    let counts: Vec<usize> = (frames..=timeline.len().max(frames)).collect();
+    let more = counts.partition_point(|&count| recorded(count) == recorded(frames));
+    let count = counts[more - 1];
+    let times = frame_times_us(trailer, count, fps);
+    // From the entry of one frame, the entry of the next frame is the one with the nearest time step.
+    let mut entries = vec![0];
+    for step in video_s.windows(2) {
+        let last = entries[entries.len() - 1];
+        let time = times[last] + (step[1] - step[0]) * 1e6;
+        let nearer = |pair: &&[f64]| (pair[1] - time).abs() < (pair[0] - time).abs();
+        entries.push(last + times[last..].windows(2).take_while(nearer).count());
+    }
+    let of_file: Vec<f64> = entries.iter().map(|&entry| times[entry]).collect();
+    fits(&of_file).then(|| {
+        (
+            count,
+            timeline.iter().map(|&frame| entries[frame]).collect(),
+        )
+    })
 }
 
 /// A running decoder. ffmpeg ends without an error after damage: it shows the nearest good picture. Only its messages tell
@@ -1823,10 +1887,21 @@ fn decoder_command(
     });
     // Each lens gets the frame rate as its clock: output frame n is the picture at the time n / fps. vstack alone pairs
     // the frames by time: a lens that is one tick late gives each frame two times.
-    let start = if range.first > 0 { 0.0 } else { probe.start_s };
+    let start = match range.first > 0 || probe.wrong_times {
+        true => 0.0,
+        false => probe.start_s,
+    };
+    // Wrong times: the number of the frame gives its time and the start of the range.
+    let count = match probe.wrong_times {
+        true => format!(
+            "select=gte(n\\,{}),setpts=N/({})/TB,",
+            range.first, probe.rate
+        ),
+        false => String::new(),
+    };
     // eof_action: a last frame that is shorter than half a frame stays. -frames:v removes a frame too many.
     let clock = format!(
-        "{pad}fps={}:start_time={start:.6}:eof_action=pass",
+        "{pad}{count}fps={}:start_time={start:.6}:eof_action=pass",
         probe.rate
     );
     let lenses = format!("[0:v:1]{clock}[l0];[0:v:0]{clock}[l1];[l0][l1]");
@@ -1841,7 +1916,7 @@ fn decoder_command(
     command.args(["-threads", &threads, "-filter_complex_threads", "1"]);
     // A quarter of a frame before the first frame of the range: the clock then rounds its time to 0, also when the time
     // is not exact.
-    if range.first > 0 {
+    if range.first > 0 && !probe.wrong_times {
         let seek = probe.start_s + (range.first as f64 - 0.25) / probe.fps;
         command.args(["-ss", &format!("{seek:.6}")]);
     }
@@ -1984,17 +2059,27 @@ fn video(
         .as_deref()
         .map(seam_model::open)
         .transpose()?;
+    let stitcher = Stitcher::new(trailer_of(input)?);
+    check_supported(input, &stitcher)?;
     let mut reader = BufReader::new(open(input)?);
-    let trailer = read_trailer(&mut reader)?;
     let mut probe = probe(&options.ffprobe, input)?;
     // From here, `probe.frame_count` is the number of output frames.
     let file_frames = probe.frame_count;
-    let video_times = File::open(input)
+    let mut video_times = File::open(input)
         .ok()
         .and_then(|file| video_sample_times(&mut BufReader::new(file)).ok().flatten())
         .and_then(|times| Some(times.get(..file_frames)?.to_vec()));
-    let timeline = match &video_times {
-        Some(times) => timeline(times, probe.fps)?,
+    let timeline = match video_times
+        .as_deref()
+        .map(|times| timeline(times, probe.fps))
+    {
+        Some(Err(why)) => {
+            eprintln!("insta360-stitch: {why}. Each frame of the recording is one output frame");
+            // The duration of the file comes from the same times.
+            (probe.wrong_times, probe.duration_us, video_times) = (true, None, None);
+            None
+        }
+        Some(Ok(timeline)) => timeline,
         None => None,
     };
     let timeline = timeline.as_deref();
@@ -2005,18 +2090,20 @@ fn video(
             timeline.len()
         );
     }
-    // The camera data has one entry for each frame of the file, or also the entries of the missing frames.
+    // The camera data has one entry for each frame of the file, or also entries of missing frames.
     let all_frames = timeline
         .zip(video_times.as_deref())
-        .and_then(|(timeline, times)| timeline_of_all_frames(&trailer, times, timeline, probe.fps));
-    let (camera_frames, camera_timeline) = match all_frames.as_deref() {
-        Some(entries) => (entries.len(), Some(entries)),
+        .and_then(|(timeline, times)| {
+            timeline_of_all_frames(&stitcher.trailer, times, timeline, probe.fps)
+        });
+    let (camera_frames, camera_timeline) = match &all_frames {
+        Some((count, entries)) => (*count, Some(entries.as_slice())),
         None => (file_frames, timeline),
     };
     let trim_ms = if options.no_camera_trim {
         [0, 0]
     } else {
-        trailer.trim_ms
+        stitcher.trailer.trim_ms
     };
     let (start, end) = camera_trim(
         probe.fps,
@@ -2025,7 +2112,6 @@ fn video(
         options.start,
         options.end,
     );
-    let stitcher = Stitcher::new(trailer);
     // Studio cuts a Bullet Time clip to the part where the camera turns (see `bullet_time_cut`).
     let cut_bullet_time = !options.no_camera_trim
         && stitcher.trailer.is_bullet_time()
@@ -2819,6 +2905,113 @@ mod tests {
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
+    #[test]
+    fn a_file_without_a_trailer_gives_an_error_with_its_path() {
+        let folder = test_folder("cut");
+        let (whole, output) = (folder.join("whole.insp"), folder.join("out.jpg"));
+        let fixture = include_bytes!("../../../tests/fixtures/synthetic_x5.insp");
+        std::fs::write(&whole, fixture).unwrap();
+        let cut = folder.join("cut.insp");
+        std::fs::write(&cut, &fixture[..fixture.len() - 1000]).unwrap();
+        let photo = |input: &Path, level: Option<&Path>, bracket: &[PathBuf]| {
+            photo(input, &output, 95, level, bracket, GpuMode::Off).unwrap_err()
+        };
+        for error in [
+            info(&cut).unwrap_err(),
+            gpx(&cut, &output, false).unwrap_err(),
+            preview(&cut, &output).unwrap_err(),
+            photo(&cut, None, &[]),
+            photo(&whole, Some(&cut), &[]),
+            photo(&whole, None, &[whole.clone(), cut.clone()]),
+            video(&cut, &output, &test_video_options(), 1, GpuMode::Off).unwrap_err(),
+        ] {
+            let error = error.to_string();
+            assert!(error.contains("cut.insp"), "{error}");
+            assert!(error.contains("a copy that did not finish"), "{error}");
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_camera_that_is_not_supported_gives_that_reason_before_an_error_of_its_pictures() {
+        let folder = test_folder("other-camera");
+        let fixture = include_bytes!("../../../tests/fixtures/synthetic_x5.insp");
+        let tail = &fixture[fixture.len() - insta360_stitch::TAIL_LENGTH..];
+        let length = insta360_stitch::trailer_length(tail, fixture.len() as u64).unwrap() as usize;
+        // One square picture, and the trailer with a different lens type (the low byte of the last number).
+        let mut file = Vec::new();
+        Encoder::new(&mut file, 90)
+            .encode(&[0; 16 * 16 * 3], 16, 16, ColorType::Rgb)
+            .unwrap();
+        file.extend(&fixture[fixture.len() - length..]);
+        let x5 = folder.join("x5.insp");
+        std::fs::write(&x5, &file).unwrap();
+        let at = file.windows(5).position(|w| w == b"_1137").unwrap();
+        file[at..][..5].copy_from_slice(b"_1121");
+        let other = folder.join("other.insp");
+        std::fs::write(&other, &file).unwrap();
+
+        let output = folder.join("out.jpg");
+        let whole = folder.join("whole.insp");
+        std::fs::write(&whole, fixture).unwrap();
+        let photo = |input: &Path, bracket: &[PathBuf]| {
+            photo(input, &output, 95, None, bracket, GpuMode::Off)
+                .unwrap_err()
+                .to_string()
+        };
+        for error in [
+            photo(&other, &[]),
+            photo(&whole, &[whole.clone(), other.clone()]),
+            // ffprobe finds no lens streams in this file.
+            video(&other, &output, &test_video_options(), 1, GpuMode::Off)
+                .unwrap_err()
+                .to_string(),
+        ] {
+            assert!(error.contains("unsupported lens type 97"), "{error}");
+            assert!(error.contains("other.insp"), "{error}");
+        }
+        assert!(photo(&x5, &[]).contains("layout 16x16"));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn an_output_that_cannot_be_written_gives_an_error_with_its_path() {
+        let folder = test_folder("in-use");
+        let output = folder.join("out.jpg");
+        // A folder at the output: the rename fails, as for a file that another program has open.
+        let error = write_atomically(&output, |_| Ok(std::fs::create_dir(&output)?)).unwrap_err();
+        assert!(error.to_string().contains("out.jpg"), "{error}");
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+        std::fs::remove_dir(&output).unwrap();
+        // A full disk, and an error that does not come from the output.
+        let full = || std::io::Error::from(std::io::ErrorKind::StorageFull);
+        let error = write_atomically(&output, |_| Err(full().into())).unwrap_err();
+        assert!(error.to_string().contains("out.jpg"), "{error}");
+        let error = write_atomically(&output, |_| Err("no frame".into())).unwrap_err();
+        assert_eq!(error.to_string(), "no frame");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn nul_is_a_device_and_not_a_file() {
+        for name in ["NUL", "nul", r"some-folder\NUL", r"\\.\NUL"] {
+            assert!(is_stream(Path::new(name)), "{name}");
+        }
+        assert!(!is_stream(Path::new("annul.mp4")));
+        write_atomically(Path::new("NUL"), |out| Ok(out.write_all(b"new")?)).unwrap();
+        let input = Path::new("no-such.insv");
+        let error = video(
+            input,
+            Path::new("NUL"),
+            &test_video_options(),
+            1,
+            GpuMode::Off,
+        );
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains("the output NUL is not a file"), "{error}");
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_link_stays_a_link_and_a_video_does_not_replace_a_device() {
@@ -3344,6 +3537,7 @@ mod tests {
                 file_bitrate: 0,
                 duration_us: None,
                 start_s: 0.0,
+                wrong_times: false,
             }
         );
         let ntsc = "width=2880|height=2880|r_frame_rate=60000/1001|nb_frames=233\n".repeat(2);
@@ -4031,7 +4225,7 @@ mod tests {
     }
 
     #[test]
-    fn threads_are_a_global_option_of_at_least_1() {
+    fn threads_are_a_global_option_from_1_to_1024() {
         let parse = |args: &[&str]| Cli::try_parse_from([&["insta360-stitch"], args].concat());
         let cli = parse(&["video", "in.insv", "out.mp4", "--threads", "4"]).unwrap();
         assert_eq!(cli.threads, Some(4));
@@ -4042,6 +4236,8 @@ mod tests {
             Some(2)
         );
         assert!(parse(&["photo", "a", "b", "--threads", "0"]).is_err());
+        assert!(parse(&["photo", "a", "b", "--threads", "1024"]).is_ok());
+        assert!(parse(&["photo", "a", "b", "--threads", "1025"]).is_err());
         let Commands::Video { options, .. } = parse(&["video", "a", "b"]).unwrap().command else {
             panic!("not the video command")
         };

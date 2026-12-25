@@ -95,9 +95,14 @@ fn filter_stream(
         }
         noisy.fill(0.0);
         for (i, &sample) in bytes.as_chunks().0.iter().enumerate() {
-            // A value that is not finite stays in the state of the model: all the samples after it would be NaN.
+            // A value that is not finite stays in the state of the model: all the samples after it would be NaN. A
+            // very large value changes the filter for a long time. Usual audio is from -1 to 1.
             let sample = f32::from_le_bytes(sample);
-            noisy[[i % CHANNELS, i / CHANNELS]] = if sample.is_finite() { sample } else { 0.0 };
+            noisy[[i % CHANNELS, i / CHANNELS]] = if sample.is_finite() {
+                sample.clamp(-8.0, 8.0)
+            } else {
+                0.0
+            };
         }
         model
             .process(noisy.view(), enhanced.view_mut())
@@ -209,6 +214,25 @@ mod tests {
         let out = run(ATTEN_LIM_DB, None, Cursor::new(bytes(&input)));
         assert_eq!(out.len(), input.len());
         assert!(out.iter().all(|s| s.is_finite()));
+    }
+
+    #[test]
+    fn a_very_large_sample_does_not_change_the_filter_for_the_samples_after_it() {
+        // The filter divides the sound by a slow average of its loudness. The large sample is in the first second.
+        let filter = |sample: f32| {
+            let mut input = noise(2 * 96_000, 8);
+            input[10_000] = sample;
+            run(ATTEN_LIM_DB, None, Cursor::new(bytes(&input)))
+        };
+        let want = filter(8.0);
+        for sample in [1e15, -1e30] {
+            let out = filter(sample);
+            assert!(out.iter().all(|s| s.abs() < 16.0), "{sample}");
+            let error: Vec<f32> = out.iter().zip(&want).map(|(a, b)| a - b).collect();
+            let last = 2 * 72_000..;
+            let (error, level) = (energy(&error[last.clone()]), energy(&want[last]));
+            assert!(error < 1e-4 * level, "{sample}: {error} of {level}");
+        }
     }
 
     /// Gives 1 to 7 bytes for each read, as a pipe can.
