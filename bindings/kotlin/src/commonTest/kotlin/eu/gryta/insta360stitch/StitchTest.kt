@@ -165,6 +165,32 @@ class StitchTest {
         }
     }
 
+    /** [SYNTHETIC_X5] with a preview of 4 x 2 pixels in place of its preview of 2 x 2. */
+    private fun withAWidePreview(): ByteArray {
+        fun u32(value: Int) = ByteArray(4) { (value shr (8 * it)).toByte() }
+        // The length of the trailer is 40 bytes before the end of the file. The preview is the first record of the trailer.
+        val length = (0..3).sumOf { (SYNTHETIC_X5[SYNTHETIC_X5.size - 40 + it].toInt() and 0xff) shl (8 * it) }
+        val start = SYNTHETIC_X5.size - length
+        // The header (40 bytes), 8 luma values and 2 colour pairs. Then the id and the length of the record.
+        val header = u32(1) + u32(52) + u32(1) + u32(0) + u32(4) + u32(2) + ByteArray(16)
+        val record = header + ByteArray(8) { 126 } + ByteArray(4) { 128.toByte() } + byteArrayOf(0, 2) + u32(52)
+        // The record of the file is 46 bytes, with 6 bytes for its id and its length.
+        val file = SYNTHETIC_X5.copyOfRange(0, start) + record + SYNTHETIC_X5.copyOfRange(start + 52, SYNTHETIC_X5.size)
+        u32(length + 6).copyInto(file, file.size - 40)
+        return file
+    }
+
+    @Test
+    fun readsAPreviewThatIsWiderThanItIsHigh() = runTest {
+        Insta360File.open(tempFile("IMG_1.insp", withAWidePreview())).use { file ->
+            assertEquals(Size(4, 2), file.previewSize)
+            val preview = file.preview()
+            assertEquals(listOf(4, 2, 4 * 2 * 3), listOf(preview.width, preview.height, preview.rgb.size))
+            // Mid grey in each pixel.
+            assertTrue(preview.rgb.all { (it.toInt() and 0xff) == 128 })
+        }
+    }
+
     @Test
     fun readsThePreviewOfARealFile() = runTest {
         val fixtures = env("INSTA360_FIXTURES") ?: return@runTest
