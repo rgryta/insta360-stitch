@@ -71,7 +71,8 @@ A file without GPS data (the GPS of the camera was off) gives an error.
 ## Photo
 
 The `photo` command keeps the full resolution. It adds an XMP GPano packet, thus other viewers
-open the photo as a 360 panorama. `--quality` sets the JPEG quality (1 to 100, default 95). The JPEG encoder uses
+open the photo as a 360 panorama. The output keeps the EXIF data of the input, for example the capture time and the GPS
+position. `--quality` sets the JPEG quality (1 to 100, default 95). The JPEG encoder uses
 AVX2 if the processor has it. If not, it uses its plain code. The bytes are then a little different, but the quality
 is the same.
 
@@ -230,6 +231,9 @@ decoder when it finds no hardware decoder. On a computer without an NVIDIA GPU, 
 `Cannot load libcuda.so.1` and `Device creation failed`: ffmpeg tries CUDA first, then it uses the next
 decoder. The video is correct. To remove these messages, set the decoder, for example `--hwaccel vaapi`.
 
+A hardware decoder can show wrong pictures for a damaged recording and give no message. The CLI then gives no
+[error](#errors). To look for damage, stitch without `--hwaccel`.
+
 On a computer with an NVIDIA GPU, use `--encoder hevc_nvenc` with the quality options of [Hardware encoding](hardware-encoding.md): without them, ffmpeg uses its
 low default bitrate. On a desktop at 8K, it was approximately 2 times faster than libx264, and
 `--hwaccel cuda` made it approximately 30% faster again. `hevc_vaapi` and `hevc_qsv` also need the
@@ -321,7 +325,9 @@ slowed down 8 times for 240 fps and 4 times for 120 fps). Thus, the first and th
 4). For example, a 240 fps clip of 1942 frames gives frames 568 to 1568 (1001 frames), as the Studio export. The
 CLI writes the cut on the error output. `--start`, `--end` and `--no-camera-trim` change it as for the camera trim.
 
-- The decoder seeks to the start, and it stops after the last frame of the range.
+- The decoder seeks to the start, and it stops after the last frame of the range. ffmpeg also decodes some frames before
+  and after the range. If they are damaged, the CLI ends with the error for a damaged recording, but the pictures of the
+  range can be good.
 - The audio gets the same range. The CLI copies it, thus ffmpeg cuts it at a packet (approximately 21 ms). The file has
   no audio from before the start. With
   `--wind-filter`, ffmpeg decodes the audio, thus it cuts the audio at the sample.
@@ -383,7 +389,7 @@ with the types 1 (off) and 4 (`PUREVIDEO`), and no clip with type 2.
 
 By default, the CLI copies the audio. Use `--wind-filter` to filter the wind noise of the audio with the public
 DeepFilterNet3 model (see `NOTICE`). The model (8 MB) and its inference code (tract) are part of the CLI (the
-library feature `wind-filter`): the Windows program is 28 MB in place of 8 MB.
+library feature `wind-filter`). The Windows program is approximately 35 MB.
 
 - ffmpeg decodes the first audio stream to 2 channels at 48 kHz. ffmpeg mixes a stream with a different number of
   channels to 2 channels. The output has no other audio streams. The X5 records one stereo stream at 48 kHz.

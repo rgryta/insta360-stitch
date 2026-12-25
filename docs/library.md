@@ -3,7 +3,9 @@
 The core does not decode images, encode images or run ffmpeg. It reads the trailer from a
 seekable source and stitches decoded pixels. For a stabilized video, `FrameStitcher` stitches
 each decoded frame with its own rotation (Rust and the CLI only for now). The core also makes
-remap planes that you give to your own ffmpeg, for a video without stabilization. The Node.js and
+remap planes that you give to your own ffmpeg, for a video without stabilization. The planes have no seam flow, no
+colour fusion and no rolling shutter correction, thus an object near the camera can show two times at the seam. They are
+only for square lens streams: a Bullet Time file gives "unsupported", also when it is stitchable. The Node.js and
 Python packages have only the remap planes for now. The `Denoiser` filters the noise of stitched
 video frames. It is in all packages, but not in the iOS library. Thus, the core stays small, and your
 application keeps its image pipeline and its transcode settings. The `Denoiser` runs on the GPU when there is
@@ -49,7 +51,8 @@ The main entry points: `read_trailer` reads the trailer from a seekable source, 
 Then use `Stitcher::photo`, `photo_into` or `photo_bands` for a photo, `Stitcher::frame_stitcher` for a stabilized
 video, and `Stitcher::video_maps` for the remap planes. `read_preview` and `preview_rgb` give the camera preview. The
 Rust library also has functions that the packages do not have: the merge of an HDR bracket (`merge_bracket`) and the
-GPS track (`gps_track`, `gpx`). See the API documentation on docs.rs.
+GPS track (`gps_track`, `gpx`). See the API documentation on docs.rs. It shows only the default features. `cargo doc --open` in
+your project also shows the parts of `gpu`, `wind-filter` and `seam-model`, if your project uses these features.
 
 ## Node.js
 
@@ -160,6 +163,10 @@ its thread, and the result is not used. Do not change its input buffer until tha
 
 The sync forms release the GIL. Thus, you can also use them from many threads at the same time.
 
+On Linux, do not use the start method `fork` of `multiprocessing` (the default before Python 3.14) if the parent process
+stitched before: the threads of the library are not in the child process, and a stitch in it can wait and never end. Use
+`multiprocessing.get_context("spawn")` or `"forkserver"`.
+
 The Python package has a wheel for the free-threaded Python 3.14t. For a later free-threaded version, build the
 package from the source code. In free-threaded Python, the module does not turn the GIL on. Free-threaded Python 3.13t is not supported, because PyO3 does not
 support it. For all other Python versions from 3.11, one `abi3` wheel is sufficient.
@@ -191,7 +198,8 @@ while (last := denoiser.finish()) is not None:
     encode(last)
 ```
 
-`push_async` and `finish_async` are the async forms. Do not call the denoiser from two threads or tasks at the
+`push_async` and `finish_async` are the async forms. If you cancel one of these calls, its filtered frame is lost: do
+not use this denoiser again. Do not call the denoiser from two threads or tasks at the
 same time: a call during another call raises `ValueError`, because the frames have an order. The optional third
 argument is the strength (1 by default). The constructor releases the GIL while the GPU starts. `denoiser.gpu` and
 `denoiser.gpu_reason` tell which one filters the frames.
@@ -232,7 +240,8 @@ Insta360File.open("IMG_20260101_100000_00_002.insp").use { file ->
 ```
 
 An `Insta360File` holds native memory. Close it after use (`use {}`). A call after `close()` throws
-`IllegalStateException`. `close()` waits for the calls that run on other threads. If you do not close a file, a
+`IllegalStateException`. `close()` waits for the calls that run on other threads. Thus, do not call it on the main (UI)
+thread of an app while a stitch runs: the app does not respond for some seconds. Put the `use {}` into the coroutine that stitches. If you do not close a file, a
 cleaner frees the memory after the garbage collector finds the file: `java.lang.ref.Cleaner` on the JVM and Android,
 the Kotlin/Native cleaner on iOS.
 
@@ -258,6 +267,11 @@ planes that `FFMPEG_FILTER` uses: for each output pixel, the pixel position in t
 lens 1 (`x1`, `y1`), as 16-bit little-endian values (65535: outside that lens), and the blend weight of lens 0 (`mask`,
 0 to 255). Load the planes as textures once, then mix the two samples with the weight for each frame. A stabilized
 video needs a different rotation for each frame, thus the planes do not apply to it.
+
+The planes are on the Java heap: 265 MB for an output of 7680 x 3840 (the default for an 8K video), 149 MB for
+5760 x 2880. The heap limit of an app is 256 MiB on many phones, and the other data of the app needs a part of it. For an
+8K video, set `android:largeHeap="true"` in the manifest, or give a smaller output width as the third argument:
+`file.videoMaps(3840, 3840, 3840)` needs 66 MB.
 
 To stitch a full-resolution photo, use the `Bitmap` form. It reads and writes the pixels of the bitmaps directly, thus
 no pixel buffer is on the Java heap:
@@ -446,9 +460,13 @@ photo again, thus you can release it.
 software adapter, `INSTA360_STITCH_NO_GPU`, a lens model without the seam blend, a photo that is not RGB or opaque RGBA (an RGBA photo with all alpha values 255), a photo with an odd height, or a lens larger than
 the buffers of the GPU. Then use `stitch_photo_band_with`.
 
+If the GPU stops (for example, its driver starts again), `stitch_band` gives `Error::Io`, and each later photo on the same
+`GpuStitcher` fails too. After an error of the GPU, stitch the photo with `stitch_photo_band_with`. If `is_lost()` is
+`true`, make a new `GpuStitcher` for the next photo.
+
 The GPU calculates in 32-bit floating point numbers, thus a pixel can be different from the processor stitch by 1 or
 2. A 72 MP photo takes approximately 30 ms on a desktop GPU (1.4 s on 24 processor threads) and 0.5 s on the GPU of an
-Intel N355 (8 to 10 s on its processor). On a Pixel 7 (Mali-G710 GPU), `stitchPhoto` of an Android `Bitmap` takes approximately 3.3 s (12.5 s on its processor). The upload of the photo to the GPU takes 70 to 250 ms. The GPU keeps the
+Intel N355 (8 to 10 s on its processor). On a Pixel 7 (Mali-G710 GPU), `stitchPhoto` of an Android `Bitmap` takes approximately 3.3 s (12.5 s on its processor). The upload of the photo to the GPU takes 40 to 250 ms. The GPU keeps the
 photo (212 MB for 72 MP) until you drop the `GpuPhoto`. A GPU that has no separate memory (a laptop, a mini PC or a
 phone) takes this memory from the main memory.
 
