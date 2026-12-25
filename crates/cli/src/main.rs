@@ -72,8 +72,8 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 struct Cli {
     /// The number of threads for the stitch. The default is one thread for each CPU core. Use fewer threads to keep
     /// CPU time for other services on the same computer. The seam flow and the colour fusion of a video use 1 or 2 of
-    /// these threads (with 1 thread, the video uses 2). The JPEG encode of a photo uses the same threads
-    #[arg(long, global = true, value_parser = clap::value_parser!(u16).range(1..))]
+    /// these threads (with 1 thread, the video uses 2). The JPEG encode of a photo uses the same threads. At most 1024
+    #[arg(long, global = true, value_parser = clap::value_parser!(u16).range(1..=1024))]
     threads: Option<u16>,
     /// The use of the GPU for the photo stitch, the video stitch and the denoise, as "Image Processing Acceleration" in
     /// Insta360 Studio. `auto` uses the GPU when there is one, and the processor when the GPU cannot do the work. `off`
@@ -644,7 +644,11 @@ fn is_stream(path: &Path) -> bool {
     let open_file = ["/dev", "/dev/fd", "/proc/self/fd"]
         .iter()
         .any(|folder| path.parent() == Some(Path::new(folder)));
-    path.exists() && (!path.is_file() || (cfg!(unix) && open_file))
+    // Windows gives a device (NUL, CON) the path \\.\NUL, in each folder.
+    let device = cfg!(windows)
+        && std::path::absolute(path)
+            .is_ok_and(|path| path.as_os_str().as_encoded_bytes().starts_with(br"\\.\"));
+    device || path.exists() && (!path.is_file() || (cfg!(unix) && open_file))
 }
 
 /// Writes `output` with `write` through a temporary file next to it, then renames it. Thus, a stop or an error does
@@ -4048,7 +4052,7 @@ mod tests {
     }
 
     #[test]
-    fn threads_are_a_global_option_of_at_least_1() {
+    fn threads_are_a_global_option_from_1_to_1024() {
         let parse = |args: &[&str]| Cli::try_parse_from([&["insta360-stitch"], args].concat());
         let cli = parse(&["video", "in.insv", "out.mp4", "--threads", "4"]).unwrap();
         assert_eq!(cli.threads, Some(4));
@@ -4193,6 +4197,8 @@ mod tests {
                     assert_eq!(writer.pending.capacity(), 0);
                 }
                 rest = next;
+        assert!(parse(&["photo", "a", "b", "--threads", "1024"]).is_ok());
+        assert!(parse(&["photo", "a", "b", "--threads", "1025"]).is_err());
             }
             writer.flush().unwrap();
             drop(writer);

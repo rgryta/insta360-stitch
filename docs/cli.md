@@ -9,7 +9,7 @@ insta360-stitch video VID_20260101_100000_00_001.insv out.mp4 --preset veryfast
 ```
 
 Use `insta360-stitch <command> --help` for all the options of a command. `--threads` is an option
-of all commands: it sets the threads of the stitch. The default is one thread for each CPU core.
+of all commands: it sets the threads of the stitch (1 to 1024). The default is one thread for each CPU core.
 Use fewer threads to keep CPU time for other services on the same computer. The JPEG encode of
 a photo uses the same threads. `--gpu auto|off` is also an option of all commands, as "Image Processing Acceleration"
 in Insta360 Studio: `auto` (the default) uses the GPU for the photo stitch, the video stitch and the denoise when there is one, `off`
