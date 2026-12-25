@@ -1370,6 +1370,41 @@ mod tests {
     }
 
     #[test]
+    fn at_a_width_of_1920_the_fusion_takes_each_pixel_from_the_place_of_the_blend() {
+        // At this width, there is a grid point for each second pixel: the pixels between them are interpolated.
+        let (size, width) = (960, 1920);
+        let frames = FrameStitcher::new(&x5_like(size as f64), size, width).unwrap();
+        assert_eq!(frames.step, 2);
+        // A smooth pattern in the luma of the two lenses: a pixel from a wrong place has a different value.
+        let mut frame = flat_frame(size, [[0, 128, 128]; 2]);
+        for (n, luma) in frame[..2 * size * size].iter_mut().enumerate() {
+            let (x, y) = ((n % size) as f32, (n / size % size) as f32);
+            *luma = (128.0 + 90.0 * (x * 0.15).sin() * (y * 0.11).cos()) as u8;
+        }
+        let rotation = FrameRotation::fixed(crate::math::IDENTITY);
+        let stitch = |fusion: Option<&FrameFusion>| {
+            let mut out = vec![0u8; frames.output_frame_bytes()];
+            frames
+                .stitch_yuv420_full(&rotation, None, fusion, &frame, &mut out)
+                .unwrap();
+            out.truncate(width * width / 2);
+            out
+        };
+        // The same gain for all the pixels of the two lenses: the fusion makes each pixel of the frame.
+        let mut maps = FusionMaps::identity();
+        for gain in &mut maps.gain {
+            gain.iter_mut().for_each(|g| *g = [1.02; 3]);
+        }
+        let (plain, fused) = (stitch(None), stitch(Some(&FrameFusion(maps))));
+        // A grey pixel c becomes (c + 255) * 1.02 - 255.
+        let difference = |(&plain, &fused): (&u8, &u8)| {
+            ((f32::from(plain) + 255.0) * 1.02 - 255.0 - f32::from(fused)).abs()
+        };
+        let worst = plain.iter().zip(&fused).map(difference).fold(0.0, f32::max);
+        assert!(worst <= 2.0, "{worst}");
+    }
+
+    #[test]
     fn a_fusion_of_gain_one_does_not_change_the_frame() {
         let (size, width) = (64, 128);
         let frames = FrameStitcher::new(&x5_like(size as f64), size, width).unwrap();
