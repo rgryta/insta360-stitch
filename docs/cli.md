@@ -442,8 +442,17 @@ make sure that the output folder has space for approximately two times the size 
 If a part of the recording is damaged, the output has all the frames and stays in step with the audio. A damaged frame
 shows the nearest good picture. The CLI then ends with an error that gives a frame shortly before the damage. If the end of
 the recording is not there (for example, a copy that did not finish), the output has only the frames before it, and the
-error gives the number of these frames. ffmpeg sees a missing part of a picture, but not all damage: a few wrong bytes in a
-picture of an HEVC recording can give wrong pictures without an error.
+error gives the number of these frames.
+
+The CLI knows of damage only from the messages of ffmpeg, and ffmpeg does not find all damage. We damaged one frame at a
+time in HEVC streams of the X5:
+
+- A frame that was all zeros: ffmpeg found it in all of 36 tests.
+- A frame with zeros in its second half: ffmpeg found it in 70 of 72 tests.
+- A small damaged part (4 kB of zeros or of random bytes): ffmpeg found it in 74 of 144 tests, but only in 12 of 48 tests
+  with lens streams of 3840x3840 or more. With `--hwaccel cuda`, it found approximately half as many.
+
+Damage that ffmpeg does not find can give wrong pictures without an error: the exit code is then 0.
 
 The video of a damaged recording does not replace an output file that is already there from an earlier run: the new
 video stays in the temporary folder next to the output, and the error gives its path.
