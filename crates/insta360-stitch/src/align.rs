@@ -19,6 +19,7 @@ use crate::dis::{dis, Params, Plane};
 use crate::hdr::{gray, histogram_match, key, resize_area};
 use crate::lens::LensModel;
 use crate::math::*;
+use std::borrow::Cow;
 
 /// The step (pixels) of the table of sample positions.
 const STEP: usize = 16;
@@ -77,7 +78,7 @@ impl Rays {
 /// aligned.
 pub(crate) fn align_all(
     reference: &[u8],
-    images: &mut [Vec<u8>],
+    images: &mut [Cow<[u8]>],
     w: usize,
     h: usize,
     model: &LensModel,
@@ -90,7 +91,7 @@ pub(crate) fn align_all(
     // 72 MP photo.
     for image in images {
         if let Some(rotation) = fit(&track(reference, image, w, h, model, &rays)) {
-            *image = remap(image, w, h, model, &rays, &rotation);
+            *image = Cow::Owned(remap(image, w, h, model, &rays, &rotation));
         }
     }
 }
@@ -401,7 +402,7 @@ mod tests {
         // The exposure: the scene turned by 1 degree (approximately 3 pixels) and 0.6 times as bright.
         let image = render(&m, size, |d| 0.6 * scene(&apply(&transpose(&turn), d)));
         let darker = render(&m, size, |d| 0.6 * scene(d));
-        let mut images = [image.clone()];
+        let mut images = [Cow::Borrowed(&image[..])];
         align_all(&reference, &mut images, 2 * size, size, &m);
         let aligned = &images[0];
         let error = |a: &[u8]| {

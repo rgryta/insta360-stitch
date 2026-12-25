@@ -50,8 +50,8 @@ Then use `Stitcher::photo`, `photo_into` or `photo_bands` for a photo, `Stitcher
 video, and `Stitcher::video_maps` for the remap planes. For these two, give the size of the lens streams in the file. If
 you scale the streams down before a stabilized stitch, also call `FrameStitcher::with_scaled_lenses` with the new size.
 `read_preview` and `preview_rgb` give the camera preview. The Rust library also has functions that the packages do not
-have: the merge of an HDR bracket (`merge_bracket`) and the GPS track (`gps_track`, `gpx`). See the API documentation on
-docs.rs.
+have: the merge of an HDR bracket (`merge_bracket`, and `merge_bracket_owned`, which needs less memory) and the GPS
+track (`gps_track`, `gpx`). See the API documentation on docs.rs.
 
 ## Node.js
 
