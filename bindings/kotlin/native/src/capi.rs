@@ -6,7 +6,7 @@
 use std::ffi::{c_char, CStr, CString};
 use std::sync::LazyLock;
 
-use crate::{add_spherical_metadata, core, guarded, invalid, Failure, Handle};
+use crate::{add_spherical_metadata, core, guarded, invalid, photo_band, Failure, Handle};
 
 pub const I360_OK: i32 = 0;
 pub const I360_UNSUPPORTED: i32 = 1;
@@ -269,7 +269,7 @@ pub unsafe extern "C" fn i360_preview(
 }
 
 /// Stitches the rows `first_row` to `first_row + rows - 1` of the photo `raw` into `out` (`rows * width * channels`
-/// bytes). For the full photo (`0, height`), the stitch writes directly into `out`, without a copy.
+/// bytes), without a copy.
 ///
 /// # Safety
 /// `file` is a pointer from `i360_open` that is not freed. `raw` has `raw_len` bytes and `out` has `out_len` bytes.
@@ -295,25 +295,8 @@ pub unsafe extern "C" fn i360_stitch_into(
             let file = unsafe { file_arg(file) }?;
             // SAFETY: as the function contract says. A null pointer is an empty buffer if its length is 0.
             let (raw, out) = unsafe { (bytes(raw, raw_len)?, bytes_mut(out, out_len)?) };
-            if first_row == 0 && rows == height && width >= 0 && height >= 0 && channels >= 0 {
-                return file.stitch_into(
-                    raw,
-                    width as usize,
-                    height as usize,
-                    channels as usize,
-                    out,
-                );
-            }
-            let band = file.stitch(raw, width, height, channels, first_row, rows)?;
-            if band.len() != out.len() {
-                return Err(invalid(format!(
-                    "the output has {} bytes, the band has {}",
-                    out.len(),
-                    band.len()
-                )));
-            }
-            out.copy_from_slice(&band);
-            Ok(())
+            let (source, band) = photo_band(raw, width, height, channels, first_row, rows)?;
+            file.stitch_into(&source, band, out)
         }),
         error,
     )
@@ -527,10 +510,13 @@ mod tests {
             )
         };
         assert_eq!((code, take(error)), (I360_OK, None));
-        let expected = unsafe { &*file }
-            .stitch(&pattern, 64, 32, 3, 0, 32)
-            .ok()
-            .unwrap();
+        let photo = core::Image {
+            width: 64,
+            height: 32,
+            channels: 3,
+            data: &pattern,
+        };
+        let expected = unsafe { &*file }.stitcher.photo(&photo, None).unwrap();
         assert_eq!(out, expected);
         // A band gives the same rows.
         let mut band = vec![0; 7 * 64 * 3];
@@ -629,13 +615,15 @@ mod tests {
                 &mut error,
             )
         };
-        let expected = unsafe { &*file }.stitch(&pattern[..10], 64, 32, 3, 0, 32);
-        let expected = match expected {
-            Err(Failure::Core(error)) => error.to_string(),
-            _ => panic!("the size is wrong"),
+        let photo = core::Image {
+            width: 64,
+            height: 32,
+            channels: 3,
+            data: &pattern[..10],
         };
+        let expected = unsafe { &*file }.stitcher.photo(&photo, None).unwrap_err();
         assert_eq!(code, I360_INVALID_ARGUMENT);
-        assert_eq!(take(error).unwrap(), expected);
+        assert_eq!(take(error).unwrap(), expected.to_string());
         let code = unsafe {
             i360_stitch_into(
                 file,
