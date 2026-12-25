@@ -196,6 +196,61 @@ fn the_colour_planes_follow_the_geometry_of_the_luma() {
 }
 
 #[test]
+fn lens_streams_at_half_the_size_give_the_same_picture_as_the_full_streams() {
+    let (size, half) = (512, 256);
+    let planes = |chroma| {
+        [0.0, 1.3]
+            .map(|phase| slow_pattern(size, phase, chroma))
+            .concat()
+    };
+    let (luma, chroma) = (planes(false), planes(true));
+    // As the area filter of ffmpeg: each pixel is the mean of 2 x 2 pixels.
+    let reduce = |plane: &[u8], width: usize| -> Vec<u8> {
+        (0..plane.len() / 4)
+            .map(|i| {
+                let at = i / (width / 2) * 2 * width + i % (width / 2) * 2;
+                let sum: u32 = [at, at + 1, at + width, at + width + 1]
+                    .iter()
+                    .map(|&k| u32::from(plane[k]))
+                    .sum();
+                ((sum + 2) / 4) as u8
+            })
+            .collect()
+    };
+    let src = [&luma[..], &chroma, &chroma].concat();
+    let small_chroma = reduce(&chroma, half);
+    let small = [&reduce(&luma, size)[..], &small_chroma, &small_chroma].concat();
+    let v6 = field_bytes(111, OFFSET_V6.as_bytes());
+    for (name, more) in [("first calibration", vec![]), ("v6", vec![v6])] {
+        let fields = [vec![field_bytes(5, OFFSET.as_bytes())], more].concat();
+        let imu = record(0x300, &imu_samples(2, 1000, [0, 0, -1024], 1_000_000));
+        let stitcher = Stitcher::new(parse_trailer(&trailer(&[imu, metadata(&fields)])).unwrap());
+        let stitch = |frames: &FrameStitcher, src: &[u8]| {
+            let mut out = vec![0u8; frames.output_frame_bytes()];
+            frames.stitch_yuv420(&IDENTITY, src, &mut out).unwrap();
+            out.truncate(size * half);
+            out
+        };
+        let full = stitcher.frame_stitcher(size, Some(size)).unwrap();
+        let want = stitch(&full, &src);
+        full.frame_flow(&src).unwrap().unwrap();
+        let scaled = full.with_scaled_lenses(half).unwrap();
+        let got = stitch(&scaled, &small);
+        let error = got
+            .iter()
+            .zip(&want)
+            .map(|(&a, &b)| f64::from(a.abs_diff(b)))
+            .sum::<f64>()
+            / want.len() as f64;
+        assert!(error < 0.6, "{name}: mean difference {error:.3} levels");
+        // The seam flow also uses the new size.
+        assert_eq!(small.len(), scaled.input_frame_bytes());
+        scaled.frame_flow(&small).unwrap().unwrap();
+        assert!(scaled.with_scaled_lenses(63).is_err());
+    }
+}
+
+#[test]
 fn the_frame_stitcher_refuses_wrong_arguments() {
     let stitcher = stitcher();
     for (lens, width) in [(63, None), (64, Some(130)), (64, Some(MAX_VIDEO_WIDTH + 4))] {

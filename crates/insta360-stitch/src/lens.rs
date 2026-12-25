@@ -300,6 +300,26 @@ impl LensModel {
         self
     }
 
+    /// Changes the model from lens images of `from` pixels to the same images at the size `to`. A scaler keeps the
+    /// edges of an image: position u goes to (u + 0.5) k - 0.5. `new` with the size `to` is not the same: Insta360
+    /// scales the calibration to the size of the stream with a different rule.
+    pub(crate) fn resize(&mut self, from: usize, to: usize) {
+        let k = to as f64 / from as f64;
+        for lens in &mut self.lenses {
+            lens.cx = (lens.cx + 0.5) * k - 0.5;
+            lens.cy = (lens.cy + 0.5) * k - 0.5;
+            lens.radius *= k;
+            if let Some(mei) = &mut lens.mei {
+                mei.fx *= k;
+                mei.fy *= k;
+            }
+        }
+        // The masks have their own size, and `Blend::weight` uses the same rule: they stay.
+        if let Some(blend) = &mut self.blend {
+            std::sync::Arc::make_mut(blend).size = to as f64;
+        }
+    }
+
     /// Gives the position (pixels, from the lens centre) of a ray in the frame of lens `l` (axis +z).
     pub(crate) fn offset(&self, l: usize, ray: &Vec3) -> (f64, f64) {
         let lens = &self.lenses[l];
