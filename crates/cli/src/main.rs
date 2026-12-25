@@ -1705,6 +1705,19 @@ fn start_after_gap<T: Clone>(rotations: &mut [T], timeline: &[usize], range: Fra
     }
 }
 
+/// The output frames of `range` that have no motion sample within 0.1 s: the motion data starts late, ends early or has a
+/// gap. They get their rotation from the nearest samples. `times`: the time of each output frame (us).
+/// `motion_times`: the times of the samples, in time order.
+fn frames_without_motion(times: &[f64], motion_times: &[f64], range: FrameRange) -> Vec<usize> {
+    let near = |time: f64| {
+        let next = motion_times.partition_point(|&sample| sample < time - 100_000.0);
+        (motion_times.get(next)).is_some_and(|&sample| sample <= time + 100_000.0)
+    };
+    (range.first..range.first + range.count)
+        .filter(|&frame| !near(times[frame]))
+        .collect()
+}
+
 /// The value of each output frame, from the entries of the camera data (see `timeline` and `timeline_of_all_frames`).
 fn on_timeline<T: Clone>(values: Vec<T>, timeline: Option<&[usize]>) -> Vec<T> {
     match timeline {
@@ -2105,6 +2118,22 @@ fn video(
     drop(levels);
     if mode != Stabilization::Off && !uses_recorded_frame_times(&stitcher.trailer, camera_frames) {
         eprintln!("insta360-stitch: the file does not have the time of all frames, the frame times use the frame rate");
+    }
+    if mode != Stabilization::Off || flat.is_some() {
+        // A timelapse has the attitude of the camera in place of the IMU stream.
+        let attitude = stitcher.trailer.attitude.iter().flatten();
+        let attitude_times: Vec<f64> = attitude.map(|sample| sample.time_us).collect();
+        let motion_times = if imu.is_empty() {
+            &attitude_times
+        } else {
+            &imu.ts
+        };
+        let times = frame_times_us(&stitcher.trailer, camera_frames, probe.fps);
+        let times = on_timeline(times, camera_timeline);
+        let missing = frames_without_motion(&times, motion_times, range);
+        if let Some(first) = missing.first() {
+            eprintln!("insta360-stitch: the motion data has no samples at {} of the {} frames, the first is frame {first}. The video is not stabilized there", missing.len(), range.count);
+        }
     }
     // A TimeShift or timelapse has its own capture time for each frame, thus a step in the video is normal there.
     if mode != Stabilization::Off && stitcher.trailer.frame_times.is_none() && all_frames.is_none()
@@ -4549,6 +4578,24 @@ mod tests {
         assert!(stabilize(Stabilization::Follow, rotations(invalid)).is_err());
         let lock = stabilize(Stabilization::Lock, |_| Ok(vec![IDENTITY; 2])).unwrap();
         assert_eq!(lock.0, Stabilization::Lock);
+    }
+
+    #[test]
+    fn frames_without_motion_data_near_their_time_are_found() {
+        let second = |s: usize| s as f64 * 1e6;
+        let times: Vec<f64> = (0..10).map(second).collect();
+        // Samples each 50 ms from 1 s to 3 s and from 5 s to 7.95 s.
+        let samples: Vec<f64> = (20..=60).chain(100..160).map(|i| i as f64 * 5e4).collect();
+        let missing = |first, count| {
+            let range = FrameRange {
+                first,
+                count,
+                repeat_last: 0,
+            };
+            frames_without_motion(&times, &samples, range)
+        };
+        assert_eq!(missing(0, 10), [0, 4, 9]);
+        assert_eq!(missing(5, 4), [0; 0]);
     }
 
     #[test]

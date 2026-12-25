@@ -210,8 +210,9 @@ without smoothing: 15.2 and 14.9 dB). The colour and the brightness of the Studi
 PSNR stays low. `--width` sets the width of the flat video.
 
 If the IMU stream is too short for stabilization, the CLI shows a warning and uses
-`--stabilization off`. If the exposure table does not have all frames, the CLI shows a warning,
-and the frame times come from the frame rate. See
+`--stabilization off`. If the motion data is damaged or ends before the video, the CLI makes the video and
+shows a warning with the number of frames that are not stabilized. If the exposure table does not have all
+frames, the CLI shows a warning, and the frame times come from the frame rate. See
 [Video orientation](how-it-works.md#video-orientation).
 
 ### Encoder and decoder
