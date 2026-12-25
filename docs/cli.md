@@ -457,7 +457,9 @@ Damage that ffmpeg does not find can give wrong pictures without an error: the e
 The video of a damaged recording does not replace an output file that is already there from an earlier run: the new
 video stays in the temporary folder next to the output, and the error gives its path.
 
-If the camera did not write a frame, the output repeats the frame before it. This is not an error.
+If the camera did not write a frame, the output repeats the frame before it. This is not an error. If the frame times
+of a recording are not usable (the video would be more than 10 times longer than its frames), the CLI shows a warning and
+does not use them: each frame of the recording is one output frame.
 
 If a read of the recording fails while ffmpeg copies or filters the audio (for example, a network drive that drops),
 the CLI ends with an error and writes no output. Try again. If the part stays unreadable, `--encoder-arg=-an` makes the

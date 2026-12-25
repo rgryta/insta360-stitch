@@ -127,6 +127,9 @@ def test_gives_the_denoise_setting_of_studio_and_the_denoiser_takes_it(tmp_path)
     assert (denoiser.gpu is None) != (denoiser.gpu_reason is None), (denoiser.gpu, denoiser.gpu_reason)
     with pytest.raises(ValueError):
         Denoiser(128, 96, 1.0, (0.0, 4))
+    for limit in (0, -4):
+        with pytest.raises(ValueError):
+            Denoiser(128, 96, 1.0, (9.0, limit))
     off = Denoiser(128, 96, gpu="off")
     assert off.gpu is None and off.gpu_reason == "the GPU is off (gpu option)"
     with pytest.raises(ValueError):

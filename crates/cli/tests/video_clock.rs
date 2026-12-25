@@ -258,6 +258,27 @@ fn a_missing_frame_does_not_move_the_picture_or_the_rotation_of_the_other_frames
 }
 
 #[test]
+fn a_wrong_frame_time_does_not_stop_a_short_clip() {
+    if no_ffmpeg() {
+        return;
+    }
+    let (good_dir, good) = recording("right-times", ["setpts=N*1000"; 2], |_| true);
+    let (_, want) = whole(&good);
+    // The time step before frame 5 is 20 s too long: a time of 660 frames, but the file has 60 frames.
+    let wrong = "setpts='N*1000+gte(N,5)*600000'";
+    let (dir, input) = recording("wrong-time", [wrong, wrong], |_| true);
+    let (error, frames) = stitch(&input, &[]);
+    assert_eq!((error, frames.len()), (None, FRAMES));
+    assert!(frames == want);
+    assert!((tone_start(&input) - 1.0).abs() < 0.03);
+    let (error, cut) = stitch(&input, &["--start", "0.1", "--end", "0.5"]);
+    assert_eq!((error, cut.len()), (None, 13));
+    assert!(cut[..] == want[3..16]);
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&good_dir).unwrap();
+}
+
+#[test]
 fn a_video_that_starts_after_the_audio_keeps_its_first_picture_and_its_length() {
     if no_ffmpeg() {
         return;

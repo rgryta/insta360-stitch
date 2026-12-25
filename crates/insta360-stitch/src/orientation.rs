@@ -214,6 +214,9 @@ struct Levelled {
 
 /// Integrates and levels the IMU stream. `with_sequence` is false when only the first sample is necessary.
 fn levelled(trailer: &Trailer, imu: &Imu, with_sequence: bool) -> Result<Levelled> {
+    if imu.raw.len() != 6 * imu.len() {
+        return invalid("the motion data needs 6 values for each time");
+    }
     if imu.is_empty() {
         // Without gravity and without an attitude, there is no "up". A frame that is not level is also not upright.
         // The file reader keeps an attitude only with 2 or more samples; a `Trailer` made by hand can have fewer.
