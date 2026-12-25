@@ -390,8 +390,8 @@ jobs:
         shell: bash
         run: bash scripts/verify-build.sh ${{ matrix.target }} artifacts
 
-  # Runs the Kotlin/Java jar on each desktop platform. The JNI library must come from the jar. A separate job: a
-  # Kotlin failure stops only the Maven Central publish, not PyPI, npm, crates.io and the GitHub release.
+  # Runs the Kotlin/Java jar on each desktop platform. The JNI library must come from the jar. All the
+  # publish jobs wait for these checks.
   verify-jvm:
     needs: [maven-build]
     strategy:
@@ -575,7 +575,7 @@ jobs:
             -Pinsta360.androidJniDir=$GITHUB_WORKSPACE/natives/android \
             -Pinsta360.iosNativeDir=$GITHUB_WORKSPACE/natives/ios
 
-  # The CLI binaries do not wait for Maven Central: an emulator or Maven failure does not stop them.
+  # The CLI binaries do not wait for the upload to Maven Central: a failure of that upload does not stop them.
   github-release:
     needs: [publish-pypi, publish-npm, publish-crates]
     if: startsWith(github.ref, 'refs/tags/v')
