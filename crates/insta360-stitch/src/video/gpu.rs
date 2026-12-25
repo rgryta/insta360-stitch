@@ -601,4 +601,28 @@ mod tests {
         );
         assert!(matches!(wrong, Err(crate::Error::InvalidArgument(_))));
     }
+
+    #[test]
+    fn a_gpu_that_is_lost_in_a_video_gives_an_error_for_each_later_frame() {
+        let bytes = trailer(&[metadata(&[field_bytes(5, OFFSET.as_bytes())])]);
+        let model = LensModel::new(&crate::parse_trailer(&bytes).unwrap(), 128, IDENTITY).unwrap();
+        let frames = FrameStitcher::new(&model, 128, 256).unwrap();
+        let Some(gpu) = for_test(frames.gpu_video_with(true)) else {
+            return;
+        };
+        let src = vec![100u8; frames.input_frame_bytes()];
+        let stitch = || {
+            let out = vec![0; frames.output_frame_bytes()];
+            let rotation = FrameRotation::fixed(IDENTITY);
+            frames.stitch_yuv420_gpu(&gpu, &rotation, None, None, &src, out)
+        };
+        assert!(stitch().unwrap().is_none());
+        assert!(stitch().unwrap().is_some());
+        gpu.device.destroy();
+        for _ in 0..3 {
+            let error = stitch().unwrap_err();
+            assert!(matches!(error, crate::Error::Io(_)), "{error}");
+        }
+        assert!(frames.finish_gpu(&gpu).is_err());
+    }
 }

@@ -2,8 +2,10 @@ import asyncio
 import gc
 import os
 import struct
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 
@@ -169,6 +171,31 @@ def test_stitches_in_full_and_in_bands_from_any_buffer(synthetic_x5):
         with pytest.raises(ValueError) as error:
             call()
         assert not isinstance(error.value, UnsupportedError)
+
+
+def in_threads(work, count):
+    """Runs `work(n)` in `count` threads that start at the same time."""
+    start = Barrier(count)
+
+    def run(n):
+        start.wait()
+        return work(n)
+
+    with ThreadPoolExecutor(count) as pool:
+        return list(pool.map(run, range(count)))
+
+
+def test_threads_that_share_a_file_get_their_own_photo(synthetic_x5):
+    photos = [bytes(i * step % 251 for i in range(64 * 32 * 3)) for step in (3, 5, 7, 11)]
+    want = [Insta360File(synthetic_x5, gpu="off").stitch_photo(photo, 64, 32) for photo in photos]
+    file = Insta360File(synthetic_x5, gpu="off")
+
+    def stitch(n):
+        for _ in range(3):
+            assert file.stitch_photo(photos[n], 64, 32) == want[n]
+            assert file.stitch_photo_band(photos[n], 64, 32, 10, 7) == want[n][10 * 64 * 3 : 17 * 64 * 3]
+
+    in_threads(stitch, len(photos))
 
 
 def near(band, rows, gpu):
@@ -394,3 +421,24 @@ def test_the_denoiser_refuses_a_wrong_size_a_wrong_strength_and_overlapping_call
         assert await d.push_async(yuv_frame(102)) is None
 
     asyncio.run(overlap())
+
+
+def test_a_denoiser_that_two_threads_push_to_refuses_the_second_call_and_loses_no_frame():
+    denoiser = Denoiser(256, 256, gpu="off")
+    frame = bytes([100]) * denoiser.frame_bytes
+
+    def push(_):
+        done = []
+        for _ in range(10):
+            try:
+                done.append(denoiser.push(frame))
+            except ValueError as error:
+                assert "the previous call of the denoiser has not finished" in str(error)
+        return done
+
+    done = sum(in_threads(push, 2), [])
+    assert len(done) < 20
+    out = [f for f in done if f]
+    while (f := denoiser.finish()) is not None:
+        out.append(f)
+    assert out == [frame] * len(done)

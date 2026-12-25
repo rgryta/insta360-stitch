@@ -459,7 +459,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_builtin_model_loads_one_time_and_gives_finite_flows() {
+    fn the_builtin_model_loads_one_time_and_gives_the_same_flows() {
         let model = SeamModel::builtin();
         assert!(Arc::ptr_eq(&model.plan, &SeamModel::builtin().plan));
         // A texture, and the same texture 3 columns to the side in the other lens.
@@ -483,6 +483,30 @@ pub(crate) mod tests {
             middle.sort_by(f32::total_cmp);
             let median = middle[middle.len() / 2];
             assert!((median - want).abs() < 0.25, "{median} and not {want}");
+        }
+        // The u and v of flow_f and of flow_b in some cells, as the ONNX library gave them when this test was made. If an
+        // update of that library changes them, compare the flows again. A new network has new values.
+        let want: [[f32; 4]; 12] = [
+            [-0.7984, -0.0168, 0.7218, -0.0178],
+            [-0.7745, 0.0360, 0.7308, -0.0473],
+            [-0.6063, 0.1291, 0.8010, -0.0071],
+            [-0.7700, 0.0774, 1.2297, -0.0192],
+            [-0.7200, 0.0459, 1.0180, -0.0436],
+            [-0.7513, 0.0207, 0.7095, -0.0501],
+            [-0.7534, 0.0782, 0.7652, -0.0520],
+            [-0.7168, -0.0116, 0.7286, -0.0192],
+            [-0.7577, 0.1174, 0.9599, -0.0384],
+            [-0.7852, 0.0425, 1.1289, -0.0407],
+            [-0.7675, 0.0535, 0.7212, -0.0888],
+            [-0.7666, 0.0221, 0.7706, -0.0314],
+        ];
+        for (k, want) in (90..).step_by(179).zip(want) {
+            let got = [flows[0].0[k], flows[0].1[k], flows[1].0[k], flows[1].1[k]];
+            let near = got
+                .iter()
+                .zip(want)
+                .all(|(got, want)| (got - want).abs() < 0.01);
+            assert!(near, "cell {k}: {got:?} and not {want:?}");
         }
     }
 
