@@ -222,6 +222,32 @@ fn a_damaged_recording_gives_the_good_frames_and_an_error() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+// ffmpeg ends with the status 69 when more than two thirds of the frames are damaged, and the good frames are then lost.
+// Some versions (for example 8.0.1) do this only if a lens has no good frame: this test sees it in those versions too.
+#[test]
+fn the_share_of_damaged_frames_does_not_stop_the_decoder() {
+    if !has("ffmpeg") || !has("ffprobe") {
+        eprintln!("no ffmpeg: the test did not run");
+        return;
+    }
+    let (dir, input) = synthetic_insv("damaged-start", false);
+    let mut bytes = std::fs::read(&input).unwrap();
+    let find = |name: &[u8]| bytes.windows(4).position(|w| w == name).unwrap();
+    let (start, end) = (find(b"mdat") + 4, find(b"moov") - 4);
+    bytes[start..(start + end) / 2].fill(0);
+    std::fs::write(&input, bytes).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+        .args(["video", "--gpu", "off"])
+        .arg(&input)
+        .arg(dir.join("out.mp4"))
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{error}");
+    assert!(error.contains("the decoder gave no frames"), "{error}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn the_wind_filter_gives_aac_stereo_audio_at_48_khz() {
     if !has("ffmpeg") || !has("ffprobe") {

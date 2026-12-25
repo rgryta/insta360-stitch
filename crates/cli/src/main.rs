@@ -1936,6 +1936,8 @@ fn decoder_command(
     command
         // Else the HEVC decoder is silent about damage inside a frame.
         .args(["-err_detect", "explode"])
+        // Else ffmpeg ends with the status 69 when most frames are damaged, and the good frames are lost.
+        .args(["-max_error_rate", "1"])
         // After the defaults: thus an option of the user replaces a default.
         .args(&options.decoder_args)
         .arg("-i")
