@@ -987,6 +987,9 @@ struct Probe {
     /// The time (s) of the first frame after the start of the file (the audio can start first). `probe` sets it; the
     /// parser leaves 0.
     start_s: f64,
+    /// The frame times of the file are not usable (see `timeline`): each frame of the file is one output frame. `video`
+    /// sets it.
+    wrong_times: bool,
 }
 
 fn parse_seconds(text: &str) -> std::result::Result<f64, String> {
@@ -1317,6 +1320,7 @@ fn parse_probe(text: &str) -> Result<Probe> {
         file_bitrate: 0,
         duration_us: None,
         start_s: 0.0,
+        wrong_times: false,
     })
 }
 
@@ -1676,7 +1680,7 @@ fn timeline(video_s: &[f64], fps: f64) -> Result<Option<Vec<usize>>> {
         return Ok(None);
     }
     let count = video_s.last().map_or(0, |&t| place(t) + 1);
-    // A wrong time in the file would give an output without end.
+    // A wrong time in the file would give an output without end. `video` then does not use the times.
     if count > 10 * video_s.len() {
         return Err(format!(
             "the recording has {} frames in the time of {count}: its frame times are not usable",
@@ -1823,10 +1827,21 @@ fn decoder_command(
     });
     // Each lens gets the frame rate as its clock: output frame n is the picture at the time n / fps. vstack alone pairs
     // the frames by time: a lens that is one tick late gives each frame two times.
-    let start = if range.first > 0 { 0.0 } else { probe.start_s };
+    let start = match range.first > 0 || probe.wrong_times {
+        true => 0.0,
+        false => probe.start_s,
+    };
+    // Wrong times: the number of the frame gives its time and the start of the range.
+    let count = match probe.wrong_times {
+        true => format!(
+            "select=gte(n\\,{}),setpts=N/({})/TB,",
+            range.first, probe.rate
+        ),
+        false => String::new(),
+    };
     // eof_action: a last frame that is shorter than half a frame stays. -frames:v removes a frame too many.
     let clock = format!(
-        "{pad}fps={}:start_time={start:.6}:eof_action=pass",
+        "{pad}{count}fps={}:start_time={start:.6}:eof_action=pass",
         probe.rate
     );
     let lenses = format!("[0:v:1]{clock}[l0];[0:v:0]{clock}[l1];[l0][l1]");
@@ -1841,7 +1856,7 @@ fn decoder_command(
     command.args(["-threads", &threads, "-filter_complex_threads", "1"]);
     // A quarter of a frame before the first frame of the range: the clock then rounds its time to 0, also when the time
     // is not exact.
-    if range.first > 0 {
+    if range.first > 0 && !probe.wrong_times {
         let seek = probe.start_s + (range.first as f64 - 0.25) / probe.fps;
         command.args(["-ss", &format!("{seek:.6}")]);
     }
@@ -1989,12 +2004,21 @@ fn video(
     let mut probe = probe(&options.ffprobe, input)?;
     // From here, `probe.frame_count` is the number of output frames.
     let file_frames = probe.frame_count;
-    let video_times = File::open(input)
+    let mut video_times = File::open(input)
         .ok()
         .and_then(|file| video_sample_times(&mut BufReader::new(file)).ok().flatten())
         .and_then(|times| Some(times.get(..file_frames)?.to_vec()));
-    let timeline = match &video_times {
-        Some(times) => timeline(times, probe.fps)?,
+    let timeline = match video_times
+        .as_deref()
+        .map(|times| timeline(times, probe.fps))
+    {
+        Some(Err(why)) => {
+            eprintln!("insta360-stitch: {why}. Each frame of the recording is one output frame");
+            // The duration of the file comes from the same times.
+            (probe.wrong_times, probe.duration_us, video_times) = (true, None, None);
+            None
+        }
+        Some(Ok(timeline)) => timeline,
         None => None,
     };
     let timeline = timeline.as_deref();
@@ -3344,6 +3368,7 @@ mod tests {
                 file_bitrate: 0,
                 duration_us: None,
                 start_s: 0.0,
+                wrong_times: false,
             }
         );
         let ntsc = "width=2880|height=2880|r_frame_rate=60000/1001|nb_frames=233\n".repeat(2);
