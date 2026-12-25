@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::Command;
 
 mod common;
-use common::{has, synthetic_insv};
+use common::{has, synthetic_insv, synthetic_insv_of};
 
 /// The frame count of the first video stream of `path`.
 fn frames(path: &Path) -> usize {
@@ -95,6 +95,48 @@ fn a_finished_video_that_cannot_move_to_the_output_is_not_deleted() {
     assert!(video.windows(4).any(|w| w == b"sv3d"));
     let error = String::from_utf8_lossy(&out.stderr);
     assert!(error.contains(&*kept.to_string_lossy()), "{error}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_closed_pipe_for_the_messages_does_not_stop_a_video() {
+    if !has("ffmpeg") || !has("ffprobe") {
+        eprintln!("no ffmpeg: the test did not run");
+        return;
+    }
+    let (dir, input) = synthetic_insv("closed-pipe", false);
+    let folder = dir.join("out");
+    std::fs::create_dir(&folder).unwrap();
+    // As `2>&1 | head -1` after its first line: nobody reads the pipe.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let status = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+        .args(["video", "--gpu", "off"])
+        .arg(&input)
+        .arg(folder.join("out.mp4"))
+        .stderr(writer)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(0));
+    assert_eq!(frames(&folder.join("out.mp4")), 7);
+    // The work folder is gone.
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+
+    // The JSON of `info` is lost: this is an error, with a message.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let out = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+        .arg("info")
+        .arg(&input)
+        .stdout(writer)
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap()
+        .wait_with_output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(error.starts_with("insta360-stitch: "), "{error}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -333,6 +375,62 @@ fn a_wrong_seam_model_stops_the_command_before_it_reads_the_video() {
     let error = run(&dir.join("no-such.onnx").to_string_lossy());
     assert!(error.contains("cannot use the seam model"), "{error}");
     assert!(!dir.join("out.mp4").exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_narrow_video_reads_the_scaled_lenses_at_the_correct_positions() {
+    if !has("ffmpeg") || !has("ffprobe") {
+        eprintln!("no ffmpeg: the test did not run");
+        return;
+    }
+    let (dir, input) = synthetic_insv_of("narrow", false, "256x256");
+    let output = dir.join("out.mp4");
+    let status = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+        .args(["video", "--gpu", "off", "--width", "256", "--crf", "0"])
+        .args(["--no-denoise", "--no-seam-flow", "--no-color-fusion"])
+        .args(["--no-rolling-shutter", "--stabilization", "off"])
+        .arg(&input)
+        .arg(&output)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let frame = |input: &Path, filter: &str| {
+        let out = Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(input)
+            .args(["-filter_complex", filter, "-map", "[v]", "-frames:v", "1"])
+            .args(["-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        out.stdout
+    };
+    let got = frame(&output, "[0:v]null[v]");
+    let lenses = frame(
+        &input,
+        "[0:v:1][0:v:0]vstack=inputs=2,scale=128:256:flags=area[v]",
+    );
+    let trailer = insta360_stitch::read_trailer(&mut std::fs::File::open(&input).unwrap()).unwrap();
+    let stitcher = insta360_stitch::Stitcher::new(trailer);
+    let off = insta360_stitch::Stabilization::Off;
+    let rotation = stitcher
+        .frame_rotations(&insta360_stitch::Imu::default(), 6, 30.0, off)
+        .unwrap()[0];
+    let frames = stitcher
+        .frame_stitcher(256, Some(256))
+        .and_then(|frames| frames.with_scaled_lenses(128))
+        .unwrap();
+    let mut want = vec![0u8; frames.output_frame_bytes()];
+    frames.stitch_yuv420(&rotation, &lenses, &mut want).unwrap();
+    assert_eq!(got.len(), want.len());
+    // The encoder is lossless. With the model of a lens of 128 pixels, the mean difference is 1.7 levels.
+    let difference: u32 = got
+        .iter()
+        .zip(&want)
+        .map(|(&a, &b)| u32::from(a.abs_diff(b)))
+        .sum();
+    assert!(difference < got.len() as u32 / 100, "{difference}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

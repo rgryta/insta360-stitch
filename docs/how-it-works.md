@@ -18,7 +18,9 @@ Insta360 Studio.
    - A video shows only a part of the calibration frame (field 27: 5312 of 5376 pixels). The
      library moves the lens centers for this crop.
 
-   Then the library scales the calibration to the size of the lens image. A file without v6 uses
+   Then the library scales the calibration to the size of the lens image. If ffmpeg makes the lens
+   streams smaller before the stitch (a small `--width`), the library scales the model of the full
+   stream with the pixel rule of ffmpeg: position u goes to (u + 0.5) k - 0.5. A file without v6 uses
    the first calibration (field 5): the radius, the center and the rotation of each lens, and a
    polynomial for the lens type.
 3. **Level.** The library integrates the motion sensor data. It gets the mean gravity and makes it

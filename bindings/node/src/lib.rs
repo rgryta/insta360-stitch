@@ -43,6 +43,12 @@ unsafe impl Send for Input {}
 
 impl Input {
     fn new(env: Env, buffer: JsBuffer) -> Result<Input> {
+        // Before the read: Node.js 18 ends the process if the value is not a buffer.
+        if !buffer.is_buffer()? {
+            return Err(Error::from_reason(
+                "invalid argument: the pixels must be a Buffer or a Uint8Array",
+            ));
+        }
         // SAFETY: the environment and the value are from the same call.
         let bytes = unsafe { BufferSlice::from_napi_value(env.raw(), buffer.raw())? };
         Ok(Input {
@@ -598,12 +604,34 @@ impl Denoiser {
         }))
     }
 
-    /// Frees the frames and the GPU memory now (hundreds of MB for an 8K video), not when the garbage collector runs:
-    /// it does not know the size of this memory. A later `push` or `finish` is an error. A second `close` does nothing.
+    /// Frees the frames and the GPU memory (hundreds of MB for an 8K video) without the garbage collector: it does not
+    /// know the size of this memory. The work runs on the libuv thread pool: the memory is free a moment after the
+    /// return. A later `push` or `finish` is an error. A second `close` does nothing.
     #[napi]
-    pub fn close(&self) -> Result<()> {
+    pub fn close(&self, env: Env) -> Result<()> {
         let _busy = Busy::acquire(&self.busy)?;
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let denoiser = self.inner.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if denoiser.is_some() {
+            env.spawn(FreeDenoiser(denoiser))?;
+        }
+        Ok(())
+    }
+}
+
+/// Frees a denoiser on the libuv thread pool: the release of a GPU can take 100 ms. The end of the process waits for
+/// this pool, but not for a thread of our own.
+struct FreeDenoiser(Option<core::Denoiser>);
+
+impl Task for FreeDenoiser {
+    type Output = ();
+    type JsValue = ();
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        self.0 = None;
+        Ok(())
+    }
+
+    fn resolve(&mut self, _env: Env, _output: Self::Output) -> Result<Self::JsValue> {
         Ok(())
     }
 }

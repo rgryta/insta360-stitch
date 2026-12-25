@@ -10,7 +10,8 @@ cargo test -p insta360-stitch -p insta360-stitch-cli -p insta360-stitch-jni --lo
 (cd bindings/python && uv run pytest)
 ```
 
-CI runs the same commands. It runs the Python tests on Python 3.12 and on the free-threaded Python 3.14t
+CI runs the same commands. It runs the Node.js tests on Node.js 26 (the active LTS) and 18 (the lowest version that the
+package supports). It runs the Python tests on Python 3.12 and on the free-threaded Python 3.14t
 (`uv run --python 3.14t pytest`). The video test of the CLI needs `ffmpeg`. Without it, the test does nothing.
 
 For the Kotlin and Java library (`bindings/kotlin`), install JDK 25: the Gradle daemon must run on Java 25

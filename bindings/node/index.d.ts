@@ -156,8 +156,9 @@ export declare class Denoiser {
    */
   finish(): Promise<Buffer | null>
   /**
-   * Frees the frames and the GPU memory now (hundreds of MB for an 8K video), not when the garbage collector runs:
-   * it does not know the size of this memory. A later `push` or `finish` is an error. A second `close` does nothing.
+   * Frees the frames and the GPU memory (hundreds of MB for an 8K video) without the garbage collector: it does not
+   * know the size of this memory. The work runs on the libuv thread pool: the memory is free a moment after the
+   * return. A later `push` or `finish` is an error. A second `close` does nothing.
    */
   close(): void
 }

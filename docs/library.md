@@ -49,10 +49,12 @@ have it, and Windows on ARM needs clang.
 
 The main entry points: `read_trailer` reads the trailer from a seekable source, and `Stitcher::new` makes the stitcher.
 Then use `Stitcher::photo`, `photo_into` or `photo_bands` for a photo, `Stitcher::frame_stitcher` for a stabilized
-video, and `Stitcher::video_maps` for the remap planes. `read_preview` and `preview_rgb` give the camera preview. The
-Rust library also has functions that the packages do not have: the merge of an HDR bracket (`merge_bracket`) and the
-GPS track (`gps_track`, `gpx`). See the API documentation on docs.rs. It shows only the default features. `cargo doc --open` in
-your project also shows the parts of `gpu`, `wind-filter` and `seam-model`, if your project uses these features.
+video, and `Stitcher::video_maps` for the remap planes. For these two, give the size of the lens streams in the file. If
+you scale the streams down before a stabilized stitch, also call `FrameStitcher::with_scaled_lenses` with the new size.
+`read_preview` and `preview_rgb` give the camera preview. The Rust library also has functions that the packages do not
+have: the merge of an HDR bracket (`merge_bracket`) and the GPS track (`gps_track`, `gpx`). See the API documentation on
+docs.rs. It shows only the default features. `cargo doc --open` in your project also shows the parts of `gpu`,
+`wind-filter` and `seam-model`, if your project uses these features.
 
 ## Node.js
 
@@ -81,7 +83,8 @@ const { width, height, rgb } = await file.preview();
 await sharp(rgb, { raw: { width, height, channels: 3 } }).jpeg().toFile('poster.jpg');
 ```
 
-For a video, `await file.videoMaps(lensWidth, lensHeight)` gives five planes. The default output
+For a video, `await file.videoMaps(lensWidth, lensHeight)` gives five planes. Give the size of the lens
+streams in the file, and do not scale the streams before the filter. The default output
 width is `2 * lensWidth`. Give the planes to ffmpeg as raw inputs with `FFMPEG_FILTER`. Then use
 `await addSphericalMetadata(ffmpegOutput, finalOutput)` to add the 360 video metadata. Do not use
 `-movflags +faststart` in ffmpeg, because `addSphericalMetadata` also moves the `moov` box to the
@@ -119,6 +122,7 @@ denoiser.close();
 
 A `Denoiser` holds native memory and GPU memory (hundreds of MB for an 8K video), and the garbage collector does not
 know its size: call `close()` after the last frame. After an error in the loop, close it too (`try`/`finally`).
+`close()` returns immediately. The memory is free a moment later, when a thread of the libuv pool has released it.
 
 Await each call before the next call: a call during another call is an error, because the frames have an order. Each
 call uses a thread of the libuv pool. The optional third argument is the strength (1 by default). `Denoiser.create`
@@ -177,7 +181,8 @@ while the function runs.
 
 Other members of `Insta360File`: `preview()` and `preview_size` (the small preview of the camera), `local_time`,
 `offset_state`, `is_pure_video` and `iso`. `video_maps` gives a dict with the keys `width`, `height`, `x0`, `y0`,
-`x1`, `y1` and `mask`; give the planes to ffmpeg with `FFMPEG_FILTER`. The module also has
+`x1`, `y1` and `mask`; give the planes to ffmpeg with `FFMPEG_FILTER`. Its arguments are the size of the lens
+streams in the file: do not scale the streams before the filter. The module also has
 `camera_utc_offset_minutes(local_time, utc_unix_seconds)`. A `Denoiser` has `frame_bytes`, the size of one frame.
 
 ### Denoise
@@ -220,7 +225,8 @@ denoiser = Denoiser(7680, 3840, settings=settings)
 The Kotlin Multiplatform library is `eu.gryta:insta360-stitch` on Maven Central, since version 0.0.3. It has these
 targets: the JVM (Linux, macOS and Windows, x64 and arm64), Android 16 or later (arm64-v8a, and x86_64 for the
 emulator), and iOS (devices, and the simulator on Apple silicon). For iOS, there is no Swift package: use the library
-from Kotlin. The slow operations are `suspend` functions. They run on `Dispatchers.IO`.
+from Kotlin. If your framework also shows these classes to Swift, an exception of a `suspend` function is an error
+there (`try await`). The slow operations are `suspend` functions. They run on `Dispatchers.IO`.
 
 ```kotlin
 // build.gradle.kts
@@ -265,7 +271,9 @@ The Kotlin library has no video stitcher. For a video without stabilization, dec
 `MediaCodec` and stitch them in a GLES or Vulkan shader of the app. `file.videoMaps(lensWidth, lensHeight)` gives the
 planes that `FFMPEG_FILTER` uses: for each output pixel, the pixel position in the stream of lens 0 (`x0`, `y0`) and of
 lens 1 (`x1`, `y1`), as 16-bit little-endian values (65535: outside that lens), and the blend weight of lens 0 (`mask`,
-0 to 255). Load the planes as textures once, then mix the two samples with the weight for each frame. A stabilized
+0 to 255). Load the planes as textures once, then mix the two samples with the weight for each frame. Give `videoMaps`
+the size of the lens streams in the file. The texture coordinate of a position is `(x0 + 0.5) / lensWidth`: it is
+correct also for a texture that is smaller than the stream. A stabilized
 video needs a different rotation for each frame, thus the planes do not apply to it.
 
 The planes are on the Java heap: 265 MB for an output of 7680 x 3840 (the default for an 8K video), 149 MB for
@@ -510,6 +518,11 @@ Each API has three types of error, and an internal error:
 
 Kotlin and Java also throw `IllegalStateException` for a call after `close()` and for a call to a `Denoiser` during
 another call.
+
+A value of the wrong type is an error in the calling code too. In Node.js, the call then throws immediately and gives no
+promise. If the photo or the frame is not a `Buffer` or a `Uint8Array`, the message starts with `invalid argument:`. For
+the other arguments, `error.code` tells the type, for example `NumberExpected`. Python raises `TypeError`,
+`BufferError` for an array that is not `uint8`, or `OverflowError` for a negative size or row.
 
 In Python, `UnsupportedError` is also a `ValueError`. Thus, catch `UnsupportedError` before
 `ValueError`.

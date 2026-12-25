@@ -200,7 +200,10 @@ where
     std::thread::Builder::new()
         .spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
-            let _ = sender.send(result);
+            if let Err(unsent) = sender.send(result) {
+                // Without Python, PyO3 frees a `bytes` object only at the next call into this module.
+                Python::try_attach(|_| drop(unsent));
+            }
         })
         .map_err(|error| PyOSError::new_err(format!("cannot start a worker thread: {error}")))?;
     match receiver.await {

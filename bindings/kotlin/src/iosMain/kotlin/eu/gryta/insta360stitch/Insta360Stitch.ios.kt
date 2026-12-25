@@ -15,6 +15,7 @@ import kotlinx.coroutines.IO
 import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalForeignApi::class)
+@Throws(Exception::class)
 actual suspend fun addSphericalMetadata(input: String, output: String): Unit = withContext(Dispatchers.IO) {
     checked { error -> i360_add_spherical_metadata(input, output, error) to Unit }
 }

@@ -17,7 +17,7 @@ use std::io::{Read, Seek, SeekFrom};
 use crate::error::{unsupported, Error, Result};
 use crate::math::Vec3;
 use crate::metadata::{HdrMode, HdrProcessType, MctfProcessType, OffsetState, SubMediaType};
-use crate::orientation::StillBias;
+use crate::orientation::{time_fits, StillBias};
 
 /// The number of bytes at the end of each Insta360 file that give the position of the trailer.
 pub const TAIL_LENGTH: usize = 78;
@@ -179,10 +179,10 @@ pub struct Trailer {
     /// [`Trailer::flicker_spans_ms`].
     pub flicker: Option<Vec<(f64, bool)>>,
     /// The time from the first to the last row of a frame (rolling shutter, ExtraMetadata field 25
-    /// `rolling_shutter_time`, ms). 0 if the file does not give it.
+    /// `rolling_shutter_time`, ms). 0 if the file does not give it, or if it is not from 0 to 1000 ms.
     pub rolling_shutter_ms: f64,
     /// The time from an exposure to its IMU samples (ExtraMetadata field 28 `gyro_timestamp`, ms). Insta360 adds
-    /// it to the frame times.
+    /// it to the frame times. 0 if the file does not give it, or if it is not from -1000 to 1000 ms.
     pub gyro_delay_ms: f64,
     /// The time that the camera tells to cut from the start and from the end of a video (ExtraMetadata fields 154
     /// and 155, ms). Insta360 Studio removes these frames by default. 0 if the file does not give it.
@@ -290,15 +290,18 @@ impl Trailer {
     }
 }
 
+const NO_TRAILER: &str =
+    "no Insta360 trailer at the end of the file (not a file of the camera, or a copy that did not finish)";
+
 /// Gives the total length of the trailer from the last 78 bytes of a file.
 /// This function checks the length before the reader reads that number of bytes.
 pub fn trailer_length(tail: &[u8], file_size: u64) -> Result<u64> {
     if tail.len() != TAIL_LENGTH || &tail[46..] != MAGIC {
-        return unsupported("no Insta360 trailer");
+        return unsupported(NO_TRAILER);
     }
     let length = u64::from(u32::from_le_bytes(tail[38..42].try_into().unwrap()));
     if length < TAIL_LENGTH as u64 || length > file_size {
-        return unsupported("no Insta360 trailer");
+        return unsupported(NO_TRAILER);
     }
     Ok(length)
 }
@@ -323,7 +326,7 @@ fn u32_at(bytes: &[u8], at: usize) -> u32 {
 pub fn read_trailer<R: Read + Seek>(reader: &mut R) -> Result<Trailer> {
     let size = reader.seek(SeekFrom::End(0))?;
     if size < TAIL_LENGTH as u64 {
-        return unsupported("no Insta360 trailer");
+        return unsupported(NO_TRAILER);
     }
     let tail = read_at(reader, size - TAIL_LENGTH as u64, TAIL_LENGTH)?;
     let length = trailer_length(&tail, size)?;
@@ -466,41 +469,35 @@ pub fn read_imu<R: Read + Seek>(reader: &mut R, trailer: &Trailer) -> Result<Imu
     };
     // As Insta360, the still bias comes from the samples at the sensor rate, before the averages.
     let mut still = StillBias::new();
-    let (mut warm_up, mut index, mut last_ts) = (0, 0, -1.0f64);
+    let (mut warm_up, mut index, mut last_ts) = (0, 0, f64::NEG_INFINITY);
     while index < total && warm_up < StillBias::WARM_UP {
-        let count = IMU_READ_CHUNK.min(total - index);
-        let chunk = read_at(
-            reader,
-            at + (index * IMU_SAMPLE_BYTES) as u64,
-            count * IMU_SAMPLE_BYTES,
-        )?;
-        for sample in chunk.as_chunks::<IMU_SAMPLE_BYTES>().0 {
-            if warm_up < StillBias::WARM_UP && usable_sample(sample, &mut last_ts) {
+        for (sample, next) in &read_imu_chunk(reader, at, index, total)? {
+            if warm_up < StillBias::WARM_UP && usable_sample(sample, *next, &mut last_ts) {
                 still.process(&gyro_rate(sample, trailer.gyro_range));
                 warm_up += 1;
             }
         }
-        index += count;
+        index += IMU_READ_CHUNK;
     }
     let raw_per_rad = 32768.0 / trailer.gyro_range.to_radians();
-    let (mut first, mut last_ts) = (true, -1.0f64);
+    let (mut first, mut last_ts) = (true, f64::NEG_INFINITY);
     let mut group: usize = 0; // samples in each average, from the sample rate of the first chunk
     let (mut group_ts, mut raw_sum, mut in_group) = (0f64, [0f64; 6], 0usize);
     let mut remainder = [0f64; 6];
     let mut index = 0;
     while index < total {
-        let count = IMU_READ_CHUNK.min(total - index);
-        let chunk = read_at(
-            reader,
-            at + (index * IMU_SAMPLE_BYTES) as u64,
-            count * IMU_SAMPLE_BYTES,
-        )?;
-        let samples = chunk.as_chunks::<IMU_SAMPLE_BYTES>().0;
+        let samples = read_imu_chunk(reader, at, index, total)?;
         if group == 0 {
-            let first = u64::from_le_bytes(samples[0][..8].try_into().unwrap()) as f64;
-            let last =
-                u64::from_le_bytes(samples[samples.len() - 1][..8].try_into().unwrap()) as f64;
-            let rate = (samples.len() - 1) as f64 / ((last - first) / 1e6);
+            // A wrong time at an end of the chunk would give a wrong rate.
+            let (mut start, mut last, mut count) = (None, f64::NEG_INFINITY, 0usize);
+            for (sample, next) in &samples {
+                if time_fits(sample_time(sample), *next, &mut last) {
+                    start.get_or_insert(last);
+                    count += 1;
+                }
+            }
+            let span = last - start.unwrap_or(last);
+            let rate = count.saturating_sub(1) as f64 / (span / 1e6);
             group = if rate.is_finite() && rate > IMU_FULL_MAX_RATE_HZ {
                 // The tolerance keeps exactly 1000 Hz at groups of 4, not 5.
                 (rate / IMU_FULL_MAX_RATE_HZ - 1e-3).ceil() as usize
@@ -508,13 +505,13 @@ pub fn read_imu<R: Read + Seek>(reader: &mut R, trailer: &Trailer) -> Result<Imu
                 1
             };
         }
-        for sample in samples {
+        for (sample, next) in &samples {
             // As Insta360 (`PrecomputeStabilization::ConverToInsGyroData`), the stream does not get a sample at
             // the end of a range or with an earlier time.
-            if !usable_sample(sample, &mut last_ts) {
+            if !usable_sample(sample, *next, &mut last_ts) {
                 continue;
             }
-            group_ts = u64::from_le_bytes(sample[..8].try_into().unwrap()) as f64;
+            group_ts = sample_time(sample);
             // Each sample after the first loses the bias of the statistic after that sample.
             let mut bias = [0.0; 3];
             if !first {
@@ -536,7 +533,7 @@ pub fn read_imu<R: Read + Seek>(reader: &mut R, trailer: &Trailer) -> Result<Imu
                 (raw_sum, in_group) = ([0.0; 6], 0);
             }
         }
-        index += count;
+        index += IMU_READ_CHUNK;
     }
     if in_group > 0 {
         push_average(&mut imu, group_ts, &raw_sum, in_group, &mut remainder);
@@ -544,17 +541,42 @@ pub fn read_imu<R: Read + Seek>(reader: &mut R, trailer: &Trailer) -> Result<Imu
     Ok(imu)
 }
 
-/// Gives `true` for a sample that the levelling uses: no channel at the end of its range (raw 0), and a time
-/// after the times of all earlier samples. `last_ts` is the latest time so far.
-fn usable_sample(sample: &[u8; IMU_SAMPLE_BYTES], last_ts: &mut f64) -> bool {
-    let ts = u64::from_le_bytes(sample[..8].try_into().unwrap()) as f64;
-    let usable = (0..6).all(|k| u16_at(sample, 8 + k * 2) != 0) && ts > *last_ts;
-    *last_ts = last_ts.max(ts);
-    usable
+type ImuSample = [u8; IMU_SAMPLE_BYTES];
+
+/// Reads the samples of an IMU record (`total` samples at `at`) from `index`, at most one chunk. Each sample has the
+/// time of the sample after it, also at the end of the chunk.
+fn read_imu_chunk<R: Read + Seek>(
+    reader: &mut R,
+    at: u64,
+    index: usize,
+    total: usize,
+) -> Result<Vec<(ImuSample, Option<f64>)>> {
+    let count = (IMU_READ_CHUNK + 1).min(total - index);
+    let position = at + (index * IMU_SAMPLE_BYTES) as u64;
+    let bytes = read_at(reader, position, count * IMU_SAMPLE_BYTES)?;
+    let samples = bytes.as_chunks::<IMU_SAMPLE_BYTES>().0;
+    let next = samples.iter().skip(1).map(|s| Some(sample_time(s)));
+    Ok(samples
+        .iter()
+        .copied()
+        .zip(next.chain([None]))
+        .take(IMU_READ_CHUNK)
+        .collect())
+}
+
+fn sample_time(sample: &ImuSample) -> f64 {
+    u64::from_le_bytes(sample[..8].try_into().unwrap()) as f64
+}
+
+/// Gives `true` for a sample that the levelling uses: no channel at the end of its range (raw 0), and a time that
+/// fits (see [`time_fits`]).
+fn usable_sample(sample: &ImuSample, next_ts: Option<f64>, last_ts: &mut f64) -> bool {
+    time_fits(sample_time(sample), next_ts, last_ts)
+        && (0..6).all(|k| u16_at(sample, 8 + k * 2) != 0)
 }
 
 /// The gyroscope rate of a sample (rad/s, sensor axes).
-fn gyro_rate(sample: &[u8; IMU_SAMPLE_BYTES], gyro_range: f64) -> Vec3 {
+fn gyro_rate(sample: &ImuSample, gyro_range: f64) -> Vec3 {
     std::array::from_fn(|k| {
         (gyro_range * (f64::from(u16_at(sample, 14 + k * 2)) - 32768.0) / 32768.0).to_radians()
     })
@@ -826,10 +848,11 @@ fn read_gps<R: Read + Seek>(
                 longitude: if e[28] == b'W' { -1.0 } else { 1.0 } * f64_at(e, 20),
                 altitude_m: f64_at(e, 45),
             };
-            // A damaged entry (not a position, a time after 2106, or more than 999 ms) is not used.
+            // A damaged entry (not a position, an altitude of more than 100 km, a time after 2106, or more than
+            // 999 ms) is not used.
             let valid = fix.latitude.abs() <= 90.0
                 && fix.longitude.abs() <= 180.0
-                && fix.altitude_m.is_finite()
+                && fix.altitude_m.abs() <= 100_000.0
                 && time_s <= u64::from(u32::MAX)
                 && fix.ms <= 999;
             (time_s != 0 && e[10] == b'A' && valid).then_some(fix)
@@ -877,17 +900,15 @@ fn read_imu_window<R: Read + Seek>(
         return Ok(None);
     }
     let mut imu = Imu::default();
-    let mut limit = f64::INFINITY;
+    let (mut limit, mut last_ts) = (f64::INFINITY, f64::NEG_INFINITY);
     let mut index = 0;
-    'chunks: while index < total {
-        let count = IMU_READ_CHUNK.min(total - index);
-        let chunk = read_at(
-            reader,
-            at + (index * IMU_SAMPLE_BYTES) as u64,
-            count * IMU_SAMPLE_BYTES,
-        )?;
-        for sample in chunk.as_chunks::<IMU_SAMPLE_BYTES>().0 {
-            let ts = u64::from_le_bytes(sample[..8].try_into().unwrap()) as f64;
+    'chunks: while index < total.min(MAX_IMU_WINDOW_SAMPLES) {
+        for (sample, next) in &read_imu_chunk(reader, at, index, total)? {
+            let ts = sample_time(sample);
+            // A wrong late time would end the window.
+            if ts > last_ts && !time_fits(ts, *next, &mut last_ts) {
+                continue;
+            }
             if imu.ts.is_empty() {
                 let first_frame = first_frame_us.unwrap_or(ts);
                 limit = first_frame.clamp(ts, ts + MAX_FIRST_FRAME_DELAY_US) + IMU_WINDOW_US;
@@ -898,7 +919,7 @@ fn read_imu_window<R: Read + Seek>(
             imu.ts.push(ts);
             imu.raw.extend((0..6).map(|k| u16_at(sample, 8 + k * 2)));
         }
-        index += count;
+        index += IMU_READ_CHUNK;
     }
     Ok((!imu.is_empty()).then_some(imu))
 }
@@ -946,10 +967,11 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
             (7, Value::Varint(value)) => trailer.local_time = Some(value.to_string()),
             (24, Value::Varint(value)) => trailer.first_frame_us = Some(value as f64),
             (36, Value::Varint(value)) => trailer.gps_start_ms = Some(value),
-            (25, Value::Fixed64(value)) if value.is_finite() && value >= 0.0 => {
+            // The X5 writes 1.4 to 27.7 ms and 1.6 ms. A damaged value would turn the frames by a wrong angle.
+            (25, Value::Fixed64(value)) if (0.0..=1000.0).contains(&value) => {
                 trailer.rolling_shutter_ms = value
             }
-            (28, Value::Fixed64(value)) if value.is_finite() => trailer.gyro_delay_ms = value,
+            (28, Value::Fixed64(value)) if value.abs() <= 1000.0 => trailer.gyro_delay_ms = value,
             (68, Value::Varint(value)) => trailer.offset_state = value.into(),
             (74, Value::Varint(value)) => trailer.hdr_process_type = Some(value.into()),
             (97, Value::Varint(value)) => trailer.hdr_mode = Some(value.into()),
@@ -1212,6 +1234,8 @@ mod tests {
             gps_entry(1_764_578_487, b'A', 1.0, b'N', 1e300, b'E', 0.0),
             gps_entry(1_764_578_488, b'A', 91.0, b'N', 1.0, b'E', 0.0),
             gps_entry(1_764_578_489, b'A', 1.0, b'N', 1.0, b'E', f64::INFINITY),
+            gps_entry(1_764_578_489, b'A', 1.0, b'N', 1.0, b'E', 1e308),
+            gps_entry(1_764_578_489, b'A', 1.0, b'N', 1.0, b'E', -100_001.0),
             gps_entry(1 << 40, b'A', 1.0, b'N', 1.0, b'E', 0.0),
             gps_entry(0, b'A', 0.0, b'N', 0.0, b'E', 0.0),
             // A millisecond value of more than 999 would put the fix seconds later in the track.
