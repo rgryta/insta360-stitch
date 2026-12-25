@@ -268,3 +268,93 @@ fn a_wrong_seam_model_stops_the_command_before_it_reads_the_video() {
     assert!(!dir.join("out.mp4").exists());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The first frame of the video stream `map` of `input`, as RGB.
+fn first_frame(input: &Path, map: &str) -> Vec<u8> {
+    let out = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(input)
+        .args(["-map", map, "-frames:v", "1"])
+        .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    out.stdout
+}
+
+#[test]
+fn the_ffmpeg_filter_of_the_library_takes_each_pixel_from_the_lens_of_its_map() {
+    if !has("ffmpeg") || !has("ffprobe") {
+        eprintln!("no ffmpeg: the test did not run");
+        return;
+    }
+    let (dir, input) = synthetic_insv("filter", false);
+    let trailer = insta360_stitch::read_trailer(&mut std::fs::File::open(&input).unwrap()).unwrap();
+    let maps = insta360_stitch::Stitcher::new(trailer)
+        .video_maps(64, 64, None)
+        .unwrap();
+    let (width, height) = (maps.width, maps.height);
+    // The first video stream of the file is lens 1.
+    let lenses = [first_frame(&input, "0:v:1"), first_frame(&input, "0:v:0")];
+    let pixel = |lens: usize, at: usize| -> [f32; 3] {
+        let (x, y) = (maps.x[lens][at] as usize, maps.y[lens][at] as usize);
+        match x < 64 && y < 64 {
+            true => std::array::from_fn(|c| f32::from(lenses[lens][(y * 64 + x) * 3 + c])),
+            false => [0.0; 3],
+        }
+    };
+    let want: Vec<f32> = (0..width * height)
+        .flat_map(|at| {
+            let weight = f32::from(maps.mask[at]) / 255.0;
+            let (front, back) = (pixel(0, at), pixel(1, at));
+            std::array::from_fn::<f32, 3, _>(|c| front[c] * weight + back[c] * (1.0 - weight))
+        })
+        .collect();
+
+    let (planes, mask) = maps.into_le_bytes();
+    let mut ffmpeg = Command::new("ffmpeg");
+    ffmpeg.args(["-v", "error", "-y", "-i"]).arg(&input);
+    let size = format!("{width}x{height}");
+    for (name, format, plane) in [
+        ("x0", "gray16le", &planes[0]),
+        ("y0", "gray16le", &planes[1]),
+        ("x1", "gray16le", &planes[2]),
+        ("y1", "gray16le", &planes[3]),
+        ("mask", "gray", &mask),
+    ] {
+        let path = dir.join(name);
+        std::fs::write(&path, plane).unwrap();
+        ffmpeg
+            .args(["-f", "rawvideo", "-pix_fmt", format, "-s", &size, "-i"])
+            .arg(path);
+    }
+    let stitched = dir.join("filter.mp4");
+    let status = ffmpeg
+        .args(["-filter_complex", insta360_stitch::FFMPEG_FILTER])
+        .args([
+            "-map",
+            "[out]",
+            "-frames:v",
+            "1",
+            "-c:v",
+            "libx264",
+            "-qp",
+            "0",
+        ])
+        .arg(&stitched)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let got = first_frame(&stitched, "0:v:0");
+    assert_eq!(got.len(), want.len());
+    let difference: f32 = got
+        .iter()
+        .zip(&want)
+        .map(|(&got, want)| (f32::from(got) - want).abs())
+        .sum::<f32>()
+        / got.len() as f32;
+    // The colour data of the video has half the size: the picture is near (10 levels), not equal. With the lenses
+    // exchanged, the difference is more than 100 levels.
+    assert!(difference < 40.0, "{difference}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
