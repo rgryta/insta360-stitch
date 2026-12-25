@@ -176,7 +176,8 @@ class Denoiser:
         """The async form of ``push``. The event loop does not wait while the frame is filtered. At the end, the copy of
         the frame into Python stops it (approximately 17 ms for a frame of 7680 x 3840).
 
-        Do not change ``frame`` until it is complete.
+        Do not change ``frame`` until it is complete. If you cancel the call, its filtered frame is lost: do not use
+        this denoiser again.
         """
     def finish(self) -> bytes | None:
         """Gives the next filtered frame after the last frame has been pushed, or ``None`` when there is none.
