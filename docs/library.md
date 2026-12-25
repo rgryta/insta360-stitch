@@ -116,6 +116,7 @@ denoiser.close();
 
 A `Denoiser` holds native memory and GPU memory (hundreds of MB for an 8K video), and the garbage collector does not
 know its size: call `close()` after the last frame. After an error in the loop, close it too (`try`/`finally`).
+`close()` returns immediately. The memory is free a moment later, when a thread of the libuv pool has released it.
 
 Await each call before the next call: a call during another call is an error, because the frames have an order. Each
 call uses a thread of the libuv pool. The optional third argument is the strength (1 by default). `Denoiser.create`
@@ -494,6 +495,11 @@ Kotlin and Java also throw `IllegalStateException` for a call after `close()` an
 another call.
 
 In Python, `UnsupportedError` is also a `ValueError`. Thus, catch `UnsupportedError` before
+A value of the wrong type is an error in the calling code too. In Node.js, the call then throws immediately and gives no
+promise. If the photo or the frame is not a `Buffer` or a `Uint8Array`, the message starts with `invalid argument:`. For
+the other arguments, `error.code` tells the type, for example `NumberExpected`. Python raises `TypeError`,
+`BufferError` for an array that is not `uint8`, or `OverflowError` for a negative size or row.
+
 `ValueError`.
 
 Use only complete files. If a copy operation did not finish, the end of the file is not there.
