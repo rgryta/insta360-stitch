@@ -140,24 +140,28 @@ fn finds_video_records_through_the_directory_table() {
 
 #[test]
 fn reads_the_nv12_preview_only_on_request() {
-    let mut header = Vec::new();
-    for value in [1u32, 46, 1, 0, 2, 2] {
-        header.extend(value.to_le_bytes());
-    }
-    header.resize(40, 0);
+    let rgb = |nv12: [u8; 6]| {
+        let mut header = Vec::new();
+        for value in [1u32, 46, 1, 0, 2, 2] {
+            header.extend(value.to_le_bytes());
+        }
+        header.resize(40, 0);
+        let preview = [header, nv12.to_vec()].concat();
+        let bytes = trailer(&[
+            record(0x200, &preview),
+            metadata(&[field_bytes(5, OFFSET.as_bytes())]),
+        ]);
+        let t = parse_trailer(&bytes).unwrap();
+        assert_eq!(t.preview_size(), Some((2, 2)));
+        preview_rgb(&read_preview(&mut Cursor::new(&bytes), &t).unwrap())
+    };
     // A 2x2 image: black, white, mid gray, mid gray, with one neutral chroma pair.
-    let preview = [header, vec![16, 235, 126, 126, 128, 128]].concat();
-    let bytes = trailer(&[
-        record(0x200, &preview),
-        metadata(&[field_bytes(5, OFFSET.as_bytes())]),
-    ]);
-    let t = parse_trailer(&bytes).unwrap();
-    assert_eq!(t.preview_size(), Some((2, 2)));
-    let p = read_preview(&mut Cursor::new(&bytes), &t).unwrap();
     assert_eq!(
-        preview_rgb(&p),
+        rgb([16, 235, 126, 126, 128, 128]),
         vec![0, 0, 0, 255, 255, 255, 128, 128, 128, 128, 128, 128]
     );
+    // The red of BT.601: the U value comes first in the chroma pair.
+    assert_eq!(rgb([81, 81, 81, 81, 90, 240]), [254, 0, 0].repeat(4));
 }
 
 #[test]
