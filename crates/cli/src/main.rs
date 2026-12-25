@@ -2911,6 +2911,92 @@ mod tests {
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
+    /// The synthetic photo with other pixels (`change` gives each value), an EXIF segment and other gravity.
+    fn photo_file_with(
+        path: &Path,
+        change: impl Fn(u8) -> u8,
+        exif: Option<&[u8]>,
+        gravity_on_x: bool,
+    ) {
+        let fixture = include_bytes!("../../../tests/fixtures/synthetic_x5.insp");
+        let tail = &fixture[fixture.len() - insta360_stitch::TAIL_LENGTH..];
+        let trailer = insta360_stitch::trailer_length(tail, fixture.len() as u64).unwrap() as usize;
+        let (jpeg, trailer) = fixture.split_at(fixture.len() - trailer);
+        let decoded = image::load_from_memory(jpeg).unwrap().into_rgb8();
+        let pixels: Vec<u8> = decoded.as_raw().iter().map(|&v| change(v)).collect();
+        let mut encoded = Vec::new();
+        Encoder::new(&mut encoded, 95)
+            .encode(
+                &pixels,
+                decoded.width() as u16,
+                decoded.height() as u16,
+                ColorType::Rgb,
+            )
+            .unwrap();
+        let mut file = encoded[..2].to_vec();
+        if let Some(exif) = exif {
+            file.extend([0xff, 0xe1]);
+            file.extend(((exif.len() + 2) as u16).to_be_bytes());
+            file.extend(exif);
+        }
+        file.extend(&encoded[2..]);
+        let mut trailer = trailer.to_vec();
+        if gravity_on_x {
+            // The two IMU samples of the fixture have 1 g on the z axis: time (8 bytes), then x, y and z.
+            let first = 1_000_000u64.to_le_bytes();
+            let at = trailer.windows(8).position(|w| w == first).unwrap();
+            for sample in [at, at + 20] {
+                trailer[sample + 8..][..2].copy_from_slice(&(32768u16 - 1024).to_le_bytes());
+                trailer[sample + 12..][..2].copy_from_slice(&32768u16.to_le_bytes());
+            }
+        }
+        file.extend(trailer);
+        std::fs::write(path, file).unwrap();
+    }
+
+    #[test]
+    fn a_bracket_gives_the_merged_photo_and_not_one_of_its_exposures() {
+        let folder = test_folder("bracket-merge");
+        let exposures = ["dark.insp", "middle.insp", "light.insp"].map(|name| folder.join(name));
+        photo_file_with(&exposures[0], |v| v / 4, None, false);
+        photo_file_with(&exposures[1], |v| v, None, false);
+        photo_file_with(&exposures[2], |v| v / 2 + 128, None, false);
+        let stitched = |input: &Path, others: &[PathBuf]| {
+            let out = folder.join("out.jpg");
+            photo(input, &out, 95, None, others, GpuMode::Off).unwrap();
+            std::fs::read(&out).unwrap()
+        };
+        let merged = stitched(&exposures[1], &[exposures[0].clone(), exposures[2].clone()]);
+        for exposure in &exposures {
+            assert!(merged != stitched(exposure, &[]), "{}", exposure.display());
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn the_output_photo_keeps_the_exif_of_the_input() {
+        let folder = test_folder("photo-exif");
+        let (input, out) = (folder.join("IMG_1.insp"), folder.join("out.jpg"));
+        // A TIFF header with an empty directory.
+        let exif: &[u8] = b"Exif\0\0MM\0*\0\0\0\x08\0\0\0\0\0\0";
+        photo_file_with(&input, |v| v, Some(exif), false);
+        assert_eq!(exif_segment(open(&input).unwrap()), Some(exif.to_vec()));
+        photo(&input, &out, 95, None, &[], GpuMode::Off).unwrap();
+        assert_eq!(exif_segment(open(&out).unwrap()), Some(exif.to_vec()));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn the_denoise_strength_multiplies_the_knee_and_the_limit() {
+        let fixture = include_bytes!("../../../tests/fixtures/synthetic_x5.insp");
+        let trailer = read_trailer(&mut std::io::Cursor::new(&fixture[..])).unwrap();
+        let usual = denoise_settings_for(None, &trailer, 3840, 30.0);
+        let half = denoise_settings_for(Some(0.5), &trailer, 3840, 30.0);
+        assert!(usual.limit >= 2 && usual.knee > 0.0);
+        assert_eq!(half.knee, usual.knee * 0.5);
+        assert_eq!(half.limit, (usual.limit as f32 * 0.5).round() as i32);
+    }
+
     #[test]
     fn a_damaged_photo_is_stitched_and_gives_an_error() {
         let folder = test_folder("damaged-photo");
@@ -2991,6 +3077,19 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("--level-from"), "{error}");
+        // A reference photo of a camera on its side gives a different level, thus a different picture.
+        let (on_its_side, tilted) = (folder.join("IMG_2.insp"), folder.join("tilted.jpg"));
+        photo_file_with(&on_its_side, |v| v, None, true);
+        photo(
+            &photo_file,
+            &tilted,
+            95,
+            Some(&on_its_side),
+            &[],
+            GpuMode::Auto,
+        )
+        .unwrap();
+        assert!(std::fs::read(&plain).unwrap() != std::fs::read(&tilted).unwrap());
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

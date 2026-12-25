@@ -517,6 +517,16 @@ impl Gpu {
 mod tests {
     use super::*;
 
+    /// An 11K frame has more work groups than one dimension of a dispatch can take.
+    #[test]
+    fn a_dispatch_has_all_the_groups_also_when_one_dimension_cannot_take_them() {
+        for groups in [1, 65535, 65536, 70000, 200000] {
+            let (x, y) = spread(groups);
+            assert!(x <= 65535 && y <= 65535, "{groups}");
+            assert!(x as usize * y as usize >= groups, "{groups}");
+        }
+    }
+
     #[test]
     fn the_thresholds_give_the_limit_of_each_sad() {
         for cap in [1.0, 300.0, 2304.0, 9000.5, 64000.0, 300000.0] {

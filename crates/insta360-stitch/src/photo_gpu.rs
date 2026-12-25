@@ -562,6 +562,43 @@ mod tests {
     }
 
     #[test]
+    fn a_photo_that_is_uploaded_in_two_parts_is_near_the_stitch_on_the_processor() {
+        let (width, height) = (2608, 1304);
+        assert!(upload_rows(height * 3) < height);
+        let data: Vec<u8> = (0..width * height)
+            .flat_map(|i| {
+                let (x, y) = ((i % width) as f32, (i / width) as f32);
+                let base = 120.0 + 60.0 * (x * 0.05).sin() * (y * 0.07).cos();
+                [base, base * 0.8, 255.0 - base].map(|v| v as u8)
+            })
+            .collect();
+        let source = Image {
+            width,
+            height,
+            channels: 3,
+            data: &data,
+        };
+        let Ok(gpu) = GpuStitcher::with(true) else {
+            eprintln!("no GPU: the test of the upload in parts did not run");
+            return;
+        };
+        let bytes = trailer(&[metadata(&[field_bytes(5, OFFSET.as_bytes())])]);
+        let model = LensModel::new(
+            &crate::parse_trailer(&bytes).unwrap(),
+            height,
+            crate::math::IDENTITY,
+        )
+        .unwrap();
+        let seam = PhotoSeam::new(&source, &model).unwrap();
+        let (mut cpu, mut on_gpu) = (vec![0u8; data.len()], vec![0u8; data.len()]);
+        stitch_photo_band_with(&source, &model, &seam, 0, &mut cpu).unwrap();
+        let mut photo = gpu.upload(&source, &model, &seam).unwrap();
+        photo.stitch_band(0, &mut on_gpu).unwrap();
+        let max = cpu.iter().zip(&on_gpu).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(max <= Some(2), "max difference {max:?}");
+    }
+
+    #[test]
     fn each_part_of_the_upload_starts_at_a_multiple_of_4_bytes() {
         // A height of 1202: 1163 rows of 3606 bytes in each 4 MiB part.
         for h in [1202, 1203, 5952, 2976] {

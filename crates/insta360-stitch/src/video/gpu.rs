@@ -458,6 +458,13 @@ mod tests {
 
     #[test]
     fn the_gpu_stitch_is_near_the_stitch_on_the_processor() {
+        // A grid point for each pixel, then for each second pixel: there, the shader interpolates between the points.
+        for (size, width) in [(512, 1024), (960, 1920)] {
+            gpu_near_the_processor(size, width);
+        }
+    }
+
+    fn gpu_near_the_processor(size: usize, width: usize) {
         // The first calibration (polynomial) and v6 (MEI projection), a frame with texture in all planes, a rolling
         // shutter, the seam flow and gains that are not flat: all parts of the shader have work.
         let first = trailer(&[metadata(&[field_bytes(5, OFFSET.as_bytes())])]);
@@ -466,7 +473,6 @@ mod tests {
             common::field_varint(68, 5),
             field_bytes(111, OFFSET_V6.as_bytes()),
         ])]);
-        let (size, width) = (512, 1024);
         let mut state = 11u32;
         let mut noise = || {
             state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);

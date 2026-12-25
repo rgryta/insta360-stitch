@@ -1,4 +1,6 @@
-use insta360_stitch::{video_sample_times, write_spherical_mp4, write_spherical_mp4_file, Error};
+use insta360_stitch::{
+    check_different_files, video_sample_times, write_spherical_mp4, write_spherical_mp4_file, Error,
+};
 use std::io::Cursor;
 
 fn make_box(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
@@ -104,6 +106,9 @@ fn adds_360_metadata_and_moves_moov_before_the_media_data() {
     let mp4a = out.windows(4).position(|w| w == b"mp4a").unwrap();
     let sv3d = out.windows(4).position(|w| w == b"sv3d").unwrap();
     assert!(avc1 < sv3d && sv3d < mp4a);
+    // The stereo mode of the V2 boxes is mono (0): 1 is a 3D video, top and bottom.
+    let st3d = out.windows(4).position(|w| w == b"st3d").unwrap();
+    assert_eq!(out[st3d + 4..st3d + 9], [0; 5]);
 
     // A second run does not add the metadata again.
     let mut again = Vec::new();
@@ -273,6 +278,21 @@ fn writes_the_real_size_of_a_tagged_moov_with_size_zero() {
     let size = u32::from_be_bytes(out[ftyp.len()..ftyp.len() + 4].try_into().unwrap());
     assert_eq!(size as usize, moov_len);
     assert_eq!(out, tagged);
+}
+
+#[test]
+fn the_same_file_with_a_different_path_text_is_refused() {
+    let folder = std::env::temp_dir().join(format!("insta360-mp4-same-{}", std::process::id()));
+    std::fs::create_dir_all(folder.join("sub")).unwrap();
+    let file = folder.join("clip.mp4");
+    std::fs::write(&file, b"a recording").unwrap();
+    let same = folder.join("sub").join("..").join("clip.mp4");
+    assert!(matches!(
+        check_different_files(&file, &same),
+        Err(Error::InvalidArgument(_))
+    ));
+    check_different_files(&file, &folder.join("other.mp4")).unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 #[test]

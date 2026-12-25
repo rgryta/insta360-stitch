@@ -140,24 +140,28 @@ fn finds_video_records_through_the_directory_table() {
 
 #[test]
 fn reads_the_nv12_preview_only_on_request() {
-    let mut header = Vec::new();
-    for value in [1u32, 46, 1, 0, 2, 2] {
-        header.extend(value.to_le_bytes());
-    }
-    header.resize(40, 0);
+    let rgb = |nv12: [u8; 6]| {
+        let mut header = Vec::new();
+        for value in [1u32, 46, 1, 0, 2, 2] {
+            header.extend(value.to_le_bytes());
+        }
+        header.resize(40, 0);
+        let preview = [header, nv12.to_vec()].concat();
+        let bytes = trailer(&[
+            record(0x200, &preview),
+            metadata(&[field_bytes(5, OFFSET.as_bytes())]),
+        ]);
+        let t = parse_trailer(&bytes).unwrap();
+        assert_eq!(t.preview_size(), Some((2, 2)));
+        preview_rgb(&read_preview(&mut Cursor::new(&bytes), &t).unwrap())
+    };
     // A 2x2 image: black, white, mid gray, mid gray, with one neutral chroma pair.
-    let preview = [header, vec![16, 235, 126, 126, 128, 128]].concat();
-    let bytes = trailer(&[
-        record(0x200, &preview),
-        metadata(&[field_bytes(5, OFFSET.as_bytes())]),
-    ]);
-    let t = parse_trailer(&bytes).unwrap();
-    assert_eq!(t.preview_size(), Some((2, 2)));
-    let p = read_preview(&mut Cursor::new(&bytes), &t).unwrap();
     assert_eq!(
-        preview_rgb(&p),
+        rgb([16, 235, 126, 126, 128, 128]),
         vec![0, 0, 0, 255, 255, 255, 128, 128, 128, 128, 128, 128]
     );
+    // The red of BT.601: the U value comes first in the chroma pair.
+    assert_eq!(rgb([81, 81, 81, 81, 90, 240]), [254, 0, 0].repeat(4));
 }
 
 #[test]
@@ -962,6 +966,28 @@ fn a_camera_with_gravity_along_a_sensor_axis_gets_an_axis_aligned_level() {
         let det = a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
             + a[2] * (b[0] * c[1] - b[1] * c[0]);
         assert!((det - 1.0).abs() < 1e-9, "{gravity:?}: {level:?}");
+    }
+}
+
+#[test]
+fn a_still_camera_gets_the_same_vertical_from_the_first_sample_and_from_the_full_motion_data() {
+    // With the time of the first frame, the level comes from all the samples. They are all equal here. The two
+    // levels can have a different view direction, thus the test compares only the vertical (the y axis of the output).
+    for gravity in [[0, -1024, 0], [1024, 0, 0], [-1024, 0, 0], [600, -700, 300]] {
+        let level = |fields: &[Vec<u8>]| {
+            let bytes = trailer(&[
+                record(0x300, &imu_samples(400, 1000, gravity, 1_000_000)),
+                metadata(&[&[field_bytes(5, OFFSET.as_bytes())], fields].concat()),
+            ]);
+            orientation(&parse_trailer(&bytes).unwrap()).unwrap()
+        };
+        let (first, full) = (level(&[]), level(&[field_varint(24, 1_200_000)]));
+        for (a, b) in first.iter().zip(&full) {
+            assert!(
+                (a[1] - b[1]).abs() < 1e-6,
+                "{gravity:?}: {first:?} {full:?}"
+            );
+        }
     }
 }
 

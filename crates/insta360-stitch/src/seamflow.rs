@@ -1214,6 +1214,43 @@ mod tests {
         check(&mixed.r2l.1, [2.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
     }
 
+    #[test]
+    fn each_flow_direction_finds_a_large_move_only_to_its_own_side() {
+        let model = x5_like(1000.0).with_blend(1000.0, true);
+        let strips = Strips::new(&model, 1000.0, Geometry::DIS).unwrap();
+        // A picture without a period, moved by `dx` render pixels (3 for each strip pixel) along the strip columns.
+        let picture = |dx: f32| -> Vec<u8> {
+            (0..RENDER_COLS * RENDER_ROWS)
+                .map(|k| {
+                    let (x, y) = ((k % RENDER_COLS) as f32 + dx, (k / RENDER_COLS) as f32);
+                    let value = 45.0 * (x * 0.055 + y * 0.011).sin()
+                        + 35.0 * (x * 0.031 - y * 0.023).cos()
+                        + 25.0 * (x * 0.083 + y * 0.047).sin();
+                    (128.0 + value) as u8
+                })
+                .collect()
+        };
+        let mean = |plane: &Plane<f32>| {
+            let inside = |k: &usize| strips.mask.data[*k] != 0;
+            let sum: f32 = (0..plane.data.len())
+                .filter(inside)
+                .map(|k| plane.data[k])
+                .sum();
+            sum / (0..plane.data.len()).filter(inside).count() as f32
+        };
+        // A move of 7 strip pixels to the side of each direction (limit 60) is found.
+        let flows = strips.flows(&[picture(0.0), picture(21.0)]);
+        let (l2r, r2l) = (mean(&flows.l2r.0), mean(&flows.r2l.0));
+        assert!(
+            (l2r + 7.0).abs() < 0.5 && (r2l - 7.0).abs() < 0.5,
+            "{l2r} {r2l}"
+        );
+        // To the other side, the limit is 4 strip pixels: the flow does not get to the move.
+        let flows = strips.flows(&[picture(0.0), picture(-21.0)]);
+        let (l2r, r2l) = (mean(&flows.l2r.0), mean(&flows.r2l.0));
+        assert!(l2r < 6.0 && r2l > -6.0, "{l2r} {r2l}");
+    }
+
     #[cfg(feature = "seam-model")]
     #[test]
     fn the_dis_flow_has_the_same_strip_mask_in_the_two_geometries() {
