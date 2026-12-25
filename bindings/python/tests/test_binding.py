@@ -2,6 +2,8 @@ import asyncio
 import gc
 import os
 import struct
+import time
+import tracemalloc
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -127,6 +129,9 @@ def test_gives_the_denoise_setting_of_studio_and_the_denoiser_takes_it(tmp_path)
     assert (denoiser.gpu is None) != (denoiser.gpu_reason is None), (denoiser.gpu, denoiser.gpu_reason)
     with pytest.raises(ValueError):
         Denoiser(128, 96, 1.0, (0.0, 4))
+    for limit in (0, -4):
+        with pytest.raises(ValueError):
+            Denoiser(128, 96, 1.0, (9.0, limit))
     off = Denoiser(128, 96, gpu="off")
     assert off.gpu is None and off.gpu_reason == "the GPU is off (gpu option)"
     with pytest.raises(ValueError):
@@ -319,6 +324,31 @@ def test_a_cancelled_async_stitch_keeps_its_output_until_the_worker_stops(synthe
         return await file.stitch_photo_async(pattern, 64, 32)
 
     assert asyncio.run(main()) == file.stitch_photo(pattern, 64, 32)
+
+
+def test_a_cancelled_async_stitch_frees_its_output_without_a_later_call(synthetic_x5):
+    file = Insta360File(synthetic_x5, gpu="off")
+    large = bytes(4096 * 2048 * 3)
+
+    async def main():
+        task = asyncio.create_task(file.stitch_photo_async(large, 4096, 2048))
+        await asyncio.sleep(0)
+        # The output is there: the check below can see it.
+        assert tracemalloc.get_traced_memory()[0] > len(large) / 2
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        # No call into the module here: such a call also frees the output.
+        end = time.monotonic() + 20
+        while (left := tracemalloc.get_traced_memory()[0]) > len(large) / 2 and time.monotonic() < end:
+            await asyncio.sleep(0.05)
+        assert left < len(large) / 2, f"{left} bytes are left"
+
+    tracemalloc.start()
+    try:
+        asyncio.run(main())
+    finally:
+        tracemalloc.stop()
 
 
 def test_reads_the_preview_with_the_sync_and_the_async_form(tmp_path):

@@ -226,45 +226,23 @@ impl Handle {
         Ok((preview.width, preview.height, core::preview_rgb(&preview)))
     }
 
-    /// Stitches the rows `first_row` to `first_row + rows - 1` of the photo.
-    fn stitch(
-        &self,
-        raw: &[u8],
-        width: i32,
-        height: i32,
-        channels: i32,
-        first_row: i32,
-        rows: i32,
-    ) -> Result<Vec<u8>, Failure> {
-        let (source, band) = photo_band(raw, width, height, channels, first_row, rows)?;
-        Ok(self.stitcher.photo(&source, Some(band))?)
-    }
-
-    /// Stitches the full photo `raw` (`width` x `height` x `channels`) directly into `out`, which has the same size.
+    /// Stitches the rows `band` (`(first_row, rows)`) of the photo directly into `out`, which has the size of the band.
     /// There is no copy: Android gives the pixels of its bitmaps, iOS gives a pinned array.
     fn stitch_into(
         &self,
-        raw: &[u8],
-        width: usize,
-        height: usize,
-        channels: usize,
+        source: &core::Image,
+        band: (usize, usize),
         out: &mut [u8],
     ) -> Result<(), Failure> {
-        let source = core::Image {
-            width,
-            height,
-            channels,
-            data: raw,
-        };
         // A photo with a wrong size is the first error, as in the other forms.
-        let len = core::photo_len(&source, None)?;
+        let len = core::photo_len(source, Some(band))?;
         if out.len() != len {
             return Err(invalid(format!(
-                "the output has {} bytes, the photo has {len}",
+                "the output has {} bytes, the stitched rows have {len}",
                 out.len()
             )));
         }
-        Ok(self.stitcher.photo_into(&source, 0, out)?)
+        Ok(self.stitcher.photo_into(source, band.0, out)?)
     }
 
     /// Makes the remap planes. `width` is `None` for the default width.

@@ -135,7 +135,8 @@ impl DenoiseSettings {
     pub fn scaled(self, strength: f32) -> DenoiseSettings {
         DenoiseSettings {
             knee: self.knee * strength,
-            limit: ((self.limit as f32 * strength).round() as i32).max(1),
+            // At least 1, but a limit that is not valid stays not valid: `Denoiser` then gives an error.
+            limit: ((self.limit as f32 * strength).round() as i32).max(self.limit.min(1)),
         }
     }
 }
@@ -1411,6 +1412,21 @@ mod tests {
         for strength in [0.0, -1.0, f32::NAN, 17.0, 1e30] {
             assert!(Denoiser::with_strength(W, H, strength, settings).is_err());
         }
+    }
+
+    #[test]
+    fn a_limit_below_1_is_an_error_and_a_small_strength_is_not() {
+        let with = |limit, strength| {
+            let settings = DenoiseSettings { knee: KNEE, limit };
+            Denoiser::with_gpu(W, H, strength, Some(settings), GpuMode::Off)
+        };
+        for limit in [0, -1, -4, i32::MIN] {
+            for strength in [0.1, 1.0, 16.0] {
+                assert!(with(limit, strength).is_err(), "{limit} x {strength}");
+            }
+        }
+        // The strength makes the limit less than 1 level: the smallest limit stays.
+        assert_eq!(with(4, 0.01).unwrap().settings.limit, 1);
     }
 
     #[test]
