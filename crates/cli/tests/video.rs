@@ -158,18 +158,34 @@ fn a_video_to_a_link_goes_to_the_file_of_the_link() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The position in the file after the last key frame. The encoders of different systems make frames of different sizes.
+fn end_of_the_key_frames(path: &Path) -> usize {
+    let out = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "v"])
+        .args(["-show_entries", "packet=size,pos,flags", "-of", "csv=p=0"])
+        .arg(path)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    let key_frames = text.lines().filter(|line| line.contains('K'));
+    let end =
+        |line: &str| -> usize { line.split(',').map_while(|n| n.parse::<usize>().ok()).sum() };
+    key_frames.map(end).max().unwrap()
+}
+
 #[test]
 fn a_damaged_recording_gives_the_good_frames_and_an_error() {
     if !has("ffmpeg") || !has("ffprobe") {
         return;
     }
     let (dir, input) = synthetic_insv("damaged", false);
-    // Zeros in the second half of the frame data, as a part of a file that was not copied.
+    // Zeros after the key frames of the two lenses, as a part of a file that was not copied. The first frame is good, and
+    // the other five are damaged: more than two thirds.
     let mut bytes = std::fs::read(&input).unwrap();
     let original = bytes.clone();
-    let find = |name: &[u8]| bytes.windows(4).position(|w| w == name).unwrap();
-    let (start, end) = (find(b"mdat") + 4, find(b"moov") - 4);
-    bytes[(start + end) / 2..end].fill(0);
+    let start = end_of_the_key_frames(&input);
+    let end = bytes.windows(4).position(|w| w == b"moov").unwrap() - 4;
+    bytes[start..end].fill(0);
     std::fs::write(&input, bytes).unwrap();
     let output = dir.join("out.mp4");
     let out = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
@@ -186,7 +202,7 @@ fn a_damaged_recording_gives_the_good_frames_and_an_error() {
     // The video of a damaged recording does not replace the video of an earlier run. After the second damage, which is
     // small, the decoder gives all the frames.
     let mut small = original;
-    small[(start + end) / 2..][..200].fill(0);
+    small[start..][..200].fill(0);
     for (damaged, frames_left) in [(std::fs::read(&input).unwrap(), 1..6), (small, 7..8)] {
         std::fs::write(&input, damaged).unwrap();
         std::fs::write(&output, b"the video of an earlier run").unwrap();
