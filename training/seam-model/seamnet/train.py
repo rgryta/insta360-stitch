@@ -199,9 +199,9 @@ def main(argv: list[str] | None = None) -> None:
                 file.write(json.dumps(entry) + "\n")
             save(args.out / f"step-{step}.pt", model, step)
             print(json.dumps(entry), flush=True)
-    best = min(log, key=lambda entry: entry["s1"]["all"])
+    best = min(log, key=lambda entry: math.inf if entry["s1"]["all"] is None else entry["s1"]["all"])
     shutil.copyfile(args.out / f"step-{best['step']}.pt", args.out / "best.pt")
-    print(f"best: step {best['step']}, S1 all {best['s1']['all']:.3f}")
+    print(f"best: step {best['step']}, S1 all {best['s1']['all']}")
 
 
 if __name__ == "__main__":

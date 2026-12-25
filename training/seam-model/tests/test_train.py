@@ -25,6 +25,16 @@ def test_a_short_run_lowers_the_supervised_loss(tmp_path):
     assert {"best.pt", "log.jsonl", f"step-{best['step']}.pt"} <= names
 
 
+def test_a_run_whose_last_s1_is_not_a_number_keeps_the_best_step(tmp_path, monkeypatch):
+    from seamnet import train
+
+    values = iter([0.5, 0.25, float("nan")])
+    monkeypatch.setattr(train, "s1", lambda model, pairs: {"all": next(values)})
+    log = run(tmp_path, "--steps", "3", "--evaluate-every", "1")
+    assert [entry["s1"]["all"] for entry in log] == [0.5, 0.25, None]
+    assert (tmp_path / "best.pt").read_bytes() == (tmp_path / "step-2.pt").read_bytes()
+
+
 def test_a_run_with_the_same_seed_gives_the_same_log(tmp_path):
     first = run(tmp_path / "a", "--steps", "20", "--evaluate-every", "10", "--seed", "3")
     second = run(tmp_path / "b", "--steps", "20", "--evaluate-every", "10", "--seed", "3")

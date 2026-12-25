@@ -1,4 +1,6 @@
 import dataclasses
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -159,3 +161,9 @@ def test_f1_is_the_mean_change_between_frames():
     flows = constant(0.0, 0.0, n=3)
     flows[1, 0] = 2.0  # one of four planes changes by 2, two times
     assert f1(flows) == pytest.approx(0.5)
+
+
+def test_the_seam_mix_without_a_model_is_an_error_that_tells_why(tmp_path):
+    command = [sys.executable, "-m", "seamnet.measure", "--seam-mix", "--work", str(tmp_path), "a.insv"]
+    result = subprocess.run(command, capture_output=True, text=True)
+    assert result.returncode == 2 and "--seam-mix needs --model" in result.stderr
