@@ -537,4 +537,32 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn a_gpu_that_is_lost_stops_the_denoise_with_an_error() {
+        use super::super::{limits, weight_table, DenoiseSettings, Denoiser};
+        let settings = DenoiseSettings::default();
+        let table = weight_table(settings.knee);
+        let gpu = Gpu::new(64, 64, &table, limits(settings), true);
+        let Some(gpu) = crate::gpu::for_test(gpu) else {
+            return;
+        };
+        let mut denoiser = Denoiser::with_gpu(64, 64, 1.0, None, crate::GpuMode::Off).unwrap();
+        denoiser.gpu = Some(gpu);
+        let frame = vec![100u8; denoiser.frame_bytes()];
+        let mut out = Vec::new();
+        for n in 0..5 {
+            assert_eq!(
+                denoiser.push(&frame, &mut out).unwrap(),
+                n >= super::super::RADIUS
+            );
+        }
+        denoiser.gpu.as_ref().unwrap().device.destroy();
+        let error = denoiser.push(&frame, &mut out).unwrap_err();
+        assert!(matches!(error, crate::Error::Io(_)), "{error}");
+        // A frame is missing on the GPU: no call gives a frame again.
+        let error = denoiser.push(&frame, &mut out).unwrap_err();
+        assert!(matches!(error, crate::Error::InvalidArgument(_)), "{error}");
+        assert!(denoiser.finish(&mut out).is_err());
+    }
 }

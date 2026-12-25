@@ -3,23 +3,18 @@
 //! PATH.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 mod common;
-use common::has;
-#[path = "../../insta360-stitch/tests/common/mod.rs"]
-mod trailer;
+use common::trailer::skipped;
+use common::{has, trailer};
 
 const FRAMES: usize = 60;
 const SIZE: usize = 256;
 const OUT: usize = 2 * SIZE * SIZE;
 
 fn no_ffmpeg() -> bool {
-    let missing = !has("ffmpeg") || !has("ffprobe");
-    if missing {
-        eprintln!("no ffmpeg: the test did not run");
-    }
-    missing
+    !has("ffmpeg") || !has("ffprobe")
 }
 
 /// A recording of 2 s at 30 fps with audio, a key frame each 10 frames and a camera that turns with 90 degrees/s. Each
@@ -138,9 +133,16 @@ fn stitch(input: &Path, extra: &[&str]) -> (Option<String>, Vec<Vec<u8>>) {
 
 /// As `stitch`, but only with the options `options`: the denoise, the seam flow and the colour fusion stay on.
 fn stitch_with(input: &Path, options: &[&str]) -> (Option<String>, Vec<Vec<u8>>) {
+    let (run, frames) = stitch_on("off", input, options);
+    let error = (!run.status.success()).then(|| String::from_utf8_lossy(&run.stderr).into_owned());
+    (error, frames)
+}
+
+/// The run of the program with `--gpu` `gpu`, and the grey pictures of the output.
+fn stitch_on(gpu: &str, input: &Path, options: &[&str]) -> (Output, Vec<Vec<u8>>) {
     let output = input.with_file_name("out.mp4");
     let run = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
-        .args(["video", "--gpu", "off", "--crf", "0"])
+        .args(["video", "--gpu", gpu, "--crf", "0"])
         .args(["--preset", "ultrafast"])
         .args(options)
         .arg(input)
@@ -154,9 +156,7 @@ fn stitch_with(input: &Path, options: &[&str]) -> (Option<String>, Vec<Vec<u8>>)
         .args(["-pix_fmt", "gray", "pipe:1"])
         .output()
         .unwrap();
-    let error = (!run.status.success()).then(|| String::from_utf8_lossy(&run.stderr).into_owned());
-    let frames = raw.stdout.chunks(OUT).map(<[u8]>::to_vec).collect();
-    (error, frames)
+    (run, raw.stdout.chunks(OUT).map(<[u8]>::to_vec).collect())
 }
 
 /// The time in the last output of `stitch` where the tone starts.
@@ -322,10 +322,13 @@ fn the_audio_before_the_start_is_not_in_the_file() {
 
 #[test]
 fn damage_inside_the_frames_of_an_hevc_recording_is_an_error() {
+    if no_ffmpeg() {
+        return;
+    }
     // The X5 records HEVC.
-    let encoders = Command::new("ffmpeg").arg("-encoders").output();
-    let hevc = |out: std::process::Output| String::from_utf8_lossy(&out.stdout).contains("libx265");
-    if no_ffmpeg() || !encoders.is_ok_and(hevc) {
+    let encoders = Command::new("ffmpeg").arg("-encoders").output().unwrap();
+    if !String::from_utf8_lossy(&encoders.stdout).contains("libx265") {
+        skipped("INSTA360_EXPECT_FFMPEG", "no libx265 in ffmpeg");
         return;
     }
     let encoder = [
@@ -503,6 +506,77 @@ fn the_denoise_and_the_colour_fusion_are_on_without_their_options() {
         let (error, frames) = stitch_with(&input, &["--no-seam-flow", off]);
         assert_eq!((error, frames.len()), (None, FRAMES + 1), "{off}");
         assert!(frames != all, "{off}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Without a GPU that is not a processor, the program stitches both videos on the processor.
+#[test]
+fn the_video_from_the_gpu_is_near_the_video_from_the_processor() {
+    if no_ffmpeg() {
+        return;
+    }
+    // A second lens that is darker, for the colour fusion.
+    let lenses = ["setpts=N*1000", "setpts=N*1000,eq=brightness=-0.2"];
+    let (dir, input) = recording("gpu", lenses, |_| true);
+    // The seam flow takes most of the time. The tests of the library compare its frames.
+    let part = ["--end", "0.3", "--no-seam-flow"];
+    let (run, on_gpu) = stitch_on("auto", &input, &part);
+    let log = String::from_utf8_lossy(&run.stderr);
+    if log.contains("video stitch on the GPU") {
+        assert!(log.contains("denoise on the GPU"), "{log}");
+        let (error, want) = stitch_with(&input, &part);
+        assert_eq!((error, want.len()), (None, 10));
+        assert!(run.status.success(), "{log}");
+        assert_eq!(on_gpu.len(), want.len(), "{log}");
+        for (n, (a, b)) in on_gpu.iter().zip(&want).enumerate() {
+            // The stitch of the two is within 2 levels. The denoise can make the difference of some pixels larger.
+            let far = a.iter().zip(b).filter(|(a, b)| a.abs_diff(**b) > 2).count();
+            assert!(far * 1000 < OUT, "frame {n}: {far} pixels");
+        }
+    } else {
+        let line = log.lines().find(|l| l.contains("video stitch on"));
+        skipped("INSTA360_EXPECT_REAL_GPU", line.unwrap_or(&log));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn an_encoder_that_stops_in_the_middle_gives_an_error_and_keeps_the_older_video() {
+    if no_ffmpeg() {
+        return;
+    }
+    let (dir, input) = recording("encoder", ["setpts=N*1000"; 2], |_| true);
+    let output = dir.join("out.mp4");
+    std::fs::write(&output, b"the video of an earlier run").unwrap();
+    let files = || std::fs::read_dir(&dir).unwrap().count();
+    let before = files();
+    // A filter that fails after 5 frames, and an ffmpeg that ends without an error after 5 frames.
+    for (args, want) in [
+        (
+            ["-vf", "scale=w='if(gt(n,5),0/0,iw)':eval=frame"],
+            "the ffmpeg encoder exited with",
+        ),
+        (
+            ["-frames:v", "5"],
+            "the ffmpeg encoder stopped before the last frame",
+        ),
+    ] {
+        let run = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+            .args(["video", "--gpu", "off", "--no-denoise", "--no-seam-flow"])
+            .args(args.map(|arg| format!("--encoder-arg={arg}")))
+            .args([&input, &output])
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status.code(), Some(1), "{log}");
+        assert!(log.contains(want), "{log}");
+        assert_eq!(
+            std::fs::read(&output).unwrap(),
+            b"the video of an earlier run"
+        );
+        // The work folder is deleted.
+        assert_eq!(files(), before, "{log}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }

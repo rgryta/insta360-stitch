@@ -41,7 +41,6 @@ fn audio(path: &Path) -> Vec<f32> {
 #[test]
 fn a_video_stitches_with_ffmpeg_and_keeps_its_filters_with_a_filter_of_the_user() {
     if !has("ffmpeg") || !has("ffprobe") {
-        eprintln!("no ffmpeg: the test did not run");
         return;
     }
     let (dir, input) = synthetic_insv("video", false);
@@ -72,7 +71,6 @@ fn a_video_stitches_with_ffmpeg_and_keeps_its_filters_with_a_filter_of_the_user(
 #[test]
 fn a_finished_video_that_cannot_move_to_the_output_is_not_deleted() {
     if !has("ffmpeg") || !has("ffprobe") {
-        eprintln!("no ffmpeg: the test did not run");
         return;
     }
     let (dir, input) = synthetic_insv("move", false);
@@ -101,7 +99,6 @@ fn a_finished_video_that_cannot_move_to_the_output_is_not_deleted() {
 #[test]
 fn a_closed_pipe_for_the_messages_does_not_stop_a_video() {
     if !has("ffmpeg") || !has("ffprobe") {
-        eprintln!("no ffmpeg: the test did not run");
         return;
     }
     let (dir, input) = synthetic_insv("closed-pipe", false);
@@ -144,7 +141,6 @@ fn a_closed_pipe_for_the_messages_does_not_stop_a_video() {
 #[test]
 fn a_video_to_a_link_goes_to_the_file_of_the_link() {
     if !has("ffmpeg") || !has("ffprobe") {
-        eprintln!("no ffmpeg: the test did not run");
         return;
     }
     let (dir, input) = synthetic_insv("link", false);
@@ -162,19 +158,34 @@ fn a_video_to_a_link_goes_to_the_file_of_the_link() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The position in the file after the last key frame. The encoders of different systems make frames of different sizes.
+fn end_of_the_key_frames(path: &Path) -> usize {
+    let out = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "v"])
+        .args(["-show_entries", "packet=size,pos,flags", "-of", "csv=p=0"])
+        .arg(path)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    let key_frames = text.lines().filter(|line| line.contains('K'));
+    let end =
+        |line: &str| -> usize { line.split(',').map_while(|n| n.parse::<usize>().ok()).sum() };
+    key_frames.map(end).max().unwrap()
+}
+
 #[test]
 fn a_damaged_recording_gives_the_good_frames_and_an_error() {
     if !has("ffmpeg") || !has("ffprobe") {
-        eprintln!("no ffmpeg: the test did not run");
         return;
     }
     let (dir, input) = synthetic_insv("damaged", false);
-    // Zeros in the second half of the frame data, as a part of a file that was not copied.
+    // Zeros after the key frames of the two lenses, as a part of a file that was not copied. The first frame is good, and
+    // the other five are damaged: more than two thirds.
     let mut bytes = std::fs::read(&input).unwrap();
     let original = bytes.clone();
-    let find = |name: &[u8]| bytes.windows(4).position(|w| w == name).unwrap();
-    let (start, end) = (find(b"mdat") + 4, find(b"moov") - 4);
-    bytes[(start + end) / 2..end].fill(0);
+    let start = end_of_the_key_frames(&input);
+    let end = bytes.windows(4).position(|w| w == b"moov").unwrap() - 4;
+    bytes[start..end].fill(0);
     std::fs::write(&input, bytes).unwrap();
     let output = dir.join("out.mp4");
     let out = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
@@ -191,7 +202,7 @@ fn a_damaged_recording_gives_the_good_frames_and_an_error() {
     // The video of a damaged recording does not replace the video of an earlier run. After the second damage, which is
     // small, the decoder gives all the frames.
     let mut small = original;
-    small[(start + end) / 2..][..200].fill(0);
+    small[start..][..200].fill(0);
     for (damaged, frames_left) in [(std::fs::read(&input).unwrap(), 1..6), (small, 7..8)] {
         std::fs::write(&input, damaged).unwrap();
         std::fs::write(&output, b"the video of an earlier run").unwrap();
@@ -227,7 +238,6 @@ fn a_damaged_recording_gives_the_good_frames_and_an_error() {
 #[test]
 fn the_share_of_damaged_frames_does_not_stop_the_decoder() {
     if !has("ffmpeg") || !has("ffprobe") {
-        eprintln!("no ffmpeg: the test did not run");
         return;
     }
     let (dir, input) = synthetic_insv("damaged-start", false);
@@ -251,7 +261,6 @@ fn the_share_of_damaged_frames_does_not_stop_the_decoder() {
 #[test]
 fn the_wind_filter_gives_aac_stereo_audio_at_48_khz() {
     if !has("ffmpeg") || !has("ffprobe") {
-        eprintln!("no ffmpeg: the test did not run");
         return;
     }
     let (dir, input) = synthetic_insv("wind", true);
@@ -294,7 +303,6 @@ fn the_wind_filter_gives_aac_stereo_audio_at_48_khz() {
 #[test]
 fn audio_that_ffmpeg_cannot_read_gives_an_error() {
     if !has("ffmpeg") || !has("ffprobe") {
-        eprintln!("no ffmpeg: the test did not run");
         return;
     }
     let (dir, input) = synthetic_insv("audio-error", true);
@@ -329,7 +337,6 @@ const SEAM_MODELS: &str = concat!(
 #[test]
 fn a_seam_model_makes_the_seam_flow_of_the_video() {
     if !has("ffmpeg") || !has("ffprobe") {
-        eprintln!("no ffmpeg: the test did not run");
         return;
     }
     let (dir, input) = synthetic_insv("seam-model", false);
@@ -407,7 +414,6 @@ fn a_wrong_seam_model_stops_the_command_before_it_reads_the_video() {
 #[test]
 fn a_narrow_video_reads_the_scaled_lenses_at_the_correct_positions() {
     if !has("ffmpeg") || !has("ffprobe") {
-        eprintln!("no ffmpeg: the test did not run");
         return;
     }
     let (dir, input) = synthetic_insv_of("narrow", false, "256x256");
@@ -476,7 +482,6 @@ fn first_frame(input: &Path, map: &str) -> Vec<u8> {
 #[test]
 fn the_ffmpeg_filter_of_the_library_takes_each_pixel_from_the_lens_of_its_map() {
     if !has("ffmpeg") || !has("ffprobe") {
-        eprintln!("no ffmpeg: the test did not run");
         return;
     }
     let (dir, input) = synthetic_insv("filter", false);
