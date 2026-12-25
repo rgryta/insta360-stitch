@@ -1,10 +1,10 @@
 version: 2
 updates:
-  # Keeps the actions (pinned by commit SHA in the workflows) at their latest release.
+  # Keeps the actions at their latest release. The workflows pin the actions that GitHub does not own by commit SHA.
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
     ignore:
-      # The msrv job in ci.yml pins the oldest Rust that Cargo.toml (rust-version) supports. The other jobs use stable.
+      # The workflows pin a commit of its master branch, not a release. The input `toolchain` gives the Rust version.
       - dependency-name: dtolnay/rust-toolchain

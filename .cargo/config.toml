@@ -1,0 +1,3 @@
+# The Windows files contain the C runtime. Without this, they need VCRUNTIME140.dll, which is not a part of Windows.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
