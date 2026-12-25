@@ -43,11 +43,14 @@ unsafe impl Send for Input {}
 
 impl Input {
     fn new(env: Env, buffer: JsBuffer) -> Result<Input> {
+        // Before the read: Node.js 18 ends the process if the value is not a buffer.
+        if !buffer.is_buffer()? {
+            return Err(Error::from_reason(
+                "invalid argument: the pixels must be a Buffer or a Uint8Array",
+            ));
+        }
         // SAFETY: the environment and the value are from the same call.
-        let bytes =
-            unsafe { BufferSlice::from_napi_value(env.raw(), buffer.raw()) }.map_err(|_| {
-                Error::from_reason("invalid argument: the pixels must be a Buffer or a Uint8Array")
-            })?;
+        let bytes = unsafe { BufferSlice::from_napi_value(env.raw(), buffer.raw())? };
         Ok(Input {
             data: bytes.as_ptr(),
             len: bytes.len(),
