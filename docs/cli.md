@@ -87,9 +87,10 @@ the processor when there is a GPU, use `--gpu off` or set the environment variab
 value). The command releases the decoded photo when the GPU has it: if the GPU then fails, the command stops with
 the error and does not go back to the processor. Then use `--gpu off`.
 
-If a part of the picture data of the photo is damaged or not there (for example, a copy that did not finish), the
-output shows only the part that the decoder could read, and the command ends with an error. The decoder does not see
-all damage: a part that is all zeros can give a wrong picture without an error.
+If a part of the picture data of the photo is damaged or not there, the output shows only the part that the decoder
+could read, and the command ends with an error. The decoder does not see all damage: a part that is all zeros can give
+a wrong picture without an error. A copy that did not finish has no trailer at its end: the command gives an error and
+no output.
 
 ### HDR bracket (external HDR)
 
