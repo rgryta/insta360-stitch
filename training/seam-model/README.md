@@ -67,7 +67,8 @@ uv run python -m seamnet.export /root/seam/runs/synth/best.pt /root/seam/runs/sy
 uv run python -m seamnet.measure --bin insta360-stitch --work /root/seam/tmp/measure --model model.onnx clip.insv
 ```
 
-The measures:
+The measures (R1, F1 and GT1 use the flow of a network as the stitch reads it: the columns 18 to 41, repeated to the
+sides):
 
 - S1: the error of the flow on synthetic validation pairs, in input pixels. The training log has it.
 - R1: the census distance of the two belts of a clip after the flow of the library. Lower is better.
