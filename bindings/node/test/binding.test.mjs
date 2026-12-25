@@ -320,21 +320,19 @@ test('a worker does not keep the frames after the first worker ends', () => {
       require('node:v8').setFlagsFromString('--expose-gc');
       const gc = require('node:vm').runInNewContext('gc');
       const denoiser = new Denoiser(256, 128, 1, undefined, 'off');
+      // Node.js has buffers of its own: more than 3 frames in some versions.
+      const used = async () => {
+        for (let i = 0; i < 3; i++) { gc(); await new Promise((done) => setTimeout(done, 20)); }
+        return process.memoryUsage().arrayBuffers;
+      };
+      const before = await used();
       for (let i = 0; i < 20; i++) await denoiser.push(Buffer.alloc(denoiser.frameBytes));
       const again = Buffer.alloc(denoiser.frameBytes);
       const first = denoiser.push(again);
       try { denoiser.push(Buffer.alloc(denoiser.frameBytes)); } catch {}
       await first;
       denoiser.close();
-      // Node.js 26 can free a buffer later than the garbage collection. A frame that the module keeps stays for ever.
-      let left;
-      for (let i = 0; i < 100; i++) {
-        gc();
-        await new Promise((done) => setTimeout(done, 20));
-        left = Math.round(process.memoryUsage().arrayBuffers / denoiser.frameBytes);
-        if (left <= 2) break;
-      }
-      parentPort.postMessage(left);
+      parentPort.postMessage(Math.round((await used() - before) / denoiser.frameBytes));
     })();`;
   const { stdout, stderr } = spawnSync(process.execPath, ['-e', script, script, module], { encoding: 'utf8' });
   // `again` can still be there.
