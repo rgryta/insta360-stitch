@@ -365,3 +365,41 @@ test('a worker that ends during a call does not keep the output', () => {
   const outputs = Number(stdout.trim() || NaN);
   assert.ok(outputs < 3, `${outputs} of 6 outputs are left ${stderr}`);
 });
+
+// A GPU denoiser takes its memory at the start. On the processor, the memory comes with the first frame, thus this
+// check sees nothing there.
+const gpuDenoiser = (() => {
+  const denoiser = new Denoiser(WIDTH, HEIGHT);
+  const gpu = denoiser.gpu !== null;
+  denoiser.close();
+  return gpu;
+})();
+
+for (const call of ['Denoiser.create(3840, 1920)', 'new Denoiser(3840, 1920)']) {
+  test(`a worker that ends during ${call} does not keep the denoiser`, { skip: !gpuDenoiser && 'needs a GPU' }, () => {
+    const module = Object.keys(require.cache).find((path) => path.endsWith('.node'));
+    const script = `
+      const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
+      if (isMainThread) (async () => {
+        const [, script, module, call] = process.argv;
+        require(module);
+        const run = () => new Promise((done) => {
+          const worker = new Worker(script, { eval: true, workerData: { module, call } });
+          worker.on('message', () => setTimeout(() => worker.terminate(), 50)).on('exit', done);
+        });
+        await run();
+        const before = process.memoryUsage().rss;
+        for (let i = 0; i < 6; i++) await run();
+        console.log(Math.round((process.memoryUsage().rss - before) / 2 ** 20));
+      })(); else {
+        const { Denoiser } = require(workerData.module);
+        parentPort.postMessage('started');
+        eval(workerData.call);
+        setInterval(() => {}, 1000);
+      }`;
+    const { stdout, stderr } = spawnSync(process.execPath, ['-e', script, script, module, call], { encoding: 'utf8' });
+    const megabytes = Number(stdout.trim() || NaN);
+    // One denoiser of this size keeps about 230 MB, of which the process has used about 37 MB.
+    assert.ok(megabytes < 100, `${megabytes} MB are left after 6 workers ${stderr}`);
+  });
+}

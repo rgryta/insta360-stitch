@@ -355,8 +355,8 @@ impl Task for CreateDenoiser {
         })
     }
 
-    fn resolve(&mut self, _env: Env, denoiser: Self::Output) -> Result<Self::JsValue> {
-        Ok(Denoiser::of(denoiser))
+    fn resolve(&mut self, env: Env, denoiser: Self::Output) -> Result<Self::JsValue> {
+        Denoiser::of(env, denoiser)
     }
 }
 
@@ -516,15 +516,15 @@ impl Denoiser {
     /// 8K video. `strength` multiplies the knee and the limit; the default is 1. `gpu` is as in `Insta360File.open`.
     #[napi(constructor)]
     pub fn new(
+        env: Env,
         width: u32,
         height: u32,
         strength: Option<f64>,
         settings: Option<DenoiseSettings>,
         #[napi(ts_arg_type = "'auto' | 'off'")] gpu: Option<String>,
     ) -> Result<Denoiser> {
-        CreateDenoiser::new(width, height, strength, settings, gpu)
-            .compute()
-            .map(Denoiser::of)
+        let denoiser = CreateDenoiser::new(width, height, strength, settings, gpu).compute()?;
+        Denoiser::of(env, denoiser)
     }
 
     /// The async form of the constructor. The start of the GPU can take seconds; it runs on the libuv thread pool,
@@ -540,14 +540,17 @@ impl Denoiser {
         AsyncTask::new(CreateDenoiser::new(width, height, strength, settings, gpu))
     }
 
-    fn of(denoiser: core::Denoiser) -> Denoiser {
-        Denoiser {
+    fn of(env: Env, denoiser: core::Denoiser) -> Result<Denoiser> {
+        // napi-rs never frees the object of a class when the environment (a Worker) ended during the call. This call
+        // fails in that environment, thus the denoiser is freed here.
+        output_buffer(env, Vec::new())?;
+        Ok(Denoiser {
             frame_bytes: denoiser.frame_bytes() as u32,
             gpu: denoiser.gpu().map(str::to_string),
             gpu_reason: denoiser.gpu_reason().map(str::to_string),
             inner: Arc::new(Mutex::new(Some(denoiser))),
             busy: Arc::new(AtomicBool::new(false)),
-        }
+        })
     }
 
     /// The number of bytes of a frame: `width * height * 3 / 2`.
