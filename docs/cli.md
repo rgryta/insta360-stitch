@@ -86,6 +86,10 @@ the processor when there is a GPU, use `--gpu off` or set the environment variab
 value). The command releases the decoded photo when the GPU has it: if the GPU then fails, the command stops with
 the error and does not go back to the processor. Then use `--gpu off`.
 
+If a part of the picture data of the photo is damaged or not there (for example, a copy that did not finish), the
+output shows only the part that the decoder could read, and the command ends with an error. The decoder does not see
+all damage: a part that is all zeros can give a wrong picture without an error.
+
 ### HDR bracket (external HDR)
 
 An HDR bracket (AEB) is three or more photos of the same scene with different exposures, taken a few seconds apart. Each
@@ -420,8 +424,9 @@ streams, ffmpeg scales the lenses down before the stitch.
 
 The MP4 file has 360 video metadata (Google Spherical Video V1 and V2). Thus, players that read
 this metadata show the video as a sphere. The `moov` box is at the start of the file, thus a player
-can start before the full download. If the tool cannot add the metadata, it keeps the video as ffmpeg wrote it
-and shows a warning: then the `moov` box is at the end of the file. A `--bullet-time-view` video is flat: it has
+can start before the full download. If the video of ffmpeg is not an MP4 file that can have the metadata (for example,
+a fragmented MP4 from an `--encoder-arg`), the tool keeps it as ffmpeg wrote it and shows a warning: then the `moov`
+box is at the end of the file. A `--bullet-time-view` video is flat: it has
 no 360 video metadata, and its `moov` box is at the end of the file.
 
 The output keeps the global metadata of the `.insv` file, for example `creation_time`, the audio
@@ -440,10 +445,18 @@ the recording is not there (for example, a copy that did not finish), the output
 error gives the number of these frames. ffmpeg sees a missing part of a picture, but not all damage: a few wrong bytes in a
 picture of an HEVC recording can give wrong pictures without an error.
 
+The video of a damaged recording does not replace an output file that is already there from an earlier run: the new
+video stays in the temporary folder next to the output, and the error gives its path.
+
 If the camera did not write a frame, the output repeats the frame before it. This is not an error.
 
+If a read of the recording fails while ffmpeg copies or filters the audio (for example, a network drive that drops),
+the CLI ends with an error and writes no output. Try again. If the part stays unreadable, `--encoder-arg=-an` makes the
+video without audio. Audio that has wrong data, but that ffmpeg can read, is not an error.
+
 If the CLI cannot move the finished video to the output (for example, another program has the output file open), the
-video stays in the temporary folder next to the output. The error gives its path.
+video stays in the temporary folder next to the output. The error gives its path. This is also the result if the CLI
+cannot add the 360 video metadata (for example, the disk is full): the output file of an earlier run does not change.
 
 If the ffmpeg encoder or decoder stops, the CLI stops with an error that gives its exit status.
 A process that the system stopped because of too little memory gives a signal (for example

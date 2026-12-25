@@ -1,7 +1,7 @@
 //! The wind filter of `video --wind-filter`: the public DeepFilterNet3 model filters the audio of the clip.
 
 use std::fs::File;
-use std::io::BufWriter;
+use std::io::{BufRead, BufReader, BufWriter};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -46,6 +46,18 @@ pub fn filter(
     let mut decoder = decoder_command(ffmpeg, input, range)
         .spawn()
         .map_err(|e| format!("cannot start {ffmpeg}: {e}"))?;
+    let messages = BufReader::new(decoder.stderr.take().ok_or("no ffmpeg messages")?);
+    // ffmpeg ends the audio at a part of the file that it cannot read, and gives no error: only its messages tell.
+    // (With -xerror, ffmpeg 6.1 also ends the audio at a damaged packet, and gives no error.)
+    let unreadable = std::thread::spawn(move || {
+        let mut unreadable = false;
+        for line in messages.split(b'\n').map_while(|line| line.ok()) {
+            let line = String::from_utf8_lossy(&line);
+            eprintln!("{}", line.trim_end());
+            unreadable |= line.contains(": partial file") || line.contains("Error during demuxing");
+        }
+        unreadable
+    });
     let samples = match decoder
         .stdout
         .take()
@@ -62,6 +74,9 @@ pub fn filter(
     let status = decoder.wait()?;
     if !status.success() {
         return Err(format!("the ffmpeg audio decoder exited with {status}").into());
+    }
+    if unreadable.join().unwrap_or(false) {
+        return Err("ffmpeg cannot read a part of the audio of the recording".into());
     }
     if samples > 0 {
         eprintln!(
@@ -95,7 +110,8 @@ fn decoder_command(ffmpeg: &str, input: &Path, range: &[String]) -> Command {
         .arg(SAMPLE_RATE.to_string())
         .args(["-f", "f32le", "pipe:1"])
         .stdin(Stdio::null())
-        .stdout(Stdio::piped());
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     command
 }
 

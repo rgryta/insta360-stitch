@@ -86,10 +86,13 @@ fn a_finished_video_that_cannot_move_to_the_output_is_not_deleted() {
     assert!(!out.status.success());
     let kept = std::fs::read_dir(&dir)
         .unwrap()
-        .map(|entry| entry.unwrap().path().join("stitched.mp4"))
+        .map(|entry| entry.unwrap().path().join("finished.mp4"))
         .find(|path| path.exists())
         .expect("the video is deleted");
     assert_eq!(frames(&kept), 7);
+    // The video that stays has the 360 video metadata.
+    let video = std::fs::read(&kept).unwrap();
+    assert!(video.windows(4).any(|w| w == b"sv3d"));
     let error = String::from_utf8_lossy(&out.stderr);
     assert!(error.contains(&*kept.to_string_lossy()), "{error}");
     std::fs::remove_dir_all(&dir).unwrap();
@@ -126,6 +129,7 @@ fn a_damaged_recording_gives_the_good_frames_and_an_error() {
     let (dir, input) = synthetic_insv("damaged", false);
     // Zeros in the second half of the frame data, as a part of a file that was not copied.
     let mut bytes = std::fs::read(&input).unwrap();
+    let original = bytes.clone();
     let find = |name: &[u8]| bytes.windows(4).position(|w| w == name).unwrap();
     let (start, end) = (find(b"mdat") + 4, find(b"moov") - 4);
     bytes[(start + end) / 2..end].fill(0);
@@ -141,6 +145,38 @@ fn a_damaged_recording_gives_the_good_frames_and_an_error() {
     assert!(!out.status.success(), "{error}");
     assert!(error.contains("of 6 frames"), "{error}");
     assert!((1..6).contains(&frames(&output)), "{error}");
+
+    // The video of a damaged recording does not replace the video of an earlier run. After the second damage, which is
+    // small, the decoder gives all the frames.
+    let mut small = original;
+    small[(start + end) / 2..][..200].fill(0);
+    for (damaged, frames_left) in [(std::fs::read(&input).unwrap(), 1..6), (small, 7..8)] {
+        std::fs::write(&input, damaged).unwrap();
+        std::fs::write(&output, b"the video of an earlier run").unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+            .args(["video", "--gpu", "off"])
+            .arg(&input)
+            .arg(&output)
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{error}");
+        assert_eq!(
+            std::fs::read(&output).unwrap(),
+            b"the video of an earlier run"
+        );
+        // A different version of ffmpeg can stop at the small damage. Then there is no new video.
+        if frames_left.start == 1 || error.contains("of an earlier run") {
+            let kept = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().path().join("finished.mp4"))
+                .find(|path| path.exists())
+                .expect("the new video is deleted");
+            assert!(frames_left.contains(&frames(&kept)), "{error}");
+            assert!(error.contains(&*kept.to_string_lossy()), "{error}");
+            std::fs::remove_dir_all(kept.parent().unwrap()).unwrap();
+        }
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -183,6 +219,37 @@ fn the_wind_filter_gives_aac_stereo_audio_at_48_khz() {
     let square: f64 = samples.iter().map(|&s| f64::from(s).powi(2)).sum();
     let rms = (square / samples.len() as f64).sqrt();
     assert!(rms > 0.03, "{rms}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// ffmpeg ends without an error when it cannot read a part of the audio, and the audio of the output stops there.
+#[test]
+fn audio_that_ffmpeg_cannot_read_gives_an_error() {
+    if !has("ffmpeg") || !has("ffprobe") {
+        eprintln!("no ffmpeg: the test did not run");
+        return;
+    }
+    let (dir, input) = synthetic_insv("audio-error", true);
+    // The last part of the audio starts 10 bytes before the end of the file: ffmpeg cannot read all of it. The audio
+    // is the first track of the synthetic file.
+    let mut bytes = std::fs::read(&input).unwrap();
+    let table = bytes.windows(4).position(|w| w == b"stco").unwrap();
+    let chunks = u32::from_be_bytes(bytes[table + 8..table + 12].try_into().unwrap()) as usize;
+    let last = table + 12 + 4 * (chunks - 1);
+    let near_the_end = (bytes.len() as u32 - 10).to_be_bytes();
+    bytes[last..last + 4].copy_from_slice(&near_the_end);
+    std::fs::write(&input, bytes).unwrap();
+    for wind_filter in [&[][..], &["--wind-filter"]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+            .args(["video", "--gpu", "off"])
+            .args(wind_filter)
+            .arg(&input)
+            .arg(dir.join("out.mp4"))
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{wind_filter:?} {error}");
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
