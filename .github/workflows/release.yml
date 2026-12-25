@@ -34,6 +34,24 @@ jobs:
           name: licenses
           path: LICENSE-THIRD-PARTY.txt
 
+  # The crates.io packages: each one must build from its own files, and crates.io refuses a file above 10 MB. Cargo
+  # builds the CLI with the packed library, thus the library version does not need to be on crates.io.
+  crates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - name: Pack and build the library and the CLI
+        run: |
+          # The same files as in publish-crates.
+          for dir in crates/insta360-stitch crates/cli; do cp LICENSE-MIT LICENSE-APACHE NOTICE "$dir/"; done
+          cargo package -p insta360-stitch -p insta360-stitch-cli --locked --allow-dirty
+          ls -l target/package/*.crate
+          large=$(find target/package -maxdepth 1 -name '*.crate' -size +10485760c)
+          [ -z "$large" ] || { echo "::error::larger than 10 MB: $large"; exit 1; }
+
   native:
     strategy:
       fail-fast: false
@@ -428,7 +446,7 @@ jobs:
           java -cp "jvm-runtime/*" scripts/VerifyJvm.java tests/fixtures/synthetic_x5.insp
 
   publish-pypi:
-    needs: [check-version, verify, verify-jvm, verify-android]
+    needs: [check-version, crates, verify, verify-jvm, verify-android]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment: release
@@ -447,7 +465,7 @@ jobs:
           skip-existing: true
 
   publish-npm:
-    needs: [check-version, verify, verify-jvm, verify-android]
+    needs: [check-version, crates, verify, verify-jvm, verify-android]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment: release
@@ -483,7 +501,7 @@ jobs:
           done
 
   publish-crates:
-    needs: [check-version, verify, verify-jvm, verify-android]
+    needs: [check-version, crates, verify, verify-jvm, verify-android]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment: release
@@ -520,7 +538,7 @@ jobs:
 
   # Builds the same artifacts as maven-build, signs them and uploads them to Maven Central (released automatically).
   publish-maven:
-    needs: [check-version, verify, verify-jvm, verify-android]
+    needs: [check-version, crates, verify, verify-jvm, verify-android]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: macos-latest
     environment: release
