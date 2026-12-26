@@ -28,3 +28,6 @@ jobs:
           uv venv --python 3.13
           uv pip install --torch-backend cpu -r pyproject.toml --group dev
       - run: uv run --no-sync pytest -q
+      # It uses the environment of seam-model.
+      - run: uv run --no-sync --project ../seam-model pytest -q
+        working-directory: training/defringe

@@ -21,9 +21,6 @@ use crate::samples::{EightBits, Samples, TenBits};
 const WIDTH: usize = 1920;
 /// The weights, 32-bit floats with the low byte first, in the order of [`change`].
 const WEIGHTS: &[u8] = include_bytes!("../models/defringe.bin");
-/// The network learned from samples with a limited range (luma 16 to 235, chroma 16 to 240).
-const LUMA: f32 = 219.0 / 255.0;
-const CHROMA: f32 = 224.0 / 255.0;
 
 /// Planes of one size. The rows of all planes at one height are one after the other: a convolution then reads each value
 /// from the memory one time. A panorama goes on from its right edge to its left edge.
@@ -287,7 +284,7 @@ fn take<'a>(weights: &mut &'a [f32], n: usize) -> &'a [f32] {
     now
 }
 
-/// The change of U and V that the network gives for the planes Y, U and V (levels of 8 bits, limited range).
+/// The change of U and V that the network gives for the planes Y, U and V (levels of 8 bits).
 fn change(mut frame: Planes, mut weights: &[f32]) -> [Planes; 2] {
     let w = &mut weights;
     frame.data.iter_mut().for_each(|v| *v = (*v - 128.0) / 64.0);
@@ -437,11 +434,7 @@ impl Defringer {
         let (luma, chroma) = frame.split_at(self.width * self.height * S::BYTES);
         let (u, v) = chroma.split_at(chroma.len() / 2);
         Planes::make((3, size(self.width), size(self.height)), |plane, y, out| {
-            let (data, half, scale, base) = match plane {
-                0 => (luma, 1, LUMA, 16.0),
-                1 => (u, 2, CHROMA, 128.0 - 128.0 * CHROMA),
-                _ => (v, 2, CHROMA, 128.0 - 128.0 * CHROMA),
-            };
+            let (data, half) = [(luma, 1), (u, 2), (v, 2)][plane];
             // The frame can be smaller than the area of the last pixels: its last row and column then count again.
             for y in (y * n..(y + 1) * n).map(|y| y.min(self.height - 1) / half) {
                 let row = &data[y * (self.width / half) * S::BYTES..];
@@ -451,8 +444,8 @@ impl Defringer {
                     }
                 }
             }
-            let scale = scale * S::STEP / (n * n) as f32;
-            out.iter_mut().for_each(|v| *v = *v * scale + base);
+            let scale = S::STEP / (n * n) as f32;
+            out.iter_mut().for_each(|v| *v *= scale);
         })
     }
 
@@ -467,7 +460,7 @@ impl Defringer {
         if strength == 0.0 {
             return;
         }
-        let gain = strength / (CHROMA * S::STEP);
+        let gain = strength / S::STEP;
         let n = self.scale() as f32;
         let half = self.width / 2;
         let chroma = &mut frame[self.width * self.height * S::BYTES..];
@@ -598,6 +591,34 @@ mod tests {
         let rims = (0..w * h / 4).filter(|&i| S::get(before, i) * S::STEP > 150.0);
         let blue: Vec<f32> = rims.map(|i| S::get(after, i) * S::STEP - 128.0).collect();
         blue.iter().sum::<f32>() / blue.len() as f32
+    }
+
+    #[test]
+    fn the_network_gets_the_levels_of_the_frame() {
+        fn check<S: Samples>(filter: Defringer) {
+            // White luma, U at 40 and V at 220.
+            let mut frame = vec![0; filter.frame_bytes()];
+            let pixels = 3840 * 1920;
+            for i in 0..pixels * 3 / 2 {
+                let level = match i {
+                    i if i < pixels => 255.0,
+                    i if i < pixels * 5 / 4 => 40.0,
+                    _ => 220.0,
+                };
+                S::put(&mut frame, i, level / S::STEP);
+            }
+            let small = filter.small::<S>(&frame);
+            for (plane, level) in [255.0, 40.0, 220.0].into_iter().enumerate() {
+                let row = small.row(plane, 5);
+                assert!(
+                    row.iter().all(|v| (v - level).abs() < 0.3),
+                    "{plane}: {}",
+                    row[0]
+                );
+            }
+        }
+        check::<EightBits>(Defringer::new(3840, 1920).unwrap());
+        check::<TenBits>(Defringer::new(3840, 1920).unwrap().with_ten_bits());
     }
 
     #[test]

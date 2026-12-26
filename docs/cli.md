@@ -459,7 +459,7 @@ focuses the blue light a little differently. Use `--defringe` to remove it. It i
 - The filter changes only the colour, not the brightness. It looks at the frame at a width of approximately 1920 pixels.
 - A small network (3,038 weights, 12 kB) finds the fringes. It is our own design, not the network of Studio. We trained it from
   random weights on 6 clips, with the difference between two Studio exports of each clip: with and without the
-  fringe filter of Studio.
+  fringe filter of Studio. See the [training code and the model card](../training/defringe/README.md).
 - Studio also takes the blue out of blue objects near a bright edge, for example a neon tube. This filter keeps them: it
   changes only thin bands of blue, up to approximately 7 pixels at a width of 1920. Thus, a wider fringe stays.
 - The filter fades in when it finds fringes in more than 0.1% of the pixels, and it is fully on at 0.2%. A change from off to on takes 30 frames.
