@@ -29,7 +29,8 @@ const FEATHER: f32 = 0.243_902_44;
 
 /// The usable field of view of a lens (degrees from its axis) as a function of the angle from straight down in the
 /// lens image (degrees). Lens type 113: X5. Lens type 115: X5 with a lens guard. Lens type 71: X4 (106 and 107 with a lens
-/// guard). Lens type 131: X4 Air (140 with a lens guard). Lens type 193: X6 (197 with a lens guard).
+/// guard); the X3 has the same lens type, but a different table of lens 1. Lens type 131: X4 Air (140 with a lens
+/// guard). Lens type 193: X6 (197 with a lens guard). Lens type 41: ONE X2. Lens type 19: ONE X.
 type Table = &'static [(f64, f64)];
 const X5: [Table; 2] = [
     &[
@@ -82,6 +83,35 @@ const X4: [Table; 2] = [
         (31.0, 97.5),
     ],
 ];
+const X3: [Table; 2] = [
+    X4[0],
+    &[
+        (0.0, 91.0),
+        (13.0, 91.0),
+        (18.0, 92.0),
+        (24.0, 93.5),
+        (28.0, 95.5),
+        (37.0, 96.5),
+        (53.5, 96.5),
+        (57.0, 97.5),
+        (61.0, 98.5),
+        (70.0, 99.5),
+    ],
+];
+/// Also the ONE X.
+const ONE_X2: [Table; 2] = [&[
+    (0.0, 90.5),
+    (13.0, 90.5),
+    (18.0, 91.5),
+    (24.0, 92.5),
+    (28.0, 93.5),
+    (37.0, 94.5),
+    (45.0, 95.5),
+    (53.5, 96.5),
+    (57.0, 97.5),
+    (61.0, 98.5),
+    (70.0, 99.5),
+]; 2];
 const X6: [Table; 2] = [
     &[
         (0.0, 90.2),
@@ -116,6 +146,9 @@ pub enum Design {
     X4Guard,
     X6,
     X6Guard,
+    X3,
+    OneX2,
+    OneX,
 }
 
 impl Design {
@@ -128,6 +161,18 @@ impl Design {
             Design::X4Guard => (X4, 96.0),
             Design::X6 => (X6, 100.0),
             Design::X6Guard => (X5_GUARD, 95.0),
+            Design::X3 => (X3, 98.0),
+            Design::OneX2 | Design::OneX => (ONE_X2, 98.0),
+        }
+    }
+
+    /// The direction of the stick in the image of lens `l` (x right, y down): the lens has less field of view there.
+    /// The sensors of the ONE X2 and the ONE X are turned by 90 degrees.
+    pub(crate) fn down(self, l: usize) -> (f64, f64) {
+        match (self, l) {
+            (Design::OneX2, 0) | (Design::OneX, 1) => (1.0, 0.0),
+            (Design::OneX2 | Design::OneX, _) => (-1.0, 0.0),
+            _ => (0.0, 1.0),
         }
     }
 
@@ -137,6 +182,8 @@ impl Design {
             Design::X5 | Design::X5Guard => Design::X5Guard,
             Design::X4 | Design::X4Guard => Design::X4Guard,
             Design::X6 | Design::X6Guard => Design::X6Guard,
+            // Not supported with a guard, see `lens::camera`.
+            Design::X3 | Design::OneX2 | Design::OneX => self,
         }
     }
 
@@ -269,9 +316,15 @@ impl Blend {
         let disk = max_fov.min(tables[0][tables[0].len() - 1].1);
         let mask = std::array::from_fn(|l| {
             let by_radius = design.interpolates_the_radius();
-            lens_mask(tables[l], by_radius, disk, size, centre[l], |ray| {
-                project(l, ray)
-            })
+            lens_mask(
+                tables[l],
+                by_radius,
+                disk,
+                size,
+                centre[l],
+                design.down(l),
+                |ray| project(l, ray),
+            )
         });
         let positions: Vec<[(f64, f64); 2]> = (0..H * W)
             .map(|i| position(&camera_from_pano(&grid_direction(i / W, i % W))))
@@ -425,8 +478,17 @@ fn nadir_fix(row: &mut [f32]) {
     }
 }
 
+/// Turns a ray for a stick at the image bottom (+y) to a stick at the side `down`.
+pub(crate) fn toward(down: (f64, f64), [across, along, z]: Vec3) -> Vec3 {
+    [
+        across * down.1 + along * down.0,
+        along * down.1 + across * down.0,
+        z,
+    ]
+}
+
 /// The mask of one lens image (`calcFisheyeMaskONEX5AndProtector`, version < 7): a disk at `disk` degrees from the
-/// axis, cut in the lower half along `table`, with a soft edge. Between two table points, it interpolates the squared
+/// axis, cut in the half at the side `down` (see [`Design::down`]) along `table`, with a soft edge. Between two table points, it interpolates the squared
 /// radius if `by_radius` is true, else the field of view.
 fn lens_mask(
     table: Table,
@@ -434,6 +496,7 @@ fn lens_mask(
     disk: f64,
     size: f64,
     centre: (f64, f64),
+    down: (f64, f64),
     project: impl Fn(&Vec3) -> (f64, f64),
 ) -> Vec<f32> {
     let s = MASK as f64 / size;
@@ -441,7 +504,7 @@ fn lens_mask(
     let radius2 = |fov: f64, a: f64| {
         let (sf, cf) = fov.to_radians().sin_cos();
         let (sa, ca) = a.to_radians().sin_cos();
-        let (du, dv) = project(&[sf * sa, sf * ca, cf]);
+        let (du, dv) = project(&toward(down, [sf * sa, sf * ca, cf]));
         (du * s).powi(2) + (dv * s).powi(2)
     };
     let rc = radius2(disk, 0.0).sqrt();
@@ -455,7 +518,13 @@ fn lens_mask(
             }
         }
     }
-    // The cut: for each column near the centre, clear from the bottom up to the first pixel inside the table.
+    // The cut: for each column near the centre, clear from the bottom up to the first pixel inside the table. For
+    // another side, the columns are rows.
+    let (cx, cy) = match down {
+        (0.0, _) => (cx, cy),
+        (right, _) if right > 0.0 => (cy, cx),
+        _ => (cy, (MASK - 1) as f64 - cx),
+    };
     let reach = 70f64.to_radians().sin() * rc;
     let (x0, x1) = (
         ((cx - reach).max(0.0)) as usize,
@@ -480,7 +549,12 @@ fn lens_mask(
             if dx * dx + dy * dy <= rr {
                 break;
             }
-            mask[y * MASK + x] = 0;
+            let at = match down {
+                (0.0, _) => y * MASK + x,
+                (right, _) if right > 0.0 => x * MASK + y,
+                _ => x * MASK + MASK - 1 - y,
+            };
+            mask[at] = 0;
         }
     }
     for i in 0..MASK {
@@ -581,6 +655,7 @@ mod tests {
                 99.0,
                 MASK as f64,
                 (400.0, 400.0),
+                (0.0, 1.0),
                 project,
             );
             // The last pixel of the mask, 30 degrees from straight down.
@@ -597,6 +672,53 @@ mod tests {
         let (squared, angle) = (edge(true), edge(false));
         assert!((314..=317).contains(&squared), "{squared}");
         assert!((298..=301).contains(&angle), "{angle}");
+    }
+
+    #[test]
+    fn the_cut_of_a_mask_is_at_the_side_of_the_stick() {
+        // 4 pixels for each degree from the axis.
+        let project = |ray: &Vec3| {
+            let r = 4.0 * ray[2].acos().to_degrees();
+            let n = ray[0].hypot(ray[1]).max(1e-9);
+            (r * ray[0] / n, r * ray[1] / n)
+        };
+        let reach = |design: Design, l: usize| {
+            let (tables, disk) = design.masks();
+            let c = MASK as f64 / 2.0;
+            let mask = lens_mask(
+                tables[l],
+                false,
+                disk,
+                MASK as f64,
+                (c, c),
+                design.down(l),
+                project,
+            );
+            // The mask pixels from the centre to the right, down, left and up.
+            [(1, 0), (0, 1), (-1, 0), (0, -1)].map(|(dx, dy)| {
+                (0..MASK as i32 / 2)
+                    .take_while(|i| {
+                        let at = |d| (MASK as i32 / 2 + d * i) as usize;
+                        mask[at(dy) * MASK + at(dx)] > 0.0
+                    })
+                    .count() as i32
+            })
+        };
+        // Full: 98 degrees = 392 pixels. Cut: 90.5 degrees = 362 pixels (91 for lens 1 of the X3: 364).
+        for (design, l, cut) in [
+            (Design::X3, 0, 1),
+            (Design::X3, 1, 1),
+            (Design::OneX2, 0, 0),
+            (Design::OneX2, 1, 2),
+            (Design::OneX, 0, 2),
+            (Design::OneX, 1, 0),
+        ] {
+            let pixels = reach(design, l);
+            for (side, n) in pixels.into_iter().enumerate() {
+                let want = if side == cut { 360..=367 } else { 389..=394 };
+                assert!(want.contains(&n), "{design:?} lens {l}: {pixels:?}");
+            }
+        }
     }
 
     #[test]

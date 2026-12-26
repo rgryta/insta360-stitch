@@ -176,6 +176,13 @@ width that is a multiple of 8. Without a GPU, the processor does the stitch, and
 the processor when there is a GPU, use `--gpu off` or set the environment variable `INSTA360_STITCH_NO_GPU` (to any
 value).
 
+### Recordings with two files
+
+The X3, the ONE X2 and the ONE X write one file for each lens: `VID_..._00_001.insv` has lens 0 and the metadata, and
+`VID_..._10_001.insv` has lens 1. Give the `_00_` file: the CLI uses the `_10_` file that is next to it. If that file has a
+different name or folder, give its path with `--second-lens <FILE>`. The CLI refuses the `_10_` file as the input,
+because it has no metadata.
+
 ### Stabilization
 
 By default, the video is stabilized as in Insta360 Studio: the horizon is level and the view

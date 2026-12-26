@@ -141,6 +141,11 @@ enum Commands {
 
 #[derive(clap::Args)]
 struct VideoOptions {
+    /// The file with the second lens. The Insta360 X3, ONE X2 and ONE X write each lens into its own file: give the
+    /// file with `_00_` in its name as the input. The program finds the file with `_10_` in the same folder by its name.
+    /// This option is for a file with another name or in another folder
+    #[arg(long, value_name = "FILE")]
+    second_lens: Option<PathBuf>,
     /// The output width in pixels, a multiple of 4 from 16 to 16384. The default is two times the width of one
     /// lens stream. A width below 128 needs `--no-denoise`
     #[arg(long, value_parser = parse_width)]
@@ -1014,6 +1019,14 @@ fn parse_width(text: &str) -> std::result::Result<usize, String> {
     Ok(width)
 }
 
+impl Probe {
+    /// Tells if the lens pictures are those of a small copy (.lrv). The ONE X also writes recordings of full size with
+    /// the lenses side by side. The lenses of a small copy are 832 pixels, those of the recordings are 1504 or more.
+    fn is_small_copy(&self) -> bool {
+        self.side_by_side && self.lens_size < 1024
+    }
+}
+
 /// The lens streams of a .insv file, from ffprobe.
 #[derive(Debug, PartialEq)]
 struct Probe {
@@ -1022,6 +1035,8 @@ struct Probe {
     lens_height: usize,
     /// One stream with the two lenses side by side, lens 0 on the left: a small copy (`.lrv`).
     side_by_side: bool,
+    /// The file with lens 1, when each lens has its own file. `probe` sets it; the parser leaves `None`.
+    second_lens: Option<PathBuf>,
     /// The frame rate as ffprobe gives it (for example 60000/1001), and as a number.
     rate: String,
     fps: f64,
@@ -1254,8 +1269,69 @@ fn ffmpeg_file(path: &Path) -> std::ffi::OsString {
 
 /// Reads the size, the frame rate, the frame count and the colour tags of the lens streams.
 /// A .insv file that the library can stitch has two square video streams, one for each lens. A small copy (.lrv) has
-/// one stream with the two lenses side by side.
-fn probe(ffprobe: &str, input: &Path) -> Result<Probe> {
+/// one stream with the two lenses side by side. The older cameras write each lens into its own file (see
+/// `VideoOptions::second_lens`).
+fn probe(ffprobe: &str, input: &Path, second_lens: Option<&Path>) -> Result<Probe> {
+    let mut text = streams_of(ffprobe, input)?;
+    let is_stream = |line: &&str| line.contains("width=");
+    let mut bytes = std::fs::metadata(input)?.len();
+    let streams = text.lines().filter(is_stream).count();
+    let second_file = match second_lens {
+        Some(_) if streams > 1 => {
+            return Err(format!(
+                "{} has the two lenses: it needs no --second-lens",
+                input.display()
+            )
+            .into())
+        }
+        Some(file) => Some(file.to_path_buf()),
+        None if streams == 1 => second_lens_of(input).filter(|file| file.exists()),
+        None => None,
+    };
+    if let Some(file) = &second_file {
+        let other = streams_of(ffprobe, file)?;
+        text.push('\n');
+        text.push_str(other.lines().find(is_stream).unwrap_or(""));
+        bytes += std::fs::metadata(file)?.len();
+    }
+    let mut probe = parse_probe(&text).map_err(|error| -> Box<dyn std::error::Error> {
+        match second_lens_of(input).filter(|_| streams == 1 && second_file.is_none()) {
+            Some(file) => format!(
+                "{error}. The second lens can be in its own file: {} is not there. Give the file with --second-lens",
+                file.display()
+            )
+            .into(),
+            None => error,
+        }
+    })?;
+    probe.second_lens = second_file;
+    // The lines of the streams have a width, the line of the format has none.
+    let seconds = |stream: bool, key: &str| {
+        text.lines()
+            .find(|line| line.contains("width=") == stream && line.contains(key))
+            .and_then(|line| line.trim().split('|').find_map(|kv| kv.strip_prefix(key)))
+            .and_then(|seconds| seconds.parse::<f64>().ok())
+    };
+    // Seconds with 6 decimals, thus whole microseconds.
+    probe.duration_us = seconds(false, "duration=").map(|seconds| (seconds * 1e6).round() as u64);
+    if let (Some(video), Some(file)) = (seconds(true, "start_time="), seconds(false, "start_time="))
+    {
+        probe.start_s = (video - file).max(0.0);
+    }
+    probe.file_bitrate = file_bitrate(bytes, probe.frame_count, probe.fps);
+    Ok(probe)
+}
+
+/// The file with the second lens, by the names of the camera: `VID_<date>_<time>_00_<number>.insv` has lens 0 and the
+/// camera data, and `VID_<date>_<time>_10_<number>.insv` has lens 1.
+fn second_lens_of(input: &Path) -> Option<PathBuf> {
+    let name = input.file_name()?.to_str()?;
+    let at = name.rfind("_00_")?;
+    Some(input.with_file_name(format!("{}_10_{}", &name[..at], &name[at + 4..])))
+}
+
+/// The ffprobe lines of the video streams and of the file.
+fn streams_of(ffprobe: &str, input: &Path) -> Result<String> {
     let out = Command::new(ffprobe)
         .args(["-v", "error", "-select_streams", "v", "-show_entries"])
         .arg("stream=width,height,r_frame_rate,nb_frames,color_space,color_primaries,color_transfer,color_range,start_time:format=duration,start_time")
@@ -1271,27 +1347,7 @@ fn probe(ffprobe: &str, input: &Path) -> Result<Probe> {
         )
         .into());
     }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let mut probe = parse_probe(&text)?;
-    // The lines of the streams have a width, the line of the format has none.
-    let seconds = |stream: bool, key: &str| {
-        text.lines()
-            .find(|line| line.contains("width=") == stream && line.contains(key))
-            .and_then(|line| line.trim().split('|').find_map(|kv| kv.strip_prefix(key)))
-            .and_then(|seconds| seconds.parse::<f64>().ok())
-    };
-    // Seconds with 6 decimals, thus whole microseconds.
-    probe.duration_us = seconds(false, "duration=").map(|seconds| (seconds * 1e6).round() as u64);
-    if let (Some(video), Some(file)) = (seconds(true, "start_time="), seconds(false, "start_time="))
-    {
-        probe.start_s = (video - file).max(0.0);
-    }
-    probe.file_bitrate = file_bitrate(
-        std::fs::metadata(input)?.len(),
-        probe.frame_count,
-        probe.fps,
-    );
-    Ok(probe)
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// The bits each second of a file: its size divided by the duration of its video. Studio takes the bitrate of
@@ -1375,6 +1431,7 @@ fn parse_probe(text: &str) -> Result<Probe> {
         lens_size: width,
         lens_height: height,
         side_by_side,
+        second_lens: None,
         rate,
         fps,
         frame_count,
@@ -1909,7 +1966,8 @@ impl Read for Decoder {
     }
 }
 
-/// The decoder: lens 0 is the second video stream, or the left half of the stream of a small copy. ffmpeg stacks the two lenses into one frame, lens 0 on top.
+/// The decoder: lens 0 is the second video stream, or the left half of the stream of a small copy, or the first of two
+/// files. ffmpeg stacks the two lenses into one frame, lens 0 on top.
 fn decoder_command(
     options: &VideoOptions,
     probe: &Probe,
@@ -1968,32 +2026,40 @@ fn decoder_command(
             "[0:v:0]{clock},split[a][b];[a]crop={size}:{size}:0:0[l0];[b]crop={size}:{size}:{size}:0[l1];[l0][l1]"
         )
     } else {
-        format!("[0:v:1]{clock}[l0];[0:v:0]{clock}[l1];[l0][l1]")
+        let (lens0, lens1) = match probe.second_lens {
+            Some(_) => ("0:v:0", "1:v:0"),
+            None => ("0:v:1", "0:v:0"),
+        };
+        format!("[{lens0}]{clock}[l0];[{lens1}]{clock}[l1];[l0][l1]")
     };
     let mut command = Command::new(&options.ffmpeg);
     command.args(["-v", "error", "-nostdin"]);
-    if let Some(hwaccel) = &options.hwaccel {
-        command.args(["-hwaccel", hwaccel]);
-    }
-    // More decoder threads do not make an 8K lens stream faster (measured), but they use much more memory.
     // One filter thread is sufficient for vstack and the format change.
+    command.args(["-filter_complex_threads", "1"]);
+    // More decoder threads do not make an 8K lens stream faster (measured), but they use much more memory.
     let threads = options.decoder_threads.to_string();
-    command.args(["-threads", &threads, "-filter_complex_threads", "1"]);
-    // A quarter of a frame before the first frame of the range: the clock then rounds its time to 0, also when the time
-    // is not exact.
-    if range.first > 0 && !probe.wrong_times {
-        let seek = probe.start_s + (range.first as f64 - 0.25) / probe.fps;
-        command.args(["-ss", &format!("{seek:.6}")]);
+    for file in std::iter::once(input).chain(probe.second_lens.as_deref()) {
+        if let Some(hwaccel) = &options.hwaccel {
+            command.args(["-hwaccel", hwaccel]);
+        }
+        command.args(["-threads", &threads]);
+        // A quarter of a frame before the first frame of the range: the clock then rounds its time to 0, also when the
+        // time is not exact.
+        if range.first > 0 && !probe.wrong_times {
+            let seek = probe.start_s + (range.first as f64 - 0.25) / probe.fps;
+            command.args(["-ss", &format!("{seek:.6}")]);
+        }
+        command
+            // Else the HEVC decoder is silent about damage inside a frame.
+            .args(["-err_detect", "explode"])
+            // Else ffmpeg ends with the status 69 when most frames are damaged, and the good frames are lost.
+            .args(["-max_error_rate", "1"])
+            // After the defaults: thus an option of the user replaces a default.
+            .args(&options.decoder_args)
+            .arg("-i")
+            .arg(ffmpeg_file(file));
     }
     command
-        // Else the HEVC decoder is silent about damage inside a frame.
-        .args(["-err_detect", "explode"])
-        // Else ffmpeg ends with the status 69 when most frames are damaged, and the good frames are lost.
-        .args(["-max_error_rate", "1"])
-        // After the defaults: thus an option of the user replaces a default.
-        .args(&options.decoder_args)
-        .arg("-i")
-        .arg(ffmpeg_file(input))
         .arg("-filter_complex")
         .arg(format!("{lenses}vstack=inputs=2,{scale}format=yuvj420p[v]"))
         // passthrough: after the clock, no frame is dropped or repeated.
@@ -2129,14 +2195,21 @@ fn video(
     let stitcher = Stitcher::new(trailer_of(input)?);
     check_supported(input, &stitcher)?;
     let mut reader = BufReader::new(open(input)?);
-    let mut probe = probe(&options.ffprobe, input)?;
+    if let Some(second_lens) = &options.second_lens {
+        check_different_files(second_lens, output)?;
+    }
+    let mut probe = probe(&options.ffprobe, input, options.second_lens.as_deref())?;
     // From here, `probe.frame_count` is the number of output frames.
     let file_frames = probe.frame_count;
-    let times_of = |stream: usize| {
-        let mut file = BufReader::new(File::open(input).ok()?);
+    let times_of = |file: &Path, stream: usize| {
+        let mut file = BufReader::new(File::open(file).ok()?);
         video_sample_times(&mut file, stream).ok().flatten()
     };
-    let (first, second) = (times_of(0), times_of(1));
+    let second = match &probe.second_lens {
+        Some(file) => times_of(file, 0),
+        None => times_of(input, 1),
+    };
+    let first = times_of(input, 0);
     let same_times = lens_times_agree(first.as_deref(), second.as_deref());
     let mut video_times = first.and_then(|times| Some(times.get(..file_frames)?.to_vec()));
     let timeline = match video_times
@@ -2199,7 +2272,7 @@ fn video(
     };
     let lens_size = probe.lens_size.min(width / 2);
     let frames = stitcher.frame_stitcher(probe.lens_size, Some(width))?;
-    let frames = match probe.side_by_side {
+    let frames = match probe.is_small_copy() {
         true => frames.with_small_copy_lenses(),
         false => frames,
     }
@@ -3575,6 +3648,7 @@ mod tests {
 
     fn test_video_options() -> VideoOptions {
         VideoOptions {
+            second_lens: None,
             width: None,
             stabilization: None,
             studio_encode: None,
@@ -3615,6 +3689,7 @@ mod tests {
                 lens_size: 3840,
                 lens_height: 3840,
                 side_by_side: false,
+                second_lens: None,
                 rate: "24/1".into(),
                 fps: 24.0,
                 frame_count: 80,
@@ -3653,6 +3728,22 @@ mod tests {
             "width=64|height=64|r_frame_rate=24/1|nb_frames=0\n".repeat(2),
         ] {
             assert!(parse_probe(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_full_size_recording_with_the_lenses_side_by_side_is_not_a_small_copy() {
+        let probe = |width: usize| {
+            let height = width / 2;
+            parse_probe(&format!(
+                "width={width}|height={height}|r_frame_rate=50/1|nb_frames=9"
+            ))
+            .unwrap()
+        };
+        assert!(probe(1664).is_small_copy());
+        // The ONE X at 100 and 50 frames/s.
+        for width in [3008, 3840] {
+            assert!(probe(width).side_by_side && !probe(width).is_small_copy());
         }
     }
 
@@ -3864,7 +3955,7 @@ mod tests {
 
     #[test]
     fn a_program_that_does_not_start_is_named_in_the_error() {
-        let error = probe("no-such-ffprobe-program", Path::new("in.insv")).unwrap_err();
+        let error = probe("no-such-ffprobe-program", Path::new("in.insv"), None).unwrap_err();
         assert!(
             error.to_string().contains("no-such-ffprobe-program"),
             "{error}"

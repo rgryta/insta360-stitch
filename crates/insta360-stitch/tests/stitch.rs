@@ -1231,7 +1231,7 @@ fn gives_the_unsupported_reasons_in_order_level_lens_type_lens_guard_calibration
     };
     let level = "no IMU record in trailer";
     let lens_type =
-        "unsupported lens type 114 (only the Insta360 X5, X4, X4 Air and X6 are supported)";
+        "unsupported lens type 114 (only the Insta360 X6, X5, X4, X4 Air, X3, ONE X2 and ONE X are supported)";
     let guard = "unsupported lens guard or accessory (offset state 2, DivingWater)";
     let calibration = "invalid lens calibration";
     let bad_type = OFFSET.replace("_1137", "_1138");
@@ -1304,18 +1304,199 @@ fn accepts_only_the_cameras_and_guards_that_agree_with_studio() {
             );
         }
     }
-    // The X3 has the lens type of the X4.
+    // The camera name selects between the X3 and the X4, which have the same lens type.
     assert_eq!(
-        reason(camera_trailer("Insta360 X3", 71, 0)).as_deref(),
-        Some("unsupported lens type 71 of the Insta360 X3 (only the Insta360 X5, X4, X4 Air and X6 are supported)")
+        reason(camera_trailer("Insta360 ONE RS", 71, 0)).as_deref(),
+        Some("unsupported lens type 71 of the Insta360 ONE RS (only the Insta360 X6, X5, X4, X4 Air, X3, ONE X2 and ONE X are supported)")
     );
-    // Only the X5 has a tested model for the first calibration.
+    // All X4 files have the v6 calibration, thus we could not compare the first calibration with Studio.
     let mut old = camera_trailer("Insta360 X4", 71, 0);
     old.offset_v6 = None;
     assert_eq!(
         reason(old).as_deref(),
-        Some("no v6 lens calibration (necessary for all cameras except the Insta360 X5)")
+        Some("no v6 lens calibration (necessary for the Insta360 X4, X4 Air and X6)")
     );
+}
+
+/// The first calibrations of an X3, a ONE X2 and a ONE X (its name in the files is "Insta360 One2").
+const OLDER_CAMERAS: [(&str, &str); 3] = [
+    ("Insta360 X3", "2_2898.440_2982.220_2994.490_0.376_-0.067_90.866_2901.210_8926.540_2994.260_-0.107_0.024_89.756_11904_5952_2887"),
+    ("Insta360 ONE X2", "2_1482.285_1521.993_1521.620_0.000_0.000_180.000_1482.249_4551.465_1521.741_-0.082_0.129_0.502_6080_3040_3113"),
+    ("Insta360 One2", "2_1478.714_1524.114_1510.041_0.000_0.000_0.000_1484.618_4549.030_1528.669_0.058_-0.238_179.624_6080_3040_2323"),
+];
+
+fn older_trailer(camera: usize, fields: &[Vec<u8>], records: &[Vec<u8>]) -> Trailer {
+    let (name, offset) = OLDER_CAMERAS[camera];
+    let mut meta = vec![
+        field_bytes(2, name.as_bytes()),
+        field_bytes(5, offset.as_bytes()),
+    ];
+    meta.extend_from_slice(fields);
+    parse_trailer(&trailer(&[records, &[metadata(&meta)]].concat())).unwrap()
+}
+
+#[test]
+fn the_older_cameras_use_the_first_calibration_with_the_crop_of_the_video() {
+    for (camera, frame, crop) in [
+        (0, 5952.0, 5760.0),
+        (1, 3040.0, 2880.0),
+        (2, 3040.0, 2880.0),
+    ] {
+        let window = crop_field([frame as u64, frame as u64, crop as u64, crop as u64, 0, 0]);
+        let t = older_trailer(camera, &[window], &[]);
+        let model = LensModel::new(&t, 2880, IDENTITY).unwrap();
+        let (o, scale) = (&t.offset, 2880.0 / crop);
+        for (l, lens) in model.lenses.iter().enumerate() {
+            let at = l * 6;
+            let cx = o[at + 2] - l as f64 * frame;
+            let want = [cx, o[at + 3]].map(|c| (c - (frame - crop) / 2.0) * scale);
+            assert!(lens.mei.is_none());
+            assert!((lens.radius - o[at + 1] * scale).abs() < 1e-9, "{lens:?}");
+            assert!(
+                (lens.cx - want[0]).abs() < 1e-9 && (lens.cy - want[1]).abs() < 1e-9,
+                "{lens:?}"
+            );
+        }
+        // We did not compare their lens guards and housings with Studio.
+        let guarded = older_trailer(camera, &[field_varint(68, 5)], &[]);
+        let why = LensModel::new(&guarded, 2880, IDENTITY)
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("unsupported lens guard or accessory"), "{why}");
+    }
+}
+
+/// The v3 calibration (ExtraMetadata field 54) of the X3 of [`OLDER_CAMERAS`].
+const X3_V3: &str = "2_1.948170_4613.170_4612.890_2983.650_2988.600_0.223_-0.157_90.838_0.000000_0.000000_0.000000_0.39621112_1.26527703_-3.94960976_0.00057770_-0.00047401_11904_5952_71_1.948170_4625.440_4624.590_8931.390_2990.310_-0.163_-0.110_89.791_-0.000801_-0.000053_-0.027068_0.39317223_1.25054753_-3.93709254_-0.00028935_-0.00107658_11904_5952_71_199424";
+
+#[test]
+fn the_v3_calibration_comes_before_the_first_and_after_v6() {
+    let mei = |fields: &[Vec<u8>]| {
+        let t = older_trailer(0, fields, &[]);
+        LensModel::new(&t, 5952, IDENTITY)
+            .unwrap()
+            .lenses
+            .map(|lens| lens.mei)
+    };
+    let v3 = field_bytes(54, X3_V3.as_bytes());
+    let [Some(first), Some(second)] = mei(std::slice::from_ref(&v3)) else {
+        panic!("the model does not use v3");
+    };
+    assert_eq!(
+        (first.xi, first.fx, first.fy),
+        (1.948170, 4613.170, 4612.890)
+    );
+    assert_eq!(second.fx, 4625.440);
+    // The three radial terms, and the two tangential terms in the other order (compared with Studio exports).
+    let mut terms = [0.0; 13];
+    terms[..3].copy_from_slice(&[0.39621112, 1.26527703, -3.94960976]);
+    (terms[5], terms[6]) = (-0.00047401, 0.00057770);
+    assert_eq!(first.distortion, terms);
+    // v6 has priority, in each order of the fields.
+    let v6 = field_bytes(111, OFFSET_V6.replace("_113_", "_71_").as_bytes());
+    for fields in [[v3.clone(), v6.clone()], [v6, v3]] {
+        assert_eq!(mei(&fields)[0].unwrap().xi, 2.0);
+    }
+    // A damaged field is not used.
+    for bad in [
+        X3_V3.replace("_199424", "_133888"),
+        X3_V3.replace("_4613.170_", "_0_"),
+        X3_V3[2..].into(),
+    ] {
+        assert!(
+            mei(&[field_bytes(54, bad.as_bytes())])[0].is_none(),
+            "{bad}"
+        );
+    }
+}
+
+/// The v3 calibration that Insta360 writes for each ONE X2 that has no v3 calibration of its own.
+const ONE_X2_DEFAULT_V3: &str = "2_1.728586_2323.371_2323.284_1521.635_1517.900_0.000_0.000_180.000_0.000000_0.000000_0.000000_0.23352458_-0.17456722_-0.95872360_-0.00036302_0.00003744_6080_3040_41_1.728586_2325.444_2325.487_4558.442_1513.501_-0.251_-0.059_-0.360_0.000131_-0.000583_-0.020423_0.26212725_-0.36605284_-0.64841044_0.00010970_-0.00052409_6080_3040_41_199680";
+
+#[test]
+fn the_default_v3_calibration_of_the_one_x2_is_not_used() {
+    let uses_v3 = |v3: &str| {
+        let t = older_trailer(1, &[field_bytes(54, v3.as_bytes())], &[]);
+        LensModel::new(&t, 3040, IDENTITY).unwrap().lenses[0]
+            .mei
+            .is_some()
+    };
+    assert!(!uses_v3(ONE_X2_DEFAULT_V3));
+    // As Studio, the distortion of the two lenses decides: a different position does not make it a measured one.
+    assert!(!uses_v3(
+        &ONE_X2_DEFAULT_V3.replace("_1521.635_", "_1520.000_")
+    ));
+    for (default, measured) in [("0.23352458", "0.23352958"), ("-0.00052409", "-0.00052909")] {
+        assert!(uses_v3(&ONE_X2_DEFAULT_V3.replace(default, measured)));
+    }
+}
+
+/// Motion samples as the ONE X and the ONE X2 write them: ms, g and rad/s, each as `f64`.
+fn common_samples(samples: &[(u64, [f64; 6])]) -> Vec<u8> {
+    let bytes = |&(ms, values): &(u64, [f64; 6])| {
+        let mut out = ms.to_le_bytes().to_vec();
+        values.iter().for_each(|v| out.extend(v.to_le_bytes()));
+        out
+    };
+    samples.iter().flat_map(bytes).collect()
+}
+
+#[test]
+fn the_motion_of_the_one_x_and_one_x2_gets_the_units_and_axes_of_the_x5() {
+    // 0.25 g, -0.5 g and 1 g, and 500, -250 and 125 degrees per second, on the axes of the sensor.
+    let sample = [
+        0.25,
+        -0.5,
+        1.0,
+        500f64.to_radians(),
+        -(250f64.to_radians()),
+        125f64.to_radians(),
+    ];
+    for (camera, signs) in [(1, [-1.0, 1.0, -1.0]), (2, [1.0, -1.0, -1.0])] {
+        let imu = record(0x300, &common_samples(&[(7000, sample), (7004, sample)]));
+        let mut table = Vec::new();
+        for ms in [7001u64, 7034] {
+            table.extend(ms.to_le_bytes());
+            table.extend(0.002f64.to_le_bytes());
+        }
+        let times = [7001u64, 7034].map(u64::to_le_bytes).concat();
+        let bytes = trailer(&[
+            imu,
+            record(0x400, &table),
+            record(0x600, &times),
+            metadata(&[
+                field_bytes(2, OLDER_CAMERAS[camera].0.as_bytes()),
+                field_bytes(5, OLDER_CAMERAS[camera].1.as_bytes()),
+                field_varint(24, 7001),
+            ]),
+        ]);
+        let t = parse_trailer(&bytes).unwrap();
+        assert_eq!(t.first_frame_us, Some(7_001_000.0));
+        assert_eq!(
+            t.frame_times.as_deref(),
+            Some(&[7_001_000.0, 7_034_000.0][..])
+        );
+        let exposures = t.exposures.as_ref().unwrap();
+        assert_eq!(exposures[1].timestamp_us, 7_034_000.0);
+        assert_eq!(exposures[1].duration_s, 0.002);
+        let full = read_imu(&mut Cursor::new(&bytes), &t).unwrap();
+        for imu in [t.imu.as_ref().unwrap(), &full] {
+            assert_eq!(imu.ts, [7_000_000.0, 7_004_000.0]);
+            for (k, raw) in imu.raw[..6].iter().enumerate() {
+                let range = if k < 3 {
+                    t.acc_range
+                } else {
+                    t.gyro_range.to_radians()
+                };
+                let got = (f64::from(*raw) - 32768.0) / 32768.0 * range;
+                let want = signs[k % 3] * sample[k];
+                assert!(
+                    (got - want).abs() < 1e-3,
+                    "camera {camera}, value {k}: {got}, not {want}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

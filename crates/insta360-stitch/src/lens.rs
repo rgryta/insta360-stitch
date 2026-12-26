@@ -1,8 +1,9 @@
 //! This module contains the dual-fisheye lens model and the equirectangular projection, one row at a time.
 //!
 //! The calibration comes from the file. As Insta360 (`RenderModelType::GetOffsetInUsed`), the model uses the v6
-//! calibration if the file has it: a unified (MEI) projection with 13 distortion terms for each lens.
-//! Without v6, it uses the first calibration: the radius, center and rotation of each lens, and a fourth-degree
+//! calibration if the file has it: a unified (MEI) projection with 13 distortion terms for each lens. Without v6, it
+//! uses the v3 calibration: the same projection with 5 distortion terms.
+//! Without v6 and v3, it uses the first calibration: the radius, center and rotation of each lens, and a fourth-degree
 //! polynomial for each lens type that changes the angle to a radius.
 //! At the seam, a linear ramp of 6 degrees blends the two lenses. The ramp is wider near the nadir.
 //! We compared all constants with exports from Insta360 Studio.
@@ -28,7 +29,10 @@ pub(crate) struct Camera {
 }
 
 const X5_CURVE: &[f64] = &[0.0, 0.03159, -8.415e-5, 2.201e-6, -1.284e-8];
+/// Also the X3.
 const X4_CURVE: &[f64] = &[0.0, 0.02249, -5.79e-5, 1.932e-6, -1.295e-8];
+const ONE_X2_CURVE: &[f64] = &[0.0, 0.02413266, -7.451592e-5, 2.0839511e-6, -1.4573211e-8];
+const ONE_X_CURVE: &[f64] = &[0.0, 0.024134, -7.4557e-5, 2.0846e-6, -1.4576e-8];
 const X4_AIR_CURVE: &[f64] = &[
     0.0,
     0.023200178479423714,
@@ -52,14 +56,17 @@ fn camera(trailer: &Trailer) -> Result<Camera> {
     let lens_type = trailer.lens_type();
     let (curve, design) = match (lens_type, trailer.camera.as_deref()) {
         (113, _) => (X5_CURVE, Design::X5),
-        // The X3 has the same lens type.
+        // The two cameras have the same lens type.
         (71, Some("Insta360 X4")) => (X4_CURVE, Design::X4),
+        (71, Some("Insta360 X3")) => (X4_CURVE, Design::X3),
+        (41, _) => (ONE_X2_CURVE, Design::OneX2),
+        (19, _) => (ONE_X_CURVE, Design::OneX),
         (131, _) => (X4_AIR_CURVE, Design::X4),
         (193, _) => (X6_CURVE, Design::X6),
         (_, name) => {
             let name = name.map(|name| format!(" of the {name}"));
             return unsupported(format!(
-                "unsupported lens type {lens_type}{} (only the Insta360 X5, X4, X4 Air and X6 are supported)",
+                "unsupported lens type {lens_type}{} (only the Insta360 X6, X5, X4, X4 Air, X3, ONE X2 and ONE X are supported)",
                 name.unwrap_or_default()
             ));
         }
@@ -70,8 +77,8 @@ fn camera(trailer: &Trailer) -> Result<Camera> {
         (_, Common) => None,
         (113, ProtectS) => Some(X5_GUARD),
         (113, ProtectA) if trailer.offset_v6.is_some() => Some(X5_GUARD),
-        (71, ProtectA) => Some(X4_STANDARD_GUARD),
-        (71, ProtectS) => Some(X4_PREMIUM_GUARD),
+        (71, ProtectA) if design == Design::X4 => Some(X4_STANDARD_GUARD),
+        (71, ProtectS) if design == Design::X4 => Some(X4_PREMIUM_GUARD),
         (131, ProtectA | ProtectS) => Some(X4_AIR_GUARD),
         (193, ProtectA | ProtectS) => Some(X6_GUARD),
         (_, state) => {
@@ -159,6 +166,29 @@ const X6_GUARD: GuardLens = GuardLens {
     ],
     focal_mm: 8.994672,
 };
+
+/// Changes the size of the calibration frame of a lens and the lens centre in it to those of the image, which shows a
+/// part of the frame (`convertOffset` with the crop). Gives the scale of the lens. The image starts at
+/// (source - image) / 2 + offset: the band of a Bullet Time stream is the lower half of the lens (we fitted the lens
+/// circle in the streams). A band comes padded to a square that ends with the band, see `band_offset`.
+fn crop(trailer: &Trailer, width: &mut f64, height: &mut f64, cx: &mut f64, cy: &mut f64) -> f64 {
+    let Some([a, b, w, h, x, y]) = trailer.window_crop else {
+        return 1.0;
+    };
+    if *width * b != *height * a {
+        return 1.0;
+    }
+    let k = a / *width;
+    let (h, y) = if h < w {
+        (w, y - (w - h) / 2.0)
+    } else {
+        (h, y)
+    };
+    *cx = k * (*cx + 0.5) - 0.5 - ((a - w) / 2.0 + x);
+    *cy = k * (*cy + 0.5) - 0.5 - ((b - h) / 2.0 + y);
+    (*width, *height) = (w, h);
+    k
+}
 
 /// The value of a polynomial at `t`.
 fn polynomial(c: &[f64], t: f64) -> f64 {
@@ -279,9 +309,9 @@ impl LensModel {
         let o = &trailer.offset;
         match trailer.offset_v6 {
             Some(_) => Ok(camera),
-            None if trailer.lens_type() != 113 => unsupported(
-                "no v6 lens calibration (necessary for all cameras except the Insta360 X5)",
-            ),
+            None if matches!(trailer.lens_type(), 131 | 193) || camera.design == Design::X4 => {
+                unsupported("no v6 lens calibration (necessary for the Insta360 X4, X4 Air and X6)")
+            }
             None if o[13] > 0.0 && o[1] > 0.0 && o[7] > 0.0 => Ok(camera),
             None => unsupported("invalid lens calibration"),
         }
@@ -291,9 +321,9 @@ impl LensModel {
     /// It refuses cameras, lens guards and calibrations that it cannot stitch.
     pub fn new(trailer: &Trailer, lens_size: usize, level: Mat3) -> Result<Self> {
         // Studio converts only the v6 calibration to the lens-guard design (lens type 115).
-        let design = match trailer.offset_v6 {
-            Some(_) => Self::check(trailer)?.design,
-            None => Design::X5,
+        let design = match Self::check(trailer)?.design {
+            Design::X5Guard if trailer.offset_v6.is_none() => Design::X5,
+            design => design,
         };
         Ok(Self::without_blend(trailer, lens_size, level)?.with_blend(lens_size as f64, design))
     }
@@ -337,24 +367,9 @@ impl LensModel {
                 if let Some(guard) = &guard {
                     mei.fit_guard(guard, curve, trailer.lens_type() == 193);
                 }
-                // The image shows a part of the calibration frame (`convertOffset` with the crop). The image starts at
-                // (source - image) / 2 + offset: the band of a Bullet Time stream is the lower half of the lens (we
-                // fitted the lens circle in the streams). A band comes padded to a square that ends with the band, see
-                // `band_offset`.
-                if let Some([a, b, w, h, x, y]) = trailer.window_crop {
-                    if width * b == height * a {
-                        let k = a / width;
-                        let (h, y) = if h < w {
-                            (w, y - (w - h) / 2.0)
-                        } else {
-                            (h, y)
-                        };
-                        cx = k * (cx + 0.5) - 0.5 - ((a - w) / 2.0 + x);
-                        cy = k * (cy + 0.5) - 0.5 - ((b - h) / 2.0 + y);
-                        (mei.fx, mei.fy, width, height) = (mei.fx * k, mei.fy * k, w, h);
-                        mei.calibration_size = width;
-                    }
-                }
+                let k = crop(trailer, &mut width, &mut height, &mut cx, &mut cy);
+                (mei.fx, mei.fy) = (mei.fx * k, mei.fy * k);
+                mei.calibration_size = width;
                 // Insta360 scales a position by (size - 1) / (calibration size - 1).
                 let (sx, sy) = (
                     (lens_size - 1.0) / (width - 1.0),
@@ -377,24 +392,21 @@ impl LensModel {
                 blend: None,
             });
         }
-        let scale = 2.0 * lens_size / o[13];
-        let lenses = [
+        let lenses = std::array::from_fn(|l| {
+            let c = &o[1 + 6 * l..];
+            // The calibration frame has the two lenses side by side.
+            let (mut width, mut height) = (o[13] / 2.0, o[14]);
+            let (mut cx, mut cy) = (if l == 1 { c[1] - width } else { c[1] }, c[2]);
+            let k = crop(trailer, &mut width, &mut height, &mut cx, &mut cy);
+            let scale = lens_size / width;
             Lens {
-                rotation: rotation(0),
-                cx: o[2] * scale,
-                cy: o[3] * scale,
-                radius: o[1] * scale,
+                rotation: rotation(l),
+                cx: cx * scale,
+                cy: cy * scale,
+                radius: c[0] * k * scale,
                 mei: None,
-            },
-            Lens {
-                rotation: rotation(1),
-                // The center of lens 1 is a position in the full frame, with the two lenses side by side.
-                cx: o[8] * scale - lens_size,
-                cy: o[9] * scale,
-                radius: o[7] * scale,
-                mei: None,
-            },
-        ];
+            }
+        });
         Ok(LensModel {
             lenses,
             coefficients,

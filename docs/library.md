@@ -16,6 +16,11 @@ the frames. Then `gpuReason` (Python: `gpu_reason`) gives the reason: no GPU, a 
 too few storage buffers), the GPU option `off`, `INSTA360_STITCH_NO_GPU`, or, in Rust, a build without the feature `gpu`. The full photo stitch also runs on the GPU when there is one;
 see [Photo stitch on the GPU](#photo-stitch-on-the-gpu).
 
+The X3, the ONE X2 and the ONE X write a video as one file for each lens. Open the `_00_` file: it has the metadata and
+the stream of lens 0. The `_10_` file has the stream of lens 1. In the files of the other cameras, the first video stream
+is lens 1 and the second is lens 0, and `FFMPEG_FILTER` uses this order. For two files, give the `_10_` file to ffmpeg as
+the last input (number 6), and replace `[0:v:0]` with `[6:v:0]` and then `[0:v:1]` with `[0:v:0]` in the filter.
+
 ## Rust
 
 ```sh

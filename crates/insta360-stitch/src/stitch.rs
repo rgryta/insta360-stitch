@@ -270,6 +270,8 @@ pub const MAX_VIDEO_WIDTH: usize = 16384;
 
 /// The ffmpeg `-filter_complex` that applies [`VideoMaps`].
 /// Input 0 is the .insv file. Its first video stream is lens 1.
+/// The X3, the ONE X2 and the ONE X write one file for each lens. Give the `_00_` file (lens 0) as input 0 and the `_10_`
+/// file (lens 1) as input 6, and replace `[0:v:0]` with `[6:v:0]` and then `[0:v:1]` with `[0:v:0]`.
 /// Inputs 1 to 4 are the x0, y0, x1 and y1 planes (`gray16le`). Input 5 is the mask (`gray`).
 pub const FFMPEG_FILTER: &str = "[0:v:1]format=gbrp[l0];[0:v:0]format=gbrp[l1];[5]format=gbrp[m];\
 [l0][1][2]remap[f];[l1][3][4]remap[b];[b][f][m]maskedmerge,format=yuv420p[out]";

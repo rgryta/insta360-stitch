@@ -15,8 +15,8 @@
 //!   the change of each map pixel is interpolated and added to the exact position of each output pixel.
 
 use crate::blend::{
-    bilinear, camera_from_pano, grid_direction, grid_position, pano_from_camera, H as GRID_H,
-    W as GRID_W,
+    bilinear, camera_from_pano, grid_direction, grid_position, pano_from_camera, toward,
+    H as GRID_H, W as GRID_W,
 };
 use crate::dis::{dis, reflect101 as reflect, Fds, Params, Plane};
 use crate::lens::LensModel;
@@ -897,11 +897,18 @@ fn erode_belt(
         (x * 2.0, p[1])
     };
     let planes: [Vec<f32>; 2] = std::array::from_fn(|ch| table.iter().map(|t| t[ch]).collect());
+    let down = model
+        .blend
+        .as_ref()
+        .map_or((0.0, 1.0), |b| b.design.down(l));
     // The radius at `fov` degrees from the axis, `a` degrees from straight down: the grid table at that direction.
     let radius = |fov: f32, a: f32| {
         let (sf, cf) = f64::from(fov).to_radians().sin_cos();
         let (sa, ca) = f64::from(a).to_radians().sin_cos();
-        let pos = apply(&transpose(&lens.rotation), &[sf * sa, sf * ca, cf]);
+        let pos = apply(
+            &transpose(&lens.rotation),
+            &toward(down, [sf * sa, sf * ca, cf]),
+        );
         let (r, c) = grid_position(&apply(&model.level, &pos));
         let (x, y) = lens_pos(
             planes
@@ -956,7 +963,10 @@ fn erode_belt(
                     continue;
                 }
                 let (x, y) = lens_pos(p);
-                let (du, dv) = (x - cx, y - cy);
+                let (mut du, mut dv) = (x - cx, y - cy);
+                if down.1 == 0.0 {
+                    (du, dv) = (dv, du);
+                }
                 let angle =
                     (f64::from((du / dv).abs().atan() * 180.0) / std::f64::consts::PI) as f32;
                 if du * du + dv * dv <= limit2(angle) {

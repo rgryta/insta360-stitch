@@ -76,7 +76,8 @@ iOS library has no GPU path.
 ## Supported cameras
 
 The library supports the **Insta360 X5**, **X4**, **X4 Air** and **X6**, without a lens guard and with the standard or the
-premium guard. We tested all photo and video modes of the X5, and one video mode of each other camera.
+premium guard. It also supports the **X3**, **ONE X2** and **ONE X**, without a lens guard. We tested all photo and video
+modes of the X5, and one or two modes of each other camera.
 For all other cameras and accessories, it gives an "unsupported" error.
 The [validated camera matrix](https://github.com/rgryta/insta360-stitch/blob/main/docs/cameras.md)
 gives the tested modes and the measured difference to Insta360 Studio.
