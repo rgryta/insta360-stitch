@@ -886,7 +886,6 @@ mod tests {
         (frames, src)
     }
 
-    #[cfg(feature = "seam-model")]
     #[test]
     fn a_small_copy_has_its_lens_centres_to_the_right_and_down_before_the_scale() {
         let photo = include_bytes!("../../../tests/fixtures/synthetic_x5.insp");
@@ -908,6 +907,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "seam-model")]
     #[test]
     fn a_stitcher_with_a_seam_model_makes_the_flow_with_the_network() {
         use crate::seam_model::tests::fixture_model;
