@@ -227,6 +227,23 @@ pub struct Attitude {
 pub const V6_LENS_VALUES: usize = 27;
 /// The number of values for one lens in the v3 calibration.
 const V3_LENS_VALUES: usize = 19;
+/// The distortion (k1 k2 k3 p1 p2 of each lens) of the v3 calibration that is the same in all ONE X2 cameras.
+const ONE_X2_DEFAULT_DISTORTION: [[f64; 5]; 2] = [
+    [
+        0.23352458,
+        -0.17456722,
+        -0.95872360,
+        -0.00036302,
+        0.00003744,
+    ],
+    [
+        0.26212725,
+        -0.36605284,
+        -0.64841044,
+        0.00010970,
+        -0.00052409,
+    ],
+];
 
 impl Trailer {
     /// The time spans in which the camera found flicker, in ms from the first frame. Insta360 Studio applies its
@@ -337,7 +354,7 @@ impl Trailer {
     }
 
     /// Gives the rotation angles (rx, ry, rz, degrees) of lens `lens` (0 or 1) in the calibration that Insta360
-    /// uses (`RenderModelType::GetOffsetInUsed`): v6 if the file has it, else the first calibration.
+    /// uses (`RenderModelType::GetOffsetInUsed`): v6 or v3 if the file has it, else the first calibration.
     pub fn lens_angles(&self, lens: usize) -> [f64; 3] {
         match &self.offset_v6 {
             Some(v6) => [v6[lens][5], v6[lens][6], v6[lens][7]],
@@ -1235,7 +1252,18 @@ fn parse_offset_v6(bytes: &[u8]) -> Option<[[f64; V6_LENS_VALUES]; 2]> {
 /// Reads the v3 calibration in the form of v6. For each lens: xi fx fy cx cy rx ry rz tx ty tz k1 k2 k3 p1 p2 width
 /// height lens-type. The order of p1 and p2 is from a comparison with Studio exports of an X3 and a ONE X2.
 fn parse_offset_v3(bytes: &[u8]) -> Option<[[f64; V6_LENS_VALUES]; 2]> {
-    let lenses = parse_lenses::<V3_LENS_VALUES>(bytes, 3)?.map(|c| {
+    let lenses = parse_lenses::<V3_LENS_VALUES>(bytes, 3)?;
+    // As Studio (`DefaultOffset::isDefaultOffset`): a camera without a v3 calibration of its own writes a default one.
+    // The first calibration is better, because it is from the measurement of that camera.
+    let default = lenses
+        .iter()
+        .flat_map(|c| &c[11..16])
+        .zip(ONE_X2_DEFAULT_DISTORTION.iter().flatten())
+        .all(|(a, b)| (a - b).abs() <= 1e-6);
+    if default {
+        return None;
+    }
+    let lenses = lenses.map(|c| {
         let mut v6 = [0.0; V6_LENS_VALUES];
         v6[..14].copy_from_slice(&c[..14]);
         (v6[16], v6[17]) = (c[15], c[14]);

@@ -1410,6 +1410,27 @@ fn the_v3_calibration_comes_before_the_first_and_after_v6() {
     }
 }
 
+/// The v3 calibration that Insta360 writes for each ONE X2 that has no v3 calibration of its own.
+const ONE_X2_DEFAULT_V3: &str = "2_1.728586_2323.371_2323.284_1521.635_1517.900_0.000_0.000_180.000_0.000000_0.000000_0.000000_0.23352458_-0.17456722_-0.95872360_-0.00036302_0.00003744_6080_3040_41_1.728586_2325.444_2325.487_4558.442_1513.501_-0.251_-0.059_-0.360_0.000131_-0.000583_-0.020423_0.26212725_-0.36605284_-0.64841044_0.00010970_-0.00052409_6080_3040_41_199680";
+
+#[test]
+fn the_default_v3_calibration_of_the_one_x2_is_not_used() {
+    let uses_v3 = |v3: &str| {
+        let t = older_trailer(1, &[field_bytes(54, v3.as_bytes())], &[]);
+        LensModel::new(&t, 3040, IDENTITY).unwrap().lenses[0]
+            .mei
+            .is_some()
+    };
+    assert!(!uses_v3(ONE_X2_DEFAULT_V3));
+    // As Studio, the distortion of the two lenses decides: a different position does not make it a measured one.
+    assert!(!uses_v3(
+        &ONE_X2_DEFAULT_V3.replace("_1521.635_", "_1520.000_")
+    ));
+    for (default, measured) in [("0.23352458", "0.23352958"), ("-0.00052409", "-0.00052909")] {
+        assert!(uses_v3(&ONE_X2_DEFAULT_V3.replace(default, measured)));
+    }
+}
+
 /// Motion samples as the ONE X and the ONE X2 write them: ms, g and rad/s, each as `f64`.
 fn common_samples(samples: &[(u64, [f64; 6])]) -> Vec<u8> {
     let bytes = |&(ms, values): &(u64, [f64; 6])| {
