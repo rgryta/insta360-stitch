@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::Command;
 
 mod common;
-use common::{has, synthetic_insv, synthetic_insv_of};
+use common::{add_trailer, has, synthetic_insv, synthetic_insv_of};
 
 /// The frame count of the first video stream of `path`.
 fn frames(path: &Path) -> usize {
@@ -65,6 +65,57 @@ fn a_video_stitches_with_ffmpeg_and_keeps_its_filters_with_a_filter_of_the_user(
         &["--encoder-arg=-vf", "--encoder-arg=null"],
     );
     assert_eq!(with_filter, plain);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_small_copy_with_the_lenses_side_by_side_gives_the_picture_of_the_recording() {
+    if !has("ffmpeg") || !has("ffprobe") {
+        return;
+    }
+    let (dir, _) = synthetic_insv("small-copy", false);
+    // Lens 0 is red, lens 1 is blue. A recording has lens 0 in its second stream, a small copy has it on the left.
+    let stitched = |name: &str, graph: &str, maps: &[&str]| {
+        let lenses = dir.join("colours.mp4");
+        let status = Command::new("ffmpeg")
+            .args(["-v", "error", "-y"])
+            .args(["-f", "lavfi", "-i", "color=red:s=64x64:r=30:d=0.2"])
+            .args(["-f", "lavfi", "-i", "color=blue:s=64x64:r=30:d=0.2"])
+            .args(["-filter_complex", graph])
+            .args(maps)
+            .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+            .arg(&lenses)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let (input, output) = (dir.join(name), dir.join(format!("{name}.mp4")));
+        add_trailer(&lenses, &input);
+        let status = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+            .args(["video", "--gpu", "off"])
+            .args([&input, &output])
+            .status()
+            .unwrap();
+        assert!(status.success(), "{name}");
+        let raw = Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(&output)
+            .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])
+            .output()
+            .unwrap();
+        raw.stdout
+    };
+    let recording = stitched(
+        "in.insv",
+        "[1]null[b];[0]null[r]",
+        &["-map", "[b]", "-map", "[r]"],
+    );
+    let small = stitched("in.lrv", "[0][1]hstack[v]", &["-map", "[v]"]);
+    assert_eq!(recording.len(), 7 * 128 * 64 * 3);
+    assert_eq!(small.len(), recording.len());
+    let difference: u64 = (recording.iter().zip(&small))
+        .map(|(&a, &b)| u64::from(a.abs_diff(b)))
+        .sum();
+    assert!(difference / (small.len() as u64) < 3, "{difference}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

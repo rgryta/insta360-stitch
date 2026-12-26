@@ -320,6 +320,14 @@ impl LensModel {
         }
     }
 
+    /// Moves the lens centres `pixels` to the right and down.
+    pub(crate) fn shift(&mut self, pixels: f64) {
+        for lens in &mut self.lenses {
+            lens.cx += pixels;
+            lens.cy += pixels;
+        }
+    }
+
     /// Gives the position (pixels, from the lens centre) of a ray in the frame of lens `l` (axis +z).
     pub(crate) fn offset(&self, l: usize, ray: &Vec3) -> (f64, f64) {
         let lens = &self.lenses[l];

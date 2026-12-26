@@ -53,8 +53,11 @@ keeps all frames and gives the trim in `Trailer::trim_ms`. The CLI removes them 
 
 Other tests also use clips at 25 fps (see [CLI](cli.md#denoise)).
 
-The library does not read the RAW photos (`.dng`). It does not use the low-resolution video copies
-(`.lrv`).
+The library does not read the RAW photos (`.dng`).
+
+The low-resolution video copies (`.lrv`) have the two lenses side by side in one stream of 1664x832. The camera puts
+these pictures approximately 0.35 pixel to the right of and below the pictures of the recording (4 recordings of 3 sizes,
+both lenses), and the CLI corrects it. We compared them with our stitch of the recording, not with Insta360 Studio.
 
 ## How the library got to these values
 
