@@ -22,7 +22,8 @@ Insta360 Studio.
    Then the library scales the calibration to the size of the lens image. If ffmpeg makes the lens
    streams smaller before the stitch (a small `--width`), the library scales the model of the full
    stream with the pixel rule of ffmpeg: position u goes to (u + 0.5) k - 0.5. A file without v6 uses
-   the first calibration (field 5): the radius, the center and the rotation of each lens, and a
+   the v3 calibration (field 54), which is the same projection with 5 distortion terms. A file without v3, or with
+   the default v3 of the ONE X2, uses the first calibration (field 5): the radius, the center and the rotation of each lens, and a
    polynomial for the lens type.
 3. **Level.** The library integrates the motion sensor data. It gets the mean gravity and makes it
    smooth. Then it uses the value at the time of the first frame. Thus, the horizon is level and

@@ -15,8 +15,12 @@ compared with Insta360 Studio. [Comparison](comparison.md) shows pictures. To ad
 | Insta360 X4 | No guard (0), standard guard (4), premium guard (5) | v6, with one design for each guard | Validated on one video |
 | Insta360 X4 Air | No guard (0), standard guard (4), premium guard (5) | v6, with one design for the two guards | Validated on one video |
 | Insta360 X6 | No guard (0), standard guard (4), premium guard (5) | v6, with one design for the two guards | Validated on one video |
+| Insta360 X3 | No guard (0) | v3 | Validated on one photo and one video |
+| Insta360 ONE X2 | No guard (0) | v3, or the first calibration (field 5) if v3 is the default of all cameras | Validated on two photos and one video |
+| Insta360 ONE X | No guard (0) | First calibration (field 5) | Validated on one photo; the level of a video is different (see below) |
 | All cameras | Diving housing, ND filters, other states | - | Refused: not measured |
-| Other cameras, for example the X3 | - | - | Refused |
+| Other cameras, for example the ONE R and the ONE RS | - | - | Refused |
+| X3, ONE X2, ONE X | Lens guards | - | Refused: we have no file with a guard |
 
 If the camera itself found the guard (metadata field 104), this value replaces the guard of the settings (field 68), as in
 Insta360 Studio.
@@ -91,6 +95,29 @@ shift of the frame.
   source.
 - The seam flow of these cameras uses the limits and the strip masks of the X5.
 
+## X3, ONE X2 and ONE X
+
+The shift is the median distance between the same points in our picture and in the Studio picture, after we removed the
+rotation between the two pictures.
+
+| Camera | Recording | Output of the comparison | Frames | Shift (pixels) | Rotation (degrees) |
+|---|---|---|---|---|---|
+| X3 | Photo | 11968x5984 | 1 | 0.19 | 0.00 |
+| X3 | Video, 2 files | 5760x2880 | 4 | 0.28 to 0.44 | 0.01 |
+| ONE X2 | Photo | 6080x3040 | 2 | 0.22 to 0.25 | 0.00 |
+| ONE X2 | Video, 2 files | 5760x2880 | 4 | 0.32 to 0.38 | 0.07, only the heading |
+| ONE X | Photo | 6080x3040 | 1 | 0.29 | 0.51, only the heading |
+| ONE X | Timelapse, 2 files | 5760x2880 | 5 | 0.34 to 0.56 | 0.5 to 1.7 (up to 5.7 in other frames) |
+
+- These cameras write a video as one file for each lens. The CLI finds the second file
+  ([CLI](cli.md#recordings-with-two-files)).
+- Some ONE X2 cameras write a v3 calibration that is the same for all cameras. As Studio, the library then uses the
+  first calibration of the file. With the default v3, the shift of the video was 7 to 8 pixels.
+- The gyroscope of the ONE X has a large bias. Studio uses an older filter for this camera only, thus the level of a
+  moving camera is different. We measured the vertical edges in 25 frames of the timelapse: the median error of the level
+  was approximately 4 degrees with the library and 8 degrees with Studio. Thus, the library does not copy that filter.
+- We have no usual video of the ONE X.
+
 ## How the library got to these values
 
 Each step ports one part of Insta360 Studio. The differences of the 72 MP photo (premium guard) and
@@ -164,7 +191,7 @@ The library also stitches these modes. [CLI](cli.md) gives the comparisons with 
 - The audio wind filter of Studio (#90). The CLI copies the audio. You can use `--wind-filter` with a public model
   ([CLI](cli.md#wind-filter)): its result is not the same as that of Studio.
 - The anti-flicker filter of Studio (#138).
-- Other cameras, for example the X3 and the X2 (#58). We have some files of them, but no comparison with Insta360 Studio.
+- Other cameras, for example the ONE R and the ONE RS (#58).
 
 ## Calibrate button
 
