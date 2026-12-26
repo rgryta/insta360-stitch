@@ -120,6 +120,85 @@ fn a_small_copy_with_the_lenses_side_by_side_gives_the_picture_of_the_recording(
 }
 
 #[test]
+fn a_recording_with_one_file_for_each_lens_gives_the_picture_of_one_file() {
+    if !has("ffmpeg") || !has("ffprobe") {
+        return;
+    }
+    let (dir, _) = synthetic_insv("two-files", false);
+    let ffmpeg = |args: &[&str], output: &Path| {
+        let status = Command::new("ffmpeg")
+            .args(["-v", "error", "-y"])
+            .args(["-f", "lavfi", "-i", "color=red:s=64x64:r=30:d=0.2"])
+            .args(["-f", "lavfi", "-i", "color=blue:s=64x64:r=30:d=0.2"])
+            .args(args)
+            .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+            .arg(output)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    let lens = dir.join("lens.mp4");
+    // Lens 0 is red, lens 1 is blue. Only the file of lens 0 has a trailer.
+    ffmpeg(&["-map", "1", "-map", "0"], &lens);
+    let one_file = dir.join("one.insv");
+    add_trailer(&lens, &one_file);
+    ffmpeg(&["-map", "0"], &lens);
+    let first = dir.join("VID_20230101_100000_00_001.insv");
+    add_trailer(&lens, &first);
+    let second = dir.join("VID_20230101_100000_10_001.insv");
+    // As in real recordings, one file has a frame more.
+    ffmpeg(&["-map", "1", "-frames:v", "5", "-f", "mp4"], &second);
+
+    let stitch = |input: &Path, extra: &[&std::ffi::OsStr]| {
+        let output = dir.join("out.mp4");
+        let out = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+            .args(["video", "--gpu", "off"])
+            .args(extra)
+            .args([input, &output])
+            .output()
+            .unwrap();
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).into_owned());
+        }
+        let raw = Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(&output)
+            .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])
+            .output()
+            .unwrap();
+        Ok(raw.stdout)
+    };
+    let frame = 128 * 64 * 3;
+    let want = stitch(&one_file, &[]).unwrap();
+    let same = |got: &[u8]| {
+        // 5 frames that both files have, and the copy of the last frame.
+        assert_eq!(got.len(), 6 * frame);
+        let difference: u64 = (got.iter().zip(&want))
+            .map(|(&a, &b)| u64::from(a.abs_diff(b)))
+            .sum();
+        assert!(difference / (got.len() as u64) < 3, "{difference}");
+    };
+    same(&stitch(&first, &[]).unwrap());
+    // From the second frame: ffmpeg seeks in the two files.
+    let part = stitch(&first, &["--start".as_ref(), "0.03".as_ref()]).unwrap();
+    assert_eq!(part.len(), 5 * frame);
+
+    // Another name: the option gives the file.
+    let other = dir.join("other.insv");
+    std::fs::rename(&second, &other).unwrap();
+    let error = stitch(&first, &[]).unwrap_err();
+    assert!(
+        error.contains("VID_20230101_100000_10_001.insv") && error.contains("--second-lens"),
+        "{error}"
+    );
+    same(&stitch(&first, &["--second-lens".as_ref(), other.as_ref()]).unwrap());
+    // A file that has the two lenses already.
+    let error = stitch(&one_file, &["--second-lens".as_ref(), other.as_ref()]).unwrap_err();
+    assert!(error.contains("has the two lenses"), "{error}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_finished_video_that_cannot_move_to_the_output_is_not_deleted() {
     if !has("ffmpeg") || !has("ffprobe") {
         return;
