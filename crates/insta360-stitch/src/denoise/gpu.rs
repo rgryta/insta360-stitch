@@ -8,7 +8,7 @@
 
 use std::sync::mpsc;
 
-use super::{block_limit, BLOCK, SEARCH_BLOCK};
+use super::{block_limit, filter_values, DenoiseSettings, BLOCK, SEARCH_BLOCK};
 pub(super) use crate::gpu::Fail;
 
 /// The frames that the GPU keeps: the window of 2 [`super::RADIUS`] + 1 frames. The upload of frame p can overwrite
@@ -91,6 +91,19 @@ fn thresholds(cap: f64) -> [u32; 257] {
     out
 }
 
+/// The start of the shader: how a frame of 8 or of 10 bits holds its samples.
+const EIGHT_BITS: &str = "
+const SAMPLE_BITS = 8u;
+const MAX_LEVEL = 255;
+// The bits that a sample has more than 8.
+const MORE_BITS = 0u;
+";
+const TEN_BITS: &str = "
+const SAMPLE_BITS = 16u;
+const MAX_LEVEL = 1023;
+const MORE_BITS = 2u;
+";
+
 pub(super) struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -103,6 +116,8 @@ pub(super) struct Gpu {
     out: wgpu::Buffer,
     read: wgpu::Buffer,
     size: (usize, usize),
+    /// The bytes of a frame.
+    frame_bytes: usize,
     cols: usize,
     rows: usize,
     levels: Vec<Level>,
@@ -121,7 +136,8 @@ const STACK: usize = 5;
 const ENTRIES: [&str; 6] = ["halve", "median", "search", "full", "median3", "stack"];
 
 const TABLE_AT: usize = 0;
-const THR_AT: usize = 512;
+/// After the weight table: 511 weights for 8 bits, 2047 for 10 bits.
+const THR_AT: usize = 2048;
 const GLOB_AT: usize = THR_AT + 2 * 2 * super::RADIUS * 257;
 const SHIFTS_AT: usize = GLOB_AT + 4 * super::RADIUS;
 
@@ -137,15 +153,17 @@ impl Gpu {
     pub(super) fn new(
         width: usize,
         height: usize,
-        table: &[i32; 511],
-        limits: (i32, i32),
+        settings: DenoiseSettings,
+        ten_bits: bool,
         software: bool,
     ) -> std::result::Result<Gpu, Fail> {
+        let (table, limits) = filter_values(settings, ten_bits);
         let (adapter, info) = crate::gpu::adapter(software)?;
 
         // The levels: the half size, the quarter size, and smaller levels while a level has 4 blocks on each side.
         let (cols, rows) = (width.div_ceil(BLOCK), height.div_ceil(BLOCK));
-        let frame = (width * height * 3 / 2).next_multiple_of(4);
+        let frame_bytes = width * height * 3 / 2 * if ten_bits { 2 } else { 1 };
+        let frame = frame_bytes.next_multiple_of(4);
         let mut levels: Vec<Level> = Vec::new();
         let mut shifts = SHIFTS_AT;
         loop {
@@ -228,7 +246,14 @@ impl Gpu {
         let scope = crate::gpu::Scopes::push(&device);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("denoise"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("denoise.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                [
+                    if ten_bits { TEN_BITS } else { EIGHT_BITS },
+                    include_str!("denoise.wgsl"),
+                ]
+                .concat()
+                .into(),
+            ),
         });
         let storage = |binding: u32| wgpu::BindGroupLayoutEntry {
             binding,
@@ -333,6 +358,7 @@ impl Gpu {
             out,
             read,
             size: (width, height),
+            frame_bytes,
             cols,
             rows,
             levels,
@@ -484,7 +510,7 @@ impl Gpu {
         let groups = (self.cols * self.rows).div_ceil(64) as u32;
         calls.push((FULL, p, (groups, count)));
         calls.push((SMOOTH, p, (groups, count)));
-        let words = (self.size.0 * self.size.1 * 3 / 2).div_ceil(4);
+        let words = self.frame_bytes.div_ceil(4);
         calls.push((STACK, p, spread(words.div_ceil(256))));
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.record(&mut encoder, self.levels.len(), &calls);
@@ -505,9 +531,10 @@ impl Gpu {
             .recv()
             .map_err(|e| lost(&e))?
             .map_err(|e| lost(&e))?;
-        let bytes = self.size.0 * self.size.1 * 3 / 2;
         out.clear();
-        out.extend_from_slice(&slice.get_mapped_range().map_err(|e| lost(&e))?[..bytes]);
+        let mapped = slice.get_mapped_range().map_err(|e| lost(&e))?;
+        out.extend_from_slice(&mapped[..self.frame_bytes]);
+        drop(mapped);
         self.read.unmap();
         Ok(())
     }
@@ -540,10 +567,8 @@ mod tests {
 
     #[test]
     fn a_gpu_that_is_lost_stops_the_denoise_with_an_error() {
-        use super::super::{limits, weight_table, DenoiseSettings, Denoiser};
-        let settings = DenoiseSettings::default();
-        let table = weight_table(settings.knee);
-        let gpu = Gpu::new(64, 64, &table, limits(settings), true);
+        use super::super::Denoiser;
+        let gpu = Gpu::new(64, 64, DenoiseSettings::default(), false, true);
         let Some(gpu) = crate::gpu::for_test(gpu) else {
             return;
         };

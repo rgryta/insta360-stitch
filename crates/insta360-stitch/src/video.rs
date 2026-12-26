@@ -20,6 +20,7 @@ use crate::error::{invalid, unsupported, Result};
 use crate::fusion::{FusionGeometry, FusionHistory, FusionMaps};
 use crate::lens::{blend_weight, column_angle, direction, row_angle, LensModel};
 use crate::math::{apply, Mat3};
+use crate::samples::{EightBits, Samples, TenBits};
 use crate::seamflow::{Flows, Geometry, SeamFlow, Strips};
 use crate::stitch::MAX_VIDEO_WIDTH;
 use std::sync::OnceLock;
@@ -43,64 +44,6 @@ fn check_lens_size(lens_size: usize) -> Result<()> {
         return unsupported(format!("unsupported lens stream size {lens_size}"));
     }
     Ok(())
-}
-
-/// How the bytes of a frame hold its samples. The samples are full range.
-trait Samples {
-    /// The bytes of one sample.
-    const BYTES: usize;
-    /// The largest sample.
-    const MAX: f32;
-    /// The chroma sample of a grey pixel.
-    const GREY: f32;
-    /// The steps of 8 bits in one step of these samples.
-    const STEP: f32 = 255.0 / Self::MAX;
-    /// Sample `i` of `plane`.
-    fn get(plane: &[u8], i: usize) -> f32;
-    /// Sets sample `i` of `plane` to the nearest step of `value`.
-    fn put(plane: &mut [u8], i: usize, value: f32);
-}
-
-/// yuv420p: one byte for each sample.
-struct EightBits;
-
-impl Samples for EightBits {
-    const BYTES: usize = 1;
-    const MAX: f32 = 255.0;
-    const GREY: f32 = 128.0;
-    #[inline(always)]
-    fn get(plane: &[u8], i: usize) -> f32 {
-        plane[i] as f32
-    }
-    #[inline(always)]
-    fn put(plane: &mut [u8], i: usize, value: f32) {
-        plane[i] = (value + 0.5) as u8;
-    }
-}
-
-/// yuv420p10le: two bytes for each sample, the low byte first.
-struct TenBits;
-
-impl TenBits {
-    #[inline(always)]
-    fn sample(plane: &[u8], i: usize) -> u16 {
-        u16::from_le_bytes([plane[2 * i], plane[2 * i + 1]])
-    }
-}
-
-impl Samples for TenBits {
-    const BYTES: usize = 2;
-    const MAX: f32 = 1023.0;
-    const GREY: f32 = 512.0;
-    #[inline(always)]
-    fn get(plane: &[u8], i: usize) -> f32 {
-        f32::from(Self::sample(plane, i))
-    }
-    #[inline(always)]
-    fn put(plane: &mut [u8], i: usize, value: f32) {
-        let value = (value + 0.5).min(Self::MAX) as u16;
-        plane[2 * i..2 * i + 2].copy_from_slice(&value.to_le_bytes());
-    }
 }
 
 /// The lens model at one output position: u0, v0, u1, v1 (lens pixels), the seam weight of lens 0, and how far
@@ -316,7 +259,7 @@ impl FrameStitcher {
         move |x, y| {
             let i = (x / size * size + y) * size + x % size;
             match ten_bits {
-                true => (TenBits::sample(src, i) >> 2) as u8,
+                true => TenBits::upper(src, i),
                 false => src[i],
             }
         }

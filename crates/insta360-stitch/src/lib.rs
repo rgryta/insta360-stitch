@@ -36,6 +36,7 @@ mod orientation;
 #[cfg(feature = "gpu")]
 mod photo_gpu;
 mod preview;
+mod samples;
 #[cfg(feature = "seam-model")]
 mod seam_model;
 mod seamflow;
