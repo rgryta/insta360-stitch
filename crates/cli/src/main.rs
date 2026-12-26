@@ -1028,7 +1028,7 @@ struct Probe {
     frame_count: usize,
     /// The colour tags of the source, as ffmpeg options for the raw pipe input. A raw pipe does not keep them.
     colour_args: Vec<String>,
-    /// The source is full range (pc), as the X5 records.
+    /// The source is full range (pc), as all supported cameras except the X6 record.
     full_range: bool,
     /// The bits each second of the whole .insv file. `probe` sets it; the parser leaves 0.
     file_bitrate: u64,
@@ -1364,12 +1364,13 @@ fn parse_probe(text: &str) -> Result<Probe> {
         ("color_space", "-colorspace"),
         ("color_primaries", "-color_primaries"),
         ("color_transfer", "-color_trc"),
-        ("color_range", "-color_range"),
     ] {
         if let Some(value) = first.get(key).filter(|v| !v.is_empty() && **v != "unknown") {
             colour_args.extend([option.to_string(), value.to_string()]);
         }
     }
+    // The decoder gives full range (see `decoder_command`).
+    colour_args.extend(["-color_range", "pc"].map(String::from));
     Ok(Probe {
         lens_size: width,
         lens_height: height,
@@ -1918,22 +1919,24 @@ fn decoder_command(
     range: FrameRange,
 ) -> Command {
     // yuvj420p is the full-range form of yuv420p (the same bytes). Thus, no ffmpeg version changes the range of a
-    // full-range source.
-    let format = if probe.full_range {
-        "yuvj420p"
-    } else {
-        "yuv420p"
-    };
-    let scale = if lens_size < probe.lens_size {
+    // full-range source. The colour fusion and the noise reduction need full range.
+    let mut scale = Vec::new();
+    if lens_size < probe.lens_size {
         // The positions: ffmpeg puts the colour samples between two columns. The stitch and the camera have them on
         // the left column, and the colour would be 0.3 pixel to the side.
-        let positions = "in_h_chr_pos=0:out_h_chr_pos=0";
-        format!(
-            "scale={lens_size}:{}:flags=area:{positions},",
+        scale.push(format!(
+            "{lens_size}:{}:flags=area:in_h_chr_pos=0:out_h_chr_pos=0",
             2 * lens_size
-        )
-    } else {
-        String::new()
+        ));
+    }
+    if !probe.full_range {
+        // ffmpeg rounds the colour planes down when it changes the range: at 8 bits, the colours are half a level too
+        // low (measured). At 12 bits, the error is 0.1 level. The last filter then changes the frame to 8 bits.
+        scale.push("in_range=tv:out_range=pc,format=yuv420p12le".into());
+    }
+    let scale = match scale.is_empty() {
+        true => String::new(),
+        false => format!("scale={},", scale.join(":")),
     };
     // A band stream goes into a square at its row (see `band_offset`), lens 0 on top as for a square stream.
     let pad = band.map_or(String::new(), |row| {
@@ -1992,12 +1995,12 @@ fn decoder_command(
         .arg("-i")
         .arg(ffmpeg_file(input))
         .arg("-filter_complex")
-        .arg(format!("{lenses}vstack=inputs=2,{scale}format={format}[v]"))
+        .arg(format!("{lenses}vstack=inputs=2,{scale}format=yuvj420p[v]"))
         // passthrough: after the clock, no frame is dropped or repeated.
         .args(["-map", "[v]", "-fps_mode", "passthrough"])
         // The decoder stops by itself after the last frame of the range. Else it writes errors to a closed pipe.
         .args(["-frames:v", &range.count.to_string()]);
-    command.args(["-f", "rawvideo", "-pix_fmt", format, "pipe:1"]);
+    command.args(["-f", "rawvideo", "-pix_fmt", "yuvj420p", "pipe:1"]);
     command
 }
 
@@ -2410,13 +2413,8 @@ fn video(
             None => Box::new(encoded),
         };
 
-        // The colour fusion converts the frames to RGB as full-range BT.709, as the X5 records.
-        let color_fusion = !options.no_color_fusion && probe.full_range;
-        if !options.no_color_fusion && !probe.full_range {
-            eprintln!(
-                "insta360-stitch: the source is not full range. The video has no colour fusion"
-            );
-        }
+        // The colour fusion converts the frames to RGB as full-range BT.709, as the cameras record.
+        let color_fusion = !options.no_color_fusion;
         // In the Bullet Time view, the seam flow made the seam less like the Studio export (Y PSNR of the seam band
         // 17.5 dB with the flow, 18.1 dB without): it pulls the stick on the seam into the image.
         let no_seam_flow = options.no_seam_flow || options.bullet_time_view;
@@ -3626,7 +3624,7 @@ mod tests {
                     "-color_trc",
                     "bt709",
                     "-color_range",
-                    "tv"
+                    "pc"
                 ]
                 .map(String::from)
                 .to_vec(),
@@ -4812,10 +4810,10 @@ mod tests {
             "{tuned:?}"
         );
         let limited = args("tv", 32);
-        let filter = "[l0][l1]vstack=inputs=2,scale=32:64:flags=area:in_h_chr_pos=0:out_h_chr_pos=0,format=yuv420p[v]";
+        let filter = "[l0][l1]vstack=inputs=2,scale=32:64:flags=area:in_h_chr_pos=0:out_h_chr_pos=0:in_range=tv:out_range=pc,format=yuv420p12le,format=yuvj420p[v]";
         assert!(limited.iter().any(|a| a.ends_with(filter)), "{limited:?}");
         assert!(
-            limited.windows(2).any(|w| w == ["-pix_fmt", "yuv420p"]),
+            limited.windows(2).any(|w| w == ["-pix_fmt", "yuvj420p"]),
             "{limited:?}"
         );
     }
@@ -4855,10 +4853,73 @@ mod tests {
             let count = columns.len() as f64;
             let shift = columns.map(|x| {
                 let source = ((2.0 * x as f64 + 0.5) * scale - 0.5) / 2.0;
-                (f64::from(row[x]) - 10.0) / 7.0 - source
+                // The decoder gives full range.
+                let limited = (f64::from(row[x]) - 128.0) * 224.0 / 255.0 + 128.0;
+                (limited - 10.0) / 7.0 - source
             });
             let shift = shift.sum::<f64>() / count * 2.0 / scale;
             assert!(shift.abs() < 0.08, "{size}: {shift} pixels");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The X6 records 10 bits with a limited range.
+    #[test]
+    fn the_decoder_changes_a_limited_range_to_full_range() {
+        if !crate::wind_filter::common::has("ffmpeg") {
+            return;
+        }
+        let dir = new_temp_folder(&std::env::temp_dir()).unwrap();
+        let input = dir.join("in.mkv");
+        let options = test_video_options();
+        // (10-bit limited range, 8-bit full range) of Y and of the two colour planes.
+        for (luma, chroma) in [
+            ((64, 0), (512, 128)),
+            ((940, 255), (960, 255)),
+            ((502, 128), (64, 0)),
+        ] {
+            let source = format!(
+                "color=size=64x64:rate=24:duration=0.1,format=yuv420p10le,geq=lum={}:cb={1}:cr={1}",
+                luma.0, chroma.0
+            );
+            let status = Command::new("ffmpeg")
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i", &source])
+                .args([
+                    "-map",
+                    "0",
+                    "-map",
+                    "0",
+                    "-c:v",
+                    "ffv1",
+                    "-color_range",
+                    "tv",
+                ])
+                .arg(&input)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            // A stream without the tag is also limited range.
+            for tag in ["|color_range=tv", ""] {
+                let line = format!("width=64|height=64|r_frame_rate=24/1|nb_frames=1{tag}\n");
+                let probe = parse_probe(&line.repeat(2)).unwrap();
+                for size in [64, 32] {
+                    let range = FrameRange::whole(&probe);
+                    let out = decoder_command(&options, &probe, size, None, &input, range)
+                        .output()
+                        .unwrap();
+                    let (y, colour) = out.stdout.split_at(2 * size * size);
+                    assert_eq!(colour.len(), size * size);
+                    let near = |plane: &[u8], want: i32| {
+                        plane.iter().all(|&v| (i32::from(v) - want).abs() <= 1)
+                    };
+                    assert!(near(y, luma.1), "{luma:?} {tag} {size}: {}", y[0]);
+                    assert!(
+                        near(colour, chroma.1),
+                        "{chroma:?} {tag} {size}: {}",
+                        colour[0]
+                    );
+                }
+            }
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

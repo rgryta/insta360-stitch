@@ -483,7 +483,7 @@ fn a_narrow_video_reads_the_scaled_lenses_at_the_correct_positions() {
             .args(["-v", "error", "-i"])
             .arg(input)
             .args(["-filter_complex", filter, "-map", "[v]", "-frames:v", "1"])
-            .args(["-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1"])
+            .args(["-f", "rawvideo", "-pix_fmt", "yuvj420p", "pipe:1"])
             .output()
             .unwrap();
         assert!(out.status.success());
@@ -492,7 +492,8 @@ fn a_narrow_video_reads_the_scaled_lenses_at_the_correct_positions() {
     let got = frame(&output, "[0:v]null[v]");
     let lenses = frame(
         &input,
-        "[0:v:1][0:v:0]vstack=inputs=2,scale=128:256:flags=area:in_h_chr_pos=0:out_h_chr_pos=0[v]",
+        // The clip has a limited range: the program changes it to full range.
+        "[0:v:1][0:v:0]vstack=inputs=2,scale=128:256:flags=area:in_h_chr_pos=0:out_h_chr_pos=0:in_range=tv:out_range=pc,format=yuv420p12le,format=yuvj420p[v]",
     );
     let trailer = insta360_stitch::read_trailer(&mut std::fs::File::open(&input).unwrap()).unwrap();
     let stitcher = insta360_stitch::Stitcher::new(trailer);

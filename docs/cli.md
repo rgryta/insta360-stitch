@@ -300,8 +300,8 @@ files that fit.
 By default, the CLI matches the colours of the two lenses at the seam, as the Studio export
 ("Chromatic Calibration"). It calculates the correction for each frame, and it changes only the pixels
 near the seam. Use `--no-color-fusion` to stitch without it. When the stitch is the slow step (a fast
-encoder), an 8K video took approximately 11% more time with the colour fusion. The CLI needs a full-range
-source, as the X5 records (BT.709). With another source, for example a video of the X6, it stitches without the colour fusion and says so.
+encoder), an 8K video took approximately 11% more time with the colour fusion. The colour
+fusion needs full range. A video with a limited range (the X6) becomes full range in the decoder.
 
 ### Time range
 
@@ -447,7 +447,7 @@ box is at the end of the file. A `--bullet-time-view` video is flat: it has
 no 360 video metadata, and its `moov` box is at the end of the file.
 
 The output keeps the global metadata of the `.insv` file, for example `creation_time`, the audio
-and the colour tags (the X5 records full range, BT.709).
+and the colour tags (BT.709). The output always has full range.
 
 The tool writes its temporary files in a folder next to the output, not in the system temporary
 folder. That folder can be in memory, and a long 8K video can be larger than the memory. Thus,

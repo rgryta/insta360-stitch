@@ -84,8 +84,11 @@ shift of the frame.
 | X6 | Standard, premium (changed) | 1920x1920 | 3840x1920 | 2 | 0.30 to 0.37 | 0.39 to 0.45 |
 | X5 | Standard (changed), TimeShift | 3840x3840 | 7680x3840 | 3 | 0.33 to 0.39 | 0.63 to 1.53 |
 
-- The X6 records 10-bit video with a limited range. The output has 8 bits, and it has no colour fusion (see
-  [CLI](cli.md#colour-fusion)).
+- The X6 records 10-bit video with a limited range, and the Studio export has a limited range too. The CLI changes the
+  video to full range and 8 bits. In one frame with a clear colour difference between the lenses, the colour fusion
+  decreased the mean difference from Studio (blurred, less than 3 degrees from the seam) from 2.6 to 1.5 levels. In two
+  other frames, it decreased from 1.4 to 1.3 and 1.4 levels. The Studio export is approximately 0.6 level darker than the
+  source.
 - The seam flow of these cameras uses the limits and the strip masks of the X5.
 
 ## How the library got to these values
