@@ -607,13 +607,15 @@ mod tests {
                     let max = *diffs.iter().max().unwrap();
                     let different = diffs.iter().filter(|&&d| d > 0).count();
                     eprintln!(
-                        "mei {}, flow {}: max {max}, {different} different bytes",
+                        "mei {}, flow {}: max {max}, {different} different samples",
                         model.lenses[0].mei.is_some(),
                         flow.is_some()
                     );
                     assert!(max <= 2, "max difference {max}");
-                    // A real GPU rounds 0.04 % of the bytes to the other level, the software adapter on Windows 1.5 %.
-                    assert!(different * 20 < diffs.len(), "{different} different bytes");
+                    // A real GPU rounds 0.04 % of the samples to the other level, the software adapter on Windows up to
+                    // 3.4 %. The steps of 10 bits are 4 times finer: 4 times as many samples round to the other step.
+                    let limit = diffs.len() / 20 * if ten_bits { 4 } else { 1 };
+                    assert!(different < limit, "{different} different samples");
                 }
             }
         }
