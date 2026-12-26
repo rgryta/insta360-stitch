@@ -2,7 +2,7 @@
 // Each test file uses some of them.
 #![allow(dead_code)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[path = "../../../insta360-stitch/tests/common/mod.rs"]
@@ -61,6 +61,13 @@ pub fn synthetic_insv_of(name: &str, audio: bool, size: &str) -> (PathBuf, PathB
         .status()
         .unwrap();
     assert!(status.success());
+    let input = dir.join("in.insv");
+    add_trailer(&lenses, &input);
+    (dir, input)
+}
+
+/// Writes the video `lenses` with the trailer of the synthetic photo to `output`.
+pub fn add_trailer(lenses: &Path, output: &Path) {
     let photo = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/fixtures/synthetic_x5.insp"
@@ -68,9 +75,7 @@ pub fn synthetic_insv_of(name: &str, audio: bool, size: &str) -> (PathBuf, PathB
     .unwrap();
     let tail = &photo[photo.len() - insta360_stitch::TAIL_LENGTH..];
     let length = insta360_stitch::trailer_length(tail, photo.len() as u64).unwrap() as usize;
-    let mut insv = std::fs::read(&lenses).unwrap();
+    let mut insv = std::fs::read(lenses).unwrap();
     insv.extend_from_slice(&photo[photo.len() - length..]);
-    let input = dir.join("in.insv");
-    std::fs::write(&input, insv).unwrap();
-    (dir, input)
+    std::fs::write(output, insv).unwrap();
 }

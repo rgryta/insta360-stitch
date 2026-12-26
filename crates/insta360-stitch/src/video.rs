@@ -189,6 +189,14 @@ impl FrameStitcher {
         })
     }
 
+    /// For the lens pictures of a small copy (`.lrv`): they are 0.39 pixel to the right of and below the pictures of
+    /// the recording. The camera takes the first pixel of each block, not the mean: (1 - 832 / 3840) / 2. In 4
+    /// recordings of 3 sizes we measured 0.29 to 0.45 pixel, on both lenses. Call it before `with_scaled_lenses`.
+    pub fn with_small_copy_lenses(mut self) -> Self {
+        self.model.shift(0.39);
+        self
+    }
+
     /// Changes the size of the input frames: the caller scales the lens streams to `lens_size` x `lens_size` before
     /// the stitch, for example for an output that is narrower than two lens streams. Make the stitcher for the size of
     /// the streams in the file, then call this. A stitcher that is made for the smaller size reads each lens up to
@@ -875,6 +883,27 @@ mod tests {
     }
 
     #[cfg(feature = "seam-model")]
+    #[test]
+    fn a_small_copy_has_its_lens_centres_to_the_right_and_down_before_the_scale() {
+        let photo = include_bytes!("../../../tests/fixtures/synthetic_x5.insp");
+        let stitcher = crate::Stitcher::new(crate::parse_trailer(photo).unwrap());
+        let frames = || stitcher.frame_stitcher(832, None).unwrap();
+        let centres = |frames: FrameStitcher| frames.model.lenses.map(|lens| [lens.cx, lens.cy]);
+        let recording = centres(frames());
+        let small = centres(frames().with_small_copy_lenses());
+        let half = centres(
+            (frames().with_small_copy_lenses())
+                .with_scaled_lenses(416)
+                .unwrap(),
+        );
+        for l in 0..2 {
+            for axis in 0..2 {
+                assert!((small[l][axis] - recording[l][axis] - 0.39).abs() < 1e-9);
+                assert!((half[l][axis] - ((small[l][axis] + 0.5) / 2.0 - 0.5)).abs() < 1e-9);
+            }
+        }
+    }
+
     #[test]
     fn a_stitcher_with_a_seam_model_makes_the_flow_with_the_network() {
         use crate::seam_model::tests::fixture_model;

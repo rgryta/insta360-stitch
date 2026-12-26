@@ -1018,6 +1018,8 @@ struct Probe {
     lens_size: usize,
     /// The height of the lens streams: less than `lens_size` for the band streams of Bullet Time.
     lens_height: usize,
+    /// One stream with the two lenses side by side, lens 0 on the left: a small copy (`.lrv`).
+    side_by_side: bool,
     /// The frame rate as ffprobe gives it (for example 60000/1001), and as a number.
     rate: String,
     fps: f64,
@@ -1249,7 +1251,8 @@ fn ffmpeg_file(path: &Path) -> std::ffi::OsString {
 }
 
 /// Reads the size, the frame rate, the frame count and the colour tags of the lens streams.
-/// A .insv file that the library can stitch has two square video streams, one for each lens.
+/// A .insv file that the library can stitch has two square video streams, one for each lens. A small copy (.lrv) has
+/// one stream with the two lenses side by side.
 fn probe(ffprobe: &str, input: &Path) -> Result<Probe> {
     let out = Command::new(ffprobe)
         .args(["-v", "error", "-select_streams", "v", "-show_entries"])
@@ -1307,8 +1310,10 @@ fn parse_probe(text: &str) -> Result<Probe> {
                 .collect()
         })
         .collect();
-    let [first, second, ..] = streams.as_slice() else {
-        return Err("expected one video stream per lens".into());
+    let (first, second) = match streams.as_slice() {
+        [first, second, ..] => (first, second),
+        [both] => (both, both),
+        [] => return Err("the file has no video stream".into()),
     };
     let number = |s: &std::collections::HashMap<&str, &str>, key: &str| -> Option<usize> {
         s.get(key).and_then(|v| v.parse().ok())
@@ -1319,8 +1324,16 @@ fn parse_probe(text: &str) -> Result<Probe> {
             number(s, "height").ok_or("no stream height")?,
         ))
     };
-    let (width, height) = size(first)?;
-    let other = size(second)?;
+    let (mut width, height) = size(first)?;
+    let mut other = size(second)?;
+    let side_by_side = streams.len() == 1;
+    if side_by_side {
+        if width != 2 * height {
+            return Err("expected one video stream per lens".into());
+        }
+        width = height;
+        other.0 = width;
+    }
     if other != (width, height) || height > width {
         return Err(format!(
             "unsupported lens streams {width}x{height} and {}x{}",
@@ -1358,6 +1371,7 @@ fn parse_probe(text: &str) -> Result<Probe> {
     Ok(Probe {
         lens_size: width,
         lens_height: height,
+        side_by_side,
         rate,
         fps,
         frame_count,
@@ -1892,7 +1906,7 @@ impl Read for Decoder {
     }
 }
 
-/// The decoder: lens 0 is the second video stream. ffmpeg stacks the two lenses into one frame, lens 0 on top.
+/// The decoder: lens 0 is the second video stream, or the left half of the stream of a small copy. ffmpeg stacks the two lenses into one frame, lens 0 on top.
 fn decoder_command(
     options: &VideoOptions,
     probe: &Probe,
@@ -1943,7 +1957,14 @@ fn decoder_command(
         "{pad}{count}fps={}:start_time={start:.6}:eof_action=pass",
         probe.rate
     );
-    let lenses = format!("[0:v:1]{clock}[l0];[0:v:0]{clock}[l1];[l0][l1]");
+    let lenses = if probe.side_by_side {
+        let size = probe.lens_size;
+        format!(
+            "[0:v:0]{clock},split[a][b];[a]crop={size}:{size}:0:0[l0];[b]crop={size}:{size}:{size}:0[l1];[l0][l1]"
+        )
+    } else {
+        format!("[0:v:1]{clock}[l0];[0:v:0]{clock}[l1];[l0][l1]")
+    };
     let mut command = Command::new(&options.ffmpeg);
     command.args(["-v", "error", "-nostdin"]);
     if let Some(hwaccel) = &options.hwaccel {
@@ -2172,9 +2193,12 @@ fn video(
         None => options.width.unwrap_or(2 * probe.lens_size),
     };
     let lens_size = probe.lens_size.min(width / 2);
-    let frames = stitcher
-        .frame_stitcher(probe.lens_size, Some(width))?
-        .with_scaled_lenses(lens_size)?;
+    let frames = stitcher.frame_stitcher(probe.lens_size, Some(width))?;
+    let frames = match probe.side_by_side {
+        true => frames.with_small_copy_lenses(),
+        false => frames,
+    }
+    .with_scaled_lenses(lens_size)?;
     let frames = match seam_model {
         Some(model) => seam_model::add(frames, model, options.seam_mix)?,
         None => frames,
@@ -3590,6 +3614,7 @@ mod tests {
             Probe {
                 lens_size: 3840,
                 lens_height: 3840,
+                side_by_side: false,
                 rate: "24/1".into(),
                 fps: 24.0,
                 frame_count: 80,
@@ -3610,10 +3635,17 @@ mod tests {
                 wrong_times: false,
             }
         );
+        // A small copy (.lrv): one stream with the two lenses.
+        let small = parse_probe("width=1664|height=832|r_frame_rate=30/1|nb_frames=9\n").unwrap();
+        assert_eq!(
+            (small.lens_size, small.lens_height, small.side_by_side),
+            (832, 832, true)
+        );
         let ntsc = "width=2880|height=2880|r_frame_rate=60000/1001|nb_frames=233\n".repeat(2);
         assert!((parse_probe(&ntsc).unwrap().fps - 59.94).abs() < 0.01);
         for bad in [
             line("80"),
+            String::new(),
             "width=1920|height=3840|r_frame_rate=24/1|nb_frames=80\n".repeat(2),
             "width=64|height=64|r_frame_rate=0/1|nb_frames=5\n".repeat(2),
             "width=64|height=64|r_frame_rate=24/1|nb_frames=N/A\n".repeat(2),

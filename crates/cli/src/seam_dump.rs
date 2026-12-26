@@ -118,10 +118,16 @@ pub fn seam_dump(
         .transpose()?;
     let trailer = read_trailer(&mut BufReader::new(File::open(input)?))?;
     let probe = probe(&options.ffprobe, input)?;
-    if probe.lens_height != probe.lens_size {
+    if probe.lens_height != probe.lens_size || probe.side_by_side {
         return Err(format!(
-            "the dump needs square lens streams, not {}x{}",
-            probe.lens_size, probe.lens_height
+            "the dump needs a square stream for each lens, not {}x{}{}",
+            probe.lens_size,
+            probe.lens_height,
+            if probe.side_by_side {
+                " side by side"
+            } else {
+                ""
+            }
         )
         .into());
     }

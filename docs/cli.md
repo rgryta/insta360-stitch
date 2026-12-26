@@ -158,6 +158,9 @@ run at the same time. The command writes the stitched video to a work folder nex
 (`insta360-stitch-<process>-<time>-<n>`) and deletes it at the end. If you stop the process (kill), the folder
 stays: delete it.
 
+The input can also be the small copy that the camera writes next to a recording (`LRV_..._01_001.lrv`), for example for
+a fast draft. The output is then 1664x832, or the `--width` that you give. All other options work as for the recording.
+
 The command stitches the frames on the GPU when there is one (with Vulkan, DirectX 12 or Metal), and shows the name of
 the GPU. The seam flow and the colour fusion solve stay on the processor. On two test clips, 99.96 % of the output
 bytes were the same as the stitch on the processor, and almost all other bytes were different by 1 (3 bytes of 265
