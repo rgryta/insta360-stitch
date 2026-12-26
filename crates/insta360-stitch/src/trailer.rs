@@ -66,6 +66,13 @@ const MAX_ATTITUDE_BYTES: u64 = 64 << 20;
 /// `read_imu` averages the IMU samples down to this rate. The gyroscope changes slowly compared with it.
 const IMU_FULL_MAX_RATE_HZ: f64 = 250.0;
 const IMU_SAMPLE_BYTES: usize = 20;
+/// The range of the gyroscope (degrees per second) of a file that does not give it.
+const DEFAULT_GYRO_RANGE: f64 = 2000.0;
+/// The ONE X and the ONE X2: `[u64 time, ms][f64 x 3 acceleration, g][f64 x 3 rate, rad/s]`.
+const COMMON_SAMPLE_BYTES: usize = 56;
+/// The range of the accelerometer of these cameras (g). Their files do not give it: the values are multiples of
+/// 1 / 2048 g.
+const COMMON_ACC_RANGE: f64 = 16.0;
 const PREVIEW_HEADER_BYTES: u64 = 40;
 /// The reader decodes IMU samples until this time after the first frame (µs).
 /// The 0.02 Hz low-pass filter gives no weight to later samples.
@@ -90,7 +97,8 @@ const MAX_PREVIEW_SIDE: u32 = 8192;
 
 /// The raw data from the motion sensor.
 /// Each sample has a time (µs) and 6 raw `u16` values: accelerometer x, y, z, then gyroscope x, y, z.
-/// The value 32768 is zero.
+/// The value 32768 is zero. The samples of the Insta360 ONE X and ONE X2 come in this form too, on the axes of the later
+/// cameras.
 #[derive(Debug, Clone, Default)]
 pub struct Imu {
     pub ts: Vec<f64>,
@@ -143,6 +151,8 @@ pub struct Trailer {
     pub offset: [f64; 16],
     /// The v6 calibration (ExtraMetadata field 111 `offset_v6`), if the file has one. Insta360 uses it before the
     /// older calibrations. For each lens: xi fx fy cx cy rx ry rz tx ty tz d0..d12 width height lens-type.
+    /// For a file without v6, this is the v3 calibration (field 54, Insta360 X3 and ONE X2) in the same form: it is the
+    /// same projection with fewer distortion terms.
     pub offset_v6: Option<[[f64; V6_LENS_VALUES]; 2]>,
     /// The part of the calibration frame that the image shows (ExtraMetadata field 27 `window_crop_info`):
     /// source width and height, image width and height, x and y offset. A video shows 5312 of 5376 pixels.
@@ -215,6 +225,8 @@ pub struct Attitude {
 
 /// The number of values for one lens in the v6 calibration.
 pub const V6_LENS_VALUES: usize = 27;
+/// The number of values for one lens in the v3 calibration.
+const V3_LENS_VALUES: usize = 19;
 
 impl Trailer {
     /// The time spans in which the camera found flicker, in ms from the first frame. Insta360 Studio applies its
@@ -292,6 +304,20 @@ impl Trailer {
     /// Whether the file is a TimeShift (hyperlapse) recording.
     pub fn is_time_shift(&self) -> bool {
         self.sub_media_type == Some(SubMediaType::VideoTimeShift)
+    }
+
+    /// `Some` for the ONE X and the ONE X2: their motion samples are in ms, g and rad/s, not raw, and the times of the
+    /// frames are in ms. The value is the sign of each sensor axis for the axes of the later cameras (Insta360
+    /// `AlignAxes`; the gravity of the sample files agrees).
+    fn common_motion(&self) -> Option<[f64; 3]> {
+        let lens_version = self.offset[15] as u32 >> 8 & 0xff;
+        match (self.lens_type(), lens_version) {
+            (19, _) => Some([1.0, -1.0, -1.0]),
+            // We have no file with this version.
+            (41, 0) => Some([-1.0, -1.0, 1.0]),
+            (41, _) => Some([-1.0, 1.0, -1.0]),
+            _ => None,
+        }
     }
 
     /// Gives the lens type of the calibration: for example 113 for the Insta360 X5.
@@ -379,9 +405,14 @@ pub fn read_trailer<R: Read + Seek>(reader: &mut R) -> Result<Trailer> {
     }
     let metadata = read_at(reader, metadata_at, metadata_len as usize)?;
     let mut trailer = parse_metadata(&metadata)?;
+    let signs = trailer.common_motion();
+    if signs.is_some() {
+        trailer.acc_range = COMMON_ACC_RANGE;
+        trailer.first_frame_us = trailer.first_frame_us.map(|ms| ms * 1e3);
+    }
 
     if let Some(&(imu_at, imu_len)) = records.get(&RECORD_IMU) {
-        trailer.imu = read_imu_window(reader, imu_at, imu_len, trailer.first_frame_us)?;
+        trailer.imu = read_imu_window(reader, imu_at, imu_len, trailer.first_frame_us, signs)?;
         trailer.imu_location = Some((imu_at, imu_len));
     } else {
         trailer.attitude = read_attitude(reader, records.get(&RECORD_ATTITUDE))?;
@@ -390,6 +421,17 @@ pub fn read_trailer<R: Read + Seek>(reader: &mut R) -> Result<Trailer> {
     trailer.exposures = read_exposures(reader, records.get(&RECORD_EXPOSURE))?;
     trailer.exposures_lens1 = read_exposures(reader, records.get(&RECORD_EXPOSURE_LENS1))?;
     trailer.frame_times = read_frame_times(reader, records.get(&RECORD_FRAME_TIMES))?;
+    if signs.is_some() {
+        let tables = [&mut trailer.exposures, &mut trailer.exposures_lens1];
+        for exposure in tables.into_iter().flatten().flatten() {
+            exposure.timestamp_us *= 1e3;
+        }
+        trailer
+            .frame_times
+            .iter_mut()
+            .flatten()
+            .for_each(|t| *t *= 1e3);
+    }
     trailer.flicker = read_flicker(reader, records.get(&RECORD_FLICKER))?;
     trailer.highlights = read_highlights(reader, records.get(&RECORD_HIGHLIGHTS))?;
     trailer.gps = read_gps(reader, records.get(&RECORD_GPS))?;
@@ -498,7 +540,8 @@ pub fn read_imu<R: Read + Seek>(reader: &mut R, trailer: &Trailer) -> Result<Imu
         }
         return unsupported("no IMU record in trailer");
     };
-    let total = (len / IMU_SAMPLE_BYTES as u64) as usize;
+    let signs = trailer.common_motion();
+    let total = sample_count(len, signs);
     if total == 0 {
         return unsupported("no IMU record in trailer");
     }
@@ -510,7 +553,7 @@ pub fn read_imu<R: Read + Seek>(reader: &mut R, trailer: &Trailer) -> Result<Imu
     let mut still = StillBias::new();
     let (mut warm_up, mut index, mut last_ts) = (0, 0, f64::NEG_INFINITY);
     while index < total && warm_up < StillBias::WARM_UP {
-        for (sample, next) in &read_imu_chunk(reader, at, index, total)? {
+        for (sample, next) in &read_imu_chunk(reader, at, index, total, signs)? {
             if warm_up < StillBias::WARM_UP && usable_sample(sample, *next, &mut last_ts) {
                 still.process(&gyro_rate(sample, trailer.gyro_range));
                 warm_up += 1;
@@ -525,7 +568,7 @@ pub fn read_imu<R: Read + Seek>(reader: &mut R, trailer: &Trailer) -> Result<Imu
     let mut remainder = [0f64; 6];
     let mut index = 0;
     while index < total {
-        let samples = read_imu_chunk(reader, at, index, total)?;
+        let samples = read_imu_chunk(reader, at, index, total, signs)?;
         if group == 0 {
             // A wrong time at an end of the chunk would give a wrong rate.
             let (mut start, mut last, mut count) = (None, f64::NEG_INFINITY, 0usize);
@@ -582,6 +625,39 @@ pub fn read_imu<R: Read + Seek>(reader: &mut R, trailer: &Trailer) -> Result<Imu
 
 type ImuSample = [u8; IMU_SAMPLE_BYTES];
 
+fn sample_bytes(signs: Option<[f64; 3]>) -> usize {
+    match signs {
+        Some(_) => COMMON_SAMPLE_BYTES,
+        None => IMU_SAMPLE_BYTES,
+    }
+}
+
+fn sample_count(len: u64, signs: Option<[f64; 3]>) -> usize {
+    (len / sample_bytes(signs) as u64) as usize
+}
+
+/// Changes a sample of the ONE X or the ONE X2 to the form of the later cameras.
+fn raw_sample(sample: &[u8; COMMON_SAMPLE_BYTES], signs: [f64; 3]) -> ImuSample {
+    let words = sample.as_chunks::<8>().0;
+    let mut out = [0; IMU_SAMPLE_BYTES];
+    out[..8].copy_from_slice(
+        &u64::from_le_bytes(words[0])
+            .saturating_mul(1000)
+            .to_le_bytes(),
+    );
+    for (k, word) in words[1..].iter().enumerate() {
+        let range = if k < 3 {
+            COMMON_ACC_RANGE
+        } else {
+            DEFAULT_GYRO_RANGE.to_radians()
+        };
+        let value = signs[k % 3] * f64::from_le_bytes(*word) / range * 32768.0 + 32768.0;
+        // A value outside the range becomes an end of the range. NaN becomes 0, which the levelling does not use.
+        out[8 + k * 2..][..2].copy_from_slice(&(value.round() as u16).to_le_bytes());
+    }
+    out
+}
+
 /// Reads the samples of an IMU record (`total` samples at `at`) from `index`, at most one chunk. Each sample has the
 /// time of the sample after it, also at the end of the chunk.
 fn read_imu_chunk<R: Read + Seek>(
@@ -589,10 +665,15 @@ fn read_imu_chunk<R: Read + Seek>(
     at: u64,
     index: usize,
     total: usize,
+    signs: Option<[f64; 3]>,
 ) -> Result<Vec<(ImuSample, Option<f64>)>> {
     let count = (IMU_READ_CHUNK + 1).min(total - index);
-    let position = at + (index * IMU_SAMPLE_BYTES) as u64;
-    let bytes = read_at(reader, position, count * IMU_SAMPLE_BYTES)?;
+    let position = at + (index * sample_bytes(signs)) as u64;
+    let mut bytes = read_at(reader, position, count * sample_bytes(signs))?;
+    if let Some(signs) = signs {
+        let common = bytes.as_chunks::<COMMON_SAMPLE_BYTES>().0;
+        bytes = common.iter().flat_map(|s| raw_sample(s, signs)).collect();
+    }
     let samples = bytes.as_chunks::<IMU_SAMPLE_BYTES>().0;
     let next = samples.iter().skip(1).map(|s| Some(sample_time(s)));
     Ok(samples
@@ -968,8 +1049,9 @@ fn read_imu_window<R: Read + Seek>(
     at: u64,
     len: u64,
     first_frame_us: Option<f64>,
+    signs: Option<[f64; 3]>,
 ) -> Result<Option<Imu>> {
-    let total = (len / IMU_SAMPLE_BYTES as u64) as usize;
+    let total = sample_count(len, signs);
     if total == 0 {
         return Ok(None);
     }
@@ -977,7 +1059,7 @@ fn read_imu_window<R: Read + Seek>(
     let (mut limit, mut last_ts) = (f64::INFINITY, f64::NEG_INFINITY);
     let mut index = 0;
     'chunks: while index < total.min(MAX_IMU_WINDOW_SAMPLES) {
-        for (sample, next) in &read_imu_chunk(reader, at, index, total)? {
+        for (sample, next) in &read_imu_chunk(reader, at, index, total, signs)? {
             let ts = sample_time(sample);
             // A wrong late time would end the window.
             if ts > last_ts && !time_fits(ts, *next, &mut last_ts) {
@@ -1013,7 +1095,7 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
         local_time: None,
         first_frame_us: None,
         acc_range: 8.0,
-        gyro_range: 2000.0,
+        gyro_range: DEFAULT_GYRO_RANGE,
         imu: None,
         exposures: None,
         exposures_lens1: None,
@@ -1030,6 +1112,7 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
         imu_location: None,
     };
     let mut offset: Option<Vec<f64>> = None;
+    let mut offset_v3 = None;
     let mut found_guard = None;
     for field in ProtobufFields::new(metadata) {
         match field? {
@@ -1082,6 +1165,7 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
                 }
             }
             (111, Value::Bytes(bytes)) => trailer.offset_v6 = parse_offset_v6(bytes),
+            (54, Value::Bytes(bytes)) => offset_v3 = parse_offset_v3(bytes),
             (27, Value::Bytes(bytes)) => {
                 // As Insta360: a missing size is 1 and a missing offset is 0. Without a source width, no crop.
                 let mut crop = [1.0, 1.0, 1.0, 1.0, 0.0, 0.0];
@@ -1109,6 +1193,7 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
             _ => {}
         }
     }
+    trailer.offset_v6 = trailer.offset_v6.or(offset_v3);
     // As Studio: the guard that the camera found replaces the guard of the settings. A diving housing or a filter stays.
     if let (Some(guard), OffsetState::Common | OffsetState::ProtectA | OffsetState::ProtectS) =
         (found_guard, trailer.offset_state)
@@ -1125,33 +1210,51 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
     }
 }
 
-/// Reads the v6 calibration: `2`, the values of the two lenses, and a version word (version = word >> 16).
-/// A field in a different form gives `None`: then the stitcher uses the first calibration.
-fn parse_offset_v6(bytes: &[u8]) -> Option<[[f64; V6_LENS_VALUES]; 2]> {
+/// Reads a v3 or v6 calibration: `2`, the N values of each lens, and a version word (version = word >> 16).
+/// A field in a different form gives `None`: then the stitcher uses an older calibration.
+fn parse_lenses<const N: usize>(bytes: &[u8], version: u64) -> Option<[[f64; N]; 2]> {
     let values: Vec<f64> = String::from_utf8_lossy(bytes)
         .split('_')
         .map(|v| v.parse().unwrap_or(f64::NAN))
         .collect();
-    let [2.0, lenses @ .., version] = values.as_slice() else {
+    let [2.0, lenses @ .., word] = values.as_slice() else {
         return None;
     };
-    if lenses.len() != 2 * V6_LENS_VALUES || (*version as u64) >> 16 != 6 {
+    if lenses.len() != 2 * N || (*word as u64) >> 16 != version {
         return None;
     }
-    let lens = |l: usize| -> [f64; V6_LENS_VALUES] {
-        std::array::from_fn(|k| lenses[l * V6_LENS_VALUES + k])
-    };
-    let v6 = [lens(0), lens(1)];
-    // The projection divides by z + xi: xi > 0.5 keeps it positive for all rays up to 120 degrees.
-    let usable = |c: &[f64; V6_LENS_VALUES]| {
+    Some(std::array::from_fn(|l| {
+        std::array::from_fn(|k| lenses[l * N + k])
+    }))
+}
+
+fn parse_offset_v6(bytes: &[u8]) -> Option<[[f64; V6_LENS_VALUES]; 2]> {
+    parse_lenses(bytes, 6).filter(usable_calibration)
+}
+
+/// Reads the v3 calibration in the form of v6. For each lens: xi fx fy cx cy rx ry rz tx ty tz k1 k2 k3 p1 p2 width
+/// height lens-type. The order of p1 and p2 is from a comparison with Studio exports of an X3 and a ONE X2.
+fn parse_offset_v3(bytes: &[u8]) -> Option<[[f64; V6_LENS_VALUES]; 2]> {
+    let lenses = parse_lenses::<V3_LENS_VALUES>(bytes, 3)?.map(|c| {
+        let mut v6 = [0.0; V6_LENS_VALUES];
+        v6[..14].copy_from_slice(&c[..14]);
+        (v6[16], v6[17]) = (c[15], c[14]);
+        v6[24..].copy_from_slice(&c[16..]);
+        v6
+    });
+    Some(lenses).filter(usable_calibration)
+}
+
+/// The projection divides by z + xi: xi > 0.5 keeps it positive for all rays up to 120 degrees.
+fn usable_calibration(lenses: &[[f64; V6_LENS_VALUES]; 2]) -> bool {
+    lenses.iter().all(|c| {
         c.iter().all(|v| v.is_finite())
             && c[0] > 0.5
             && c[1] > 0.0
             && c[2] > 0.0
             && c[24] > 2.0
             && c[25] > 1.0
-    };
-    v6.iter().all(usable).then_some(v6)
+    })
 }
 
 enum Value<'a> {
@@ -1243,7 +1346,9 @@ mod tests {
         // A large IMU record with all times 0: the time limit never stops the read.
         let len = ((MAX_IMU_WINDOW_SAMPLES + 5000) * IMU_SAMPLE_BYTES) as u64;
         let mut zeros = std::io::Cursor::new(vec![0u8; len as usize]);
-        let imu = read_imu_window(&mut zeros, 0, len, None).unwrap().unwrap();
+        let imu = read_imu_window(&mut zeros, 0, len, None, None)
+            .unwrap()
+            .unwrap();
         assert_eq!(imu.ts.len(), MAX_IMU_WINDOW_SAMPLES);
     }
 
