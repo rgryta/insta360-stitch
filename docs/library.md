@@ -57,6 +57,9 @@ Then use `Stitcher::photo`, `photo_into` or `photo_bands` for a photo, `Stitcher
 video, and `Stitcher::video_maps` for the remap planes. For these two, give the size of the lens streams in the file. If
 you scale the streams down before a stabilized stitch, also call `FrameStitcher::with_scaled_lenses` with the new size.
 For the lenses of a small copy (`.lrv`), first call `FrameStitcher::with_small_copy_lenses`.
+For frames with 10 bits, call `FrameStitcher::with_ten_bits` (before `gpu_video`) and make the denoise with
+`Denoiser::with_ten_bits`. A frame then has 2 bytes for each sample, the low byte first (`yuv420p10le` of ffmpeg), with
+full range. The packages for Node.js, Python, Kotlin and Java have only 8-bit frames.
 `read_preview` and `preview_rgb` give the camera preview. The Rust library also has functions that the packages do not
 have: the merge of an HDR bracket (`merge_bracket`, and `merge_bracket_owned`, which needs less memory) and the GPS
 track (`gps_track`, `gpx`). See the API documentation on docs.rs. It shows only the default features. `cargo doc --open`

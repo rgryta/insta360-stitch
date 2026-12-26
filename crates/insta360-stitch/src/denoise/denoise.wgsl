@@ -1,5 +1,7 @@
 // The block denoise on the GPU. Each entry point is one step of `denoise.rs`, with the same integer arithmetic, thus
-// the result is the same to the byte. The planes are bytes in arrays of u32 (4 samples in each word).
+// the result is the same to the byte. The search levels are bytes in arrays of u32 (4 samples in each word). A frame
+// has 8 or 10 bits for each sample: `SAMPLE_BITS`, `MAX_LEVEL` and `MORE_BITS` come from denoise/gpu.rs. The search
+// uses the upper 8 bits.
 
 struct P {
     w: u32, h: u32, cols: u32, rows: u32,
@@ -60,6 +62,26 @@ fn rd(s: u32, i: u32) -> i32 {
     return i32((word(s, i >> 2u) >> ((i & 3u) * 8u)) & 255u);
 }
 
+const PER_WORD: u32 = 32u / SAMPLE_BITS;
+
+// The sample `i` of the frame in the slot `s`.
+fn px(s: u32, i: u32) -> i32 {
+    return i32((word(s, i / PER_WORD) >> ((i % PER_WORD) * SAMPLE_BITS)) & u32(MAX_LEVEL));
+}
+
+// The upper 8 bits of the sample `i` of the frame in the slot `s`.
+fn px8(s: u32, i: u32) -> i32 {
+    return px(s, i) >> MORE_BITS;
+}
+
+// The sample `i` of the source of `halve`: the luma of the frame, or a level.
+fn source(i: u32) -> i32 {
+    if (p.soff == 0u) {
+        return px8(p.slot, i);
+    }
+    return rd(p.slot, p.soff + i);
+}
+
 // The slot of the other frame `n`.
 fn nslot(n: u32) -> u32 {
     var v: u32;
@@ -95,9 +117,9 @@ fn halve(@builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: ve
             let y = i / p.lw;
             let x0 = min(2u * x, p.sw - 1u);
             let x1 = min(2u * x + 1u, p.sw - 1u);
-            let y0 = p.soff + min(2u * y, p.shs - 1u) * p.sw;
-            let y1 = p.soff + min(2u * y + 1u, p.shs - 1u) * p.sw;
-            let s = rd(p.slot, y0 + x0) + rd(p.slot, y0 + x1) + rd(p.slot, y1 + x0) + rd(p.slot, y1 + x1);
+            let y0 = min(2u * y, p.shs - 1u) * p.sw;
+            let y1 = min(2u * y + 1u, p.shs - 1u) * p.sw;
+            let s = source(y0 + x0) + source(y0 + x1) + source(y1 + x0) + source(y1 + x1);
             v |= u32((s + 2) / 4) << (8u * k);
         }
     }
@@ -305,7 +327,7 @@ fn sad16(c: u32, o: u32, bx: u32, by: u32, d: vec2<i32>) -> u32 {
         let qy = u32(clamp(i32(y) + d.y, 0, i32(p.h) - 1));
         for (var x = bx * 16u; x < x1; x++) {
             let qx = u32(clamp(i32(x) + d.x, 0, i32(p.w) - 1));
-            s += u32(abs(rd(c, y * p.w + x) - rd(o, qy * p.w + qx)));
+            s += u32(abs(px8(c, y * p.w + x) - px8(o, qy * p.w + qx)));
         }
     }
     return s;
@@ -400,7 +422,7 @@ fn median3(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_inde
     work[m + 3u] = limit_of(n, 1u, s);
 }
 
-// The filtered byte `i` of the frame, as `Stack::row`.
+// The filtered sample `i` of the frame, as `Stack::row`.
 fn pixel(i: u32) -> i32 {
     let luma = p.w * p.h;
     var base = 0u;
@@ -423,7 +445,7 @@ fn pixel(i: u32) -> i32 {
     let x = j % pw;
     let y = j / pw;
     let blk = (y / bs) * p.cols + x / bs;
-    let c = rd(p.centre, i);
+    let c = px(p.centre, i);
     var sw = 256;
     var sv = 256 * c;
     for (var n = 0u; n < p.count; n++) {
@@ -432,8 +454,8 @@ fn pixel(i: u32) -> i32 {
         if (l > 0) {
             let qx = u32(clamp(i32(x) + work[m] / div, 0, i32(pw) - 1));
             let qy = u32(clamp(i32(y) + work[m + 1u] / div, 0, i32(ph) - 1));
-            let v = rd(nslot(n), base + qy * pw + qx);
-            let wt = min(work[p.table + u32(v - c + 255)], l);
+            let v = px(nslot(n), base + qy * pw + qx);
+            let wt = min(work[p.table + u32(v - c + MAX_LEVEL)], l);
             sw += wt;
             sv += wt * v;
         }
@@ -441,20 +463,20 @@ fn pixel(i: u32) -> i32 {
     return clamp((sv + sw / 2) / sw, c - lmax, c + lmax);
 }
 
-// `stack`: 4 bytes of the filtered frame for each invocation.
+// `stack`: one word of the filtered frame for each invocation.
 @compute @workgroup_size(256)
 fn stack(@builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>,
          @builtin(local_invocation_index) li: u32) {
     let wi = linear(wid, nwg, li, 256u);
     let size = p.w * p.h * 3u / 2u;
-    if (wi * 4u >= size) {
+    if (wi * PER_WORD >= size) {
         return;
     }
     var v = 0u;
-    for (var k = 0u; k < 4u; k++) {
-        let i = wi * 4u + k;
+    for (var k = 0u; k < PER_WORD; k++) {
+        let i = wi * PER_WORD + k;
         if (i < size) {
-            v |= u32(pixel(i)) << (8u * k);
+            v |= u32(pixel(i)) << (SAMPLE_BITS * k);
         }
     }
     outw[wi] = v;

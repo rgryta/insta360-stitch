@@ -89,7 +89,8 @@ shift of the frame.
 | X5 | Standard (changed), TimeShift | 3840x3840 | 7680x3840 | 3 | 0.33 to 0.39 | 0.63 to 1.53 |
 
 - The X6 records 10-bit video with a limited range, and the Studio export has a limited range too. The CLI changes the
-  video to full range and 8 bits. In one frame with a clear colour difference between the lenses, the colour fusion
+  video to full range and 8 bits, or 10 bits with [`--ten-bit`](cli.md#10-bit-video). The comparisons here are with
+  8 bits. In one frame with a clear colour difference between the lenses, the colour fusion
   decreased the mean difference from Studio (blurred, less than 3 degrees from the seam) from 2.6 to 1.5 levels. In two
   other frames, it decreased from 1.4 to 1.3 and 1.4 levels. The Studio export is approximately 0.6 level darker than the
   source.

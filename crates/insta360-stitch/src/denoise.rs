@@ -28,12 +28,14 @@
 //! ([`KNEE`] and [`LIMIT`]), which is near the Studio setting of a normal 8K video at a low ISO.
 
 use std::collections::VecDeque;
+use std::ops::Range;
 
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
 use crate::error::{invalid, Result};
 use crate::metadata::SubMediaType;
+use crate::samples::{EightBits, Samples, TenBits};
 use crate::GpuMode;
 
 #[cfg(feature = "gpu")]
@@ -257,12 +259,13 @@ fn halve(src: Plane) -> (Vec<u8>, usize, usize) {
     (out, w, h)
 }
 
-/// One frame with the planes that the filter needs.
+/// One frame with the planes that the filter needs. The search of the motion uses 8 bits.
 struct Frame {
     size: (usize, usize),
-    y: Vec<u8>,
-    u: Vec<u8>,
-    v: Vec<u8>,
+    /// The frame as the caller gave it.
+    bytes: Vec<u8>,
+    /// The luma with 8 bits, for a frame with 10 bits.
+    luma: Option<Vec<u8>>,
     half: Vec<u8>,
     half_size: (usize, usize),
     quarter: Vec<u8>,
@@ -270,12 +273,11 @@ struct Frame {
 }
 
 impl Frame {
-    fn new(bytes: &[u8], width: usize, height: usize) -> Frame {
-        let luma = width * height;
-        let chroma = luma / 4;
-        let y = bytes[..luma].to_vec();
+    fn new(bytes: &[u8], width: usize, height: usize, ten_bits: bool) -> Frame {
+        let pixels = width * height;
+        let luma = ten_bits.then(|| (0..pixels).map(|i| TenBits::upper(bytes, i)).collect());
         let plane = Plane {
-            data: &y,
+            data: luma.as_deref().unwrap_or(&bytes[..pixels]),
             width,
             height,
         };
@@ -287,13 +289,12 @@ impl Frame {
         });
         Frame {
             size: (width, height),
-            u: bytes[luma..luma + chroma].to_vec(),
-            v: bytes[luma + chroma..luma + 2 * chroma].to_vec(),
             half,
             half_size: (hw, hh),
             quarter,
             quarter_size: (qw, qh),
-            y,
+            bytes: bytes.to_vec(),
+            luma,
         }
     }
 }
@@ -301,7 +302,7 @@ impl Frame {
 impl Frame {
     fn full(&self) -> Plane<'_> {
         Plane {
-            data: &self.y,
+            data: (self.luma.as_deref()).unwrap_or(&self.bytes[..self.size.0 * self.size.1]),
             width: self.size.0,
             height: self.size.1,
         }
@@ -532,20 +533,19 @@ fn median3(
     (0..rows * cols).map(smooth).collect()
 }
 
-/// The weight table for the knee `t` (levels): index `difference + 255`.
-fn weight_table(t: f32) -> [i32; 511] {
-    let mut table = [0i32; 511];
-    for (index, slot) in table.iter_mut().enumerate() {
-        let a = (index as i32 - 255).unsigned_abs() as f32;
-        *slot = if a < t {
+/// The weight table for the knee `t` and samples from 0 to `max`: index `difference + max`.
+fn weight_table(t: f32, max: usize) -> Vec<i32> {
+    let weight = |index: usize| {
+        let a = index.abs_diff(max) as f32;
+        if a < t {
             FULL
         } else if a < 3.0 * t {
             ((3.0 * t - a) * FULL as f32 / (2.0 * a)) as i32
         } else {
             0
-        };
-    }
-    table
+        }
+    };
+    (0..=2 * max).map(weight).collect()
 }
 
 /// The limit of a block for its SAD `sad` and the cap `cap`.
@@ -607,15 +607,17 @@ struct Stack<'a> {
     divisor: i32,
     cols: usize,
     neighbours: &'a [Neighbour<'a>],
-    plane_of: fn(&Frame) -> &[u8],
-    table: &'a [i32; 511],
+    /// The bytes of this plane in a frame.
+    plane: Range<usize>,
+    table: &'a [i32],
     cap_factor: f64,
     limit: i32,
 }
 
 impl Stack<'_> {
     /// Fills the rows `by * block ..` of `out` for one row of blocks.
-    fn row(&self, by: usize, centre: &[u8], out: &mut [u8]) {
+    fn row<S: Samples>(&self, by: usize, centre: &[u8], out: &mut [u8]) {
+        let max = S::MAX as i32;
         let (w, h, bs) = (self.width, self.height, self.block);
         let y0 = by * bs;
         let y1 = (y0 + bs).min(h);
@@ -635,7 +637,7 @@ impl Stack<'_> {
                         && x1 as i32 + dx <= w as i32
                         && y1 as i32 + dy <= h as i32;
                     blocks[used] = Entry {
-                        plane: (self.plane_of)(n.frame),
+                        plane: &n.frame.bytes[self.plane.clone()],
                         dx,
                         dy,
                         inside,
@@ -646,7 +648,7 @@ impl Stack<'_> {
             }
             for y in y0..y1 {
                 for x in x0..x1 {
-                    let c = i32::from(centre[y * w + x]);
+                    let c = i32::from(S::read(centre, y * w + x));
                     let (mut sum_w, mut sum_v) = (FULL, FULL * c);
                     for e in &blocks[..used] {
                         let (nx, ny) = if e.inside {
@@ -657,13 +659,14 @@ impl Stack<'_> {
                                 (y as i32 + e.dy).clamp(0, h as i32 - 1) as usize,
                             )
                         };
-                        let v = i32::from(e.plane[ny * w + nx]);
-                        let weight = self.table[(v - c + 255) as usize].min(e.limit);
+                        let v = i32::from(S::read(e.plane, ny * w + nx));
+                        let weight = self.table[(v - c + max) as usize].min(e.limit);
                         sum_w += weight;
                         sum_v += weight * v;
                     }
                     let mean = (sum_v + sum_w / 2) / sum_w;
-                    out[(y - y0) * w + x] = mean.clamp(c - self.limit, c + self.limit) as u8;
+                    let mean = mean.clamp(c - self.limit, c + self.limit);
+                    S::write(out, (y - y0) * w + x, mean as u16);
                 }
             }
         }
@@ -678,6 +681,7 @@ pub struct Denoiser {
     width: usize,
     height: usize,
     settings: DenoiseSettings,
+    ten_bits: bool,
     frames: VecDeque<Frame>,
     /// The index of `frames[0]`, and of the next frame to give.
     first: usize,
@@ -716,15 +720,34 @@ impl Denoiser {
         settings: Option<DenoiseSettings>,
         gpu: GpuMode,
     ) -> Result<Denoiser> {
+        Denoiser::with_bits(width, height, strength, settings, gpu, false)
+    }
+
+    /// As [`Denoiser::with_gpu`], for frames with 10 bits for each sample: yuv420p10le (each sample is two bytes, the
+    /// low byte first), full range. The settings are in levels of 8 bits, as for the other frames.
+    pub fn with_ten_bits(
+        width: usize,
+        height: usize,
+        strength: f32,
+        settings: Option<DenoiseSettings>,
+        gpu: GpuMode,
+    ) -> Result<Denoiser> {
+        Denoiser::with_bits(width, height, strength, settings, gpu, true)
+    }
+
+    fn with_bits(
+        width: usize,
+        height: usize,
+        strength: f32,
+        settings: Option<DenoiseSettings>,
+        gpu: GpuMode,
+        ten_bits: bool,
+    ) -> Result<Denoiser> {
         if !(strength > 0.0 && strength <= 16.0) {
             return invalid("the strength of the denoise must be more than 0 and at most 16");
         }
-        Denoiser::build(
-            width,
-            height,
-            settings.unwrap_or_default().scaled(strength),
-            gpu,
-        )
+        let settings = settings.unwrap_or_default().scaled(strength);
+        Denoiser::build(width, height, settings, gpu, ten_bits)
     }
 
     /// A denoise for frames of `width` x `height` pixels with `settings`. With the feature `gpu`, it runs on the GPU
@@ -735,7 +758,7 @@ impl Denoiser {
         height: usize,
         settings: DenoiseSettings,
     ) -> Result<Denoiser> {
-        Denoiser::build(width, height, settings, GpuMode::Auto)
+        Denoiser::build(width, height, settings, GpuMode::Auto, false)
     }
 
     fn build(
@@ -743,6 +766,7 @@ impl Denoiser {
         height: usize,
         settings: DenoiseSettings,
         mode: GpuMode,
+        ten_bits: bool,
     ) -> Result<Denoiser> {
         if width < 4 * BLOCK
             || height < 4 * BLOCK
@@ -760,13 +784,7 @@ impl Denoiser {
         } else if std::env::var_os("INSTA360_STITCH_NO_GPU").is_some() {
             (None, Some("INSTA360_STITCH_NO_GPU is set".to_string()))
         } else {
-            match gpu::Gpu::new(
-                width,
-                height,
-                &weight_table(settings.knee),
-                limits(settings),
-                false,
-            ) {
+            match gpu::Gpu::new(width, height, settings, ten_bits, false) {
                 Ok(gpu) => (Some(gpu), None),
                 Err(fail) => (None, Some(fail.to_string())),
             }
@@ -780,6 +798,7 @@ impl Denoiser {
             width,
             height,
             settings,
+            ten_bits,
             frames: VecDeque::new(),
             first: 0,
             next: 0,
@@ -806,7 +825,11 @@ impl Denoiser {
 
     /// The number of bytes of a frame.
     pub fn frame_bytes(&self) -> usize {
-        self.width * self.height * 3 / 2
+        let bytes = match self.ten_bits {
+            true => TenBits::BYTES,
+            false => EightBits::BYTES,
+        };
+        self.width * self.height * 3 / 2 * bytes
     }
 
     /// Adds the next frame. If a filtered frame is ready, it replaces the content of `out` and the result is `true`.
@@ -831,7 +854,7 @@ impl Denoiser {
         }
         if self.gpu().is_none() {
             self.frames
-                .push_back(Frame::new(frame, self.width, self.height));
+                .push_back(Frame::new(frame, self.width, self.height, self.ten_bits));
         }
         self.pushed += 1;
         if self.next + RADIUS < self.pushed {
@@ -868,7 +891,7 @@ impl Denoiser {
         let (start, end) = (c.saturating_sub(RADIUS), (c + RADIUS + 1).min(self.pushed));
         let reach = (c - start).max(end - c - 1);
         let window: Vec<usize> = (start..end).collect();
-        let (t, (limit, chroma_limit)) = (self.settings.knee, limits(self.settings));
+        let t = self.settings.knee;
         #[cfg(feature = "gpu")]
         if let Some(gpu) = &mut self.gpu {
             let neighbours: Vec<(usize, f64, f64)> = window
@@ -887,7 +910,7 @@ impl Denoiser {
             self.next += 1;
             return Ok(());
         }
-        let table = weight_table(t);
+        let (table, (limit, chroma_limit)) = filter_values(self.settings, self.ten_bits);
         let centre = &self.frames[c - self.first];
         let (w, h) = (self.width, self.height);
         let neighbours: Vec<Neighbour> = window
@@ -904,11 +927,14 @@ impl Denoiser {
             .collect();
         out.clear();
         out.resize(self.frame_bytes(), 0);
-        let (luma, chroma) = out.split_at_mut(w * h);
+        // The bytes of the luma plane and of a chroma plane.
+        let luma_bytes = out.len() / 3 * 2;
+        let chroma_bytes = luma_bytes / 4;
+        let (luma, chroma) = out.split_at_mut(luma_bytes);
         let (cols, rows) = (w.div_ceil(BLOCK), h.div_ceil(BLOCK));
         let stack = |size: usize,
                      divisor: i32,
-                     plane_of: fn(&Frame) -> &[u8],
+                     plane: Range<usize>,
                      cap_factor: f64,
                      limit: i32,
                      width: usize,
@@ -919,18 +945,28 @@ impl Denoiser {
             divisor,
             cols,
             neighbours: &neighbours,
-            plane_of,
+            plane,
             table: &table,
             cap_factor,
             limit,
         };
-        let luma_stack = stack(BLOCK, 1, y_of, 1.0, limit, w, h);
-        let u_stack = stack(BLOCK / 2, 2, u_of, CHROMA_CAP, chroma_limit, w / 2, h / 2);
-        let v_stack = stack(BLOCK / 2, 2, v_of, CHROMA_CAP, chroma_limit, w / 2, h / 2);
-        let (u_out, v_out) = chroma.split_at_mut(w * h / 4);
-        run_rows(&luma_stack, &centre.y, luma, rows);
-        run_rows(&u_stack, &centre.u, u_out, rows);
-        run_rows(&v_stack, &centre.v, v_out, rows);
+        let chroma_stack =
+            |plane| stack(BLOCK / 2, 2, plane, CHROMA_CAP, chroma_limit, w / 2, h / 2);
+        let (u_at, v_at) = (luma_bytes, luma_bytes + chroma_bytes);
+        let (u_out, v_out) = chroma.split_at_mut(chroma_bytes);
+        let run = match self.ten_bits {
+            true => run_rows::<TenBits>,
+            false => run_rows::<EightBits>,
+        };
+        let luma_stack = stack(BLOCK, 1, 0..luma_bytes, 1.0, limit, w, h);
+        run(&luma_stack, centre, luma, rows);
+        run(&chroma_stack(u_at..v_at), centre, u_out, rows);
+        run(
+            &chroma_stack(v_at..v_at + chroma_bytes),
+            centre,
+            v_out,
+            rows,
+        );
         self.next += 1;
         while self.first + RADIUS < self.next {
             self.frames.pop_front();
@@ -948,23 +984,24 @@ fn limits(settings: DenoiseSettings) -> (i32, i32) {
     (limit.min(255), chroma.min(255))
 }
 
-fn y_of(frame: &Frame) -> &[u8] {
-    &frame.y
-}
-
-fn u_of(frame: &Frame) -> &[u8] {
-    &frame.u
-}
-
-fn v_of(frame: &Frame) -> &[u8] {
-    &frame.v
+/// The weight table and the limits for the samples of the frames. One level of the settings is 4 steps of 10 bits.
+fn filter_values(settings: DenoiseSettings, ten_bits: bool) -> (Vec<i32>, (i32, i32)) {
+    let (limit, chroma_limit) = limits(settings);
+    match ten_bits {
+        true => (
+            weight_table(4.0 * settings.knee, 1023),
+            (4 * limit, 4 * chroma_limit),
+        ),
+        false => (weight_table(settings.knee, 255), (limit, chroma_limit)),
+    }
 }
 
 /// Runs the stack for all rows of blocks. A row of blocks writes `block` rows of the plane.
-fn run_rows(stack: &Stack, centre: &[u8], out: &mut [u8], rows: usize) {
-    let band = stack.block * stack.width;
+fn run_rows<S: Samples>(stack: &Stack, centre: &Frame, out: &mut [u8], rows: usize) {
+    let band = stack.block * stack.width * S::BYTES;
+    let centre = &centre.bytes[stack.plane.clone()];
     // A row of blocks writes only its own rows, also the shorter last chunk.
-    let task = |(by, chunk): (usize, &mut [u8])| stack.row(by, centre, chunk);
+    let task = |(by, chunk): (usize, &mut [u8])| stack.row::<S>(by, centre, chunk);
     #[cfg(feature = "parallel")]
     out.par_chunks_mut(band)
         .enumerate()
@@ -1046,7 +1083,7 @@ mod tests {
 
     #[test]
     fn the_weight_table_is_full_below_the_knee_and_zero_from_three_times_the_knee() {
-        let table = weight_table(10.0);
+        let table = weight_table(10.0, 255);
         assert_eq!(table[255], FULL);
         assert_eq!(table[255 + 9], FULL);
         assert_eq!(table[255 + 10], FULL);
@@ -1166,6 +1203,58 @@ mod tests {
     }
 
     #[test]
+    fn with_ten_bits_the_result_agrees_with_eight_bits_and_has_the_levels_between() {
+        // The same noise as a frame of 8 bits and as a frame of 10 bits.
+        let mut rng = Rng(29);
+        let clean = scene(0);
+        let noisy: Vec<Vec<f32>> = (0..9)
+            .map(|_| clean.iter().map(|v| v + 4.0 * rng.normal()).collect())
+            .collect();
+        let eight: Vec<Vec<u8>> = (noisy.iter())
+            .map(|frame| frame_of(frame, 0.0, &mut Rng(0)))
+            .collect();
+        let ten: Vec<Vec<u8>> = (noisy.iter())
+            .map(|frame| {
+                let luma = frame.iter().map(|v| (v * 4.0).round() as u16);
+                (luma.chain(std::iter::repeat_n(512, W * H / 2)))
+                    .flat_map(u16::to_le_bytes)
+                    .collect()
+            })
+            .collect();
+        let eight = run_with(
+            Denoiser::with_gpu(W, H, 1.0, None, GpuMode::Off).unwrap(),
+            &eight,
+        );
+        let denoiser = Denoiser::with_ten_bits(W, H, 1.0, None, GpuMode::Off).unwrap();
+        assert_eq!(denoiser.frame_bytes(), W * H * 3);
+        let ten: Vec<Vec<u16>> = run_with(denoiser, &ten)
+            .iter()
+            .map(|out| {
+                out.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&b| u16::from_le_bytes(b))
+                    .collect()
+            })
+            .collect();
+        assert_eq!(ten.len(), 9);
+        let levels: Vec<f32> = ten[4].iter().map(|&v| f32::from(v) / 4.0).collect();
+        let apart = rms(&eight[4], &levels);
+        assert!(apart < 0.6, "{apart} levels from the result of 8 bits");
+        let error = |frame: &[f32]| {
+            let sum: f32 = (frame.iter().zip(&clean))
+                .map(|(a, b)| (a - b).powi(2))
+                .sum();
+            (sum / clean.len() as f32).sqrt()
+        };
+        assert!(error(&levels) < 0.75 * error(&noisy[4]));
+        assert!(error(&levels) < rms(&eight[4][..W * H], &clean));
+        let between = ten[4][..W * H].iter().filter(|&&v| v % 4 != 0).count();
+        assert!(between > W * H / 2, "{between} samples between two levels");
+        assert!(ten[4][W * H..].iter().all(|&v| v == 512));
+    }
+
+    #[test]
     fn the_result_stays_within_the_limit_of_the_original() {
         let mut rng = Rng(17);
         let clean = scene(0);
@@ -1184,8 +1273,8 @@ mod tests {
     #[test]
     fn the_flow_finds_a_shift_of_a_block() {
         let mut rng = Rng(19);
-        let a = Frame::new(&frame_of(&scene(0), 0.0, &mut rng), W, H);
-        let b = Frame::new(&frame_of(&scene(6), 0.0, &mut rng), W, H);
+        let a = Frame::new(&frame_of(&scene(0), 0.0, &mut rng), W, H, false);
+        let b = Frame::new(&frame_of(&scene(6), 0.0, &mut rng), W, H, false);
         let motion = flow(&a, &b);
         // The scene moves 6 pixels to the right, thus the pixel x of the first frame is at x + 6 in the other frame.
         let inner = &motion[W / BLOCK + 2];
@@ -1196,6 +1285,17 @@ mod tests {
     #[test]
     #[cfg(feature = "gpu")]
     fn the_gpu_gives_the_bytes_of_the_processor() {
+        the_gpu_agrees(false);
+    }
+
+    #[test]
+    #[cfg(feature = "gpu")]
+    fn the_gpu_gives_the_bytes_of_the_processor_with_ten_bits() {
+        the_gpu_agrees(true);
+    }
+
+    #[cfg(feature = "gpu")]
+    fn the_gpu_agrees(ten_bits: bool) {
         // An odd number of blocks and of level pixels on each side, a size of the frame that is not a multiple of 4
         // bytes, motion in x and y, texture in all planes, and a frame of another scene (limit 0).
         const WIDTH: usize = 362;
@@ -1213,6 +1313,10 @@ mod tests {
             sum / 9.0
         };
         // 16 frames: the GPU writes slots 0 and 1 three times and the other slots two times.
+        let sample = |bytes: &mut Vec<u8>, v: f32| match ten_bits {
+            true => bytes.extend(((4.0 * v).round().clamp(0.0, 1023.0) as u16).to_le_bytes()),
+            false => bytes.push(v.round().clamp(0.0, 255.0) as u8),
+        };
         let frames: Vec<Vec<u8>> = (0..16)
             .map(|i| {
                 let (sx, sy) = (3 * i, 2 * i - 7 + if i == 6 { 400 } else { 0 });
@@ -1220,7 +1324,7 @@ mod tests {
                 for y in 0..HEIGHT as i32 {
                     for x in 0..WIDTH as i32 {
                         let v = 128.0 + 100.0 * texture(x - sx, y - sy) + 3.0 * rng.normal();
-                        bytes.push(v.round().clamp(0.0, 255.0) as u8);
+                        sample(&mut bytes, v);
                     }
                 }
                 for offset in [500, 700] {
@@ -1229,7 +1333,7 @@ mod tests {
                             let v = 128.0
                                 + 40.0 * texture(2 * x - sx + offset, 2 * y - sy)
                                 + 2.0 * rng.normal();
-                            bytes.push(v.round().clamp(0.0, 255.0) as u8);
+                            sample(&mut bytes, v);
                         }
                     }
                 }
@@ -1238,17 +1342,13 @@ mod tests {
             .collect();
         let studio = DenoiseSettings::studio(None, 5760, false, 30.0, Some(1600)).scaled(3.0);
         for settings in [DenoiseSettings::default(), studio] {
-            let mut cpu = Denoiser::with_settings(WIDTH, HEIGHT, settings).unwrap();
-            cpu.gpu = None;
-            let mut on_gpu = Denoiser::with_settings(WIDTH, HEIGHT, settings).unwrap();
+            let on_processor =
+                || Denoiser::build(WIDTH, HEIGHT, settings, GpuMode::Off, ten_bits).unwrap();
+            let cpu = on_processor();
+            let mut on_gpu = on_processor();
             // A GPU whose setup fails (for example a shader that does not compile) fails the test.
-            on_gpu.gpu = crate::gpu::for_test(gpu::Gpu::new(
-                WIDTH,
-                HEIGHT,
-                &weight_table(settings.knee),
-                limits(settings),
-                true,
-            ));
+            on_gpu.gpu =
+                crate::gpu::for_test(gpu::Gpu::new(WIDTH, HEIGHT, settings, ten_bits, true));
             let Some(name) = on_gpu.gpu() else {
                 return;
             };
@@ -1325,7 +1425,7 @@ mod tests {
                 })
                 .collect();
             bytes.extend(std::iter::repeat_n(128u8, WIDTH * HEIGHT / 2));
-            Frame::new(&bytes, WIDTH, HEIGHT)
+            Frame::new(&bytes, WIDTH, HEIGHT, false)
         };
         let motion = flow(&frame(0), &frame(24));
         let cols = WIDTH / BLOCK;
