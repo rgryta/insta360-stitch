@@ -448,6 +448,26 @@ library feature `wind-filter`). The Windows program is approximately 35 MB.
 - If the file has no audio, the CLI writes a message, and the video has no audio.
 - `--wind-filter` does not go with `--bullet-time-view`: that view has no audio.
 
+### Fringe filter
+
+A bright edge (a lamp, a lit sign, the sky between branches) can have a thin purple or blue border, because a lens
+focuses the blue light a little differently. Use `--defringe` to remove it. It is off by default.
+
+- As Studio, the CLI filters only a video in which the camera asks for it (ExtraMetadata field 156
+  `remove_purple_fringing` = 2). All our videos of the X5 and the X4 Air have this value. The videos of the X4 and the
+  X6 do not have the field: the CLI then does not filter, and shows a message.
+- The filter changes only the colour, not the brightness. It looks at the frame at a width of approximately 1920 pixels.
+- A small network (3,038 weights, 12 kB) finds the fringes. It is our own design, not the network of Studio. We trained it from
+  random weights on 6 clips, with the difference between two Studio exports of each clip: with and without the
+  fringe filter of Studio.
+- Studio also takes the blue out of blue objects near a bright edge, for example a neon tube. This filter keeps them: it
+  changes only thin bands of blue, up to approximately 7 pixels at a width of 1920. Thus, a wider fringe stays.
+- The filter fades in when it finds fringes in more than 0.1% of the pixels, and it is fully on at 0.2%. A change from off to on takes 30 frames.
+- On clips that the network did not learn from, 32% to 38% of the fringe stayed (measured against the change of Studio,
+  without the blue objects). On one X4 Air clip, it was 74%. Small pieces of blue sky behind a fence can become slightly grey.
+- It runs on the processor. On a desktop with 12 cores, an 8K frame takes approximately 0.15 s: 60 frames took 20 s with the
+  filter and 11 s without it.
+
 ### Anti-flicker
 
 The library does not have the anti-flicker option of Insta360 Studio. The filter of Studio aligns the frames with a

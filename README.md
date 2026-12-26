@@ -101,7 +101,7 @@ The `video` command needs `ffmpeg` and `ffprobe` (version 5.1 or later). Put the
   all frames.
 
 The CLI also merges HDR brackets, writes the flat view of a Bullet Time clip, filters the noise as Studio (by default; `--no-denoise` turns it off),
-filters the wind noise of the audio (`--wind-filter`) and stitches a part of a video (`--start`, `--end`). See [CLI](https://github.com/rgryta/insta360-stitch/blob/main/docs/cli.md).
+filters the wind noise of the audio (`--wind-filter`), removes purple fringes (`--defringe`) and stitches a part of a video (`--start`, `--end`). See [CLI](https://github.com/rgryta/insta360-stitch/blob/main/docs/cli.md).
 
 ```js
 import { Insta360File } from '@cradgear/insta360-stitch';

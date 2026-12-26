@@ -15,9 +15,9 @@ use insta360_stitch::GpuStitcher;
 use insta360_stitch::{
     band_offset, check_different_files, check_photo_layout, frame_times_us, gps_track,
     merge_bracket_owned, preview_rgb, read_imu, read_preview, read_trailer, stitch_photo_band_with,
-    uses_recorded_frame_times, video_sample_times, write_spherical_mp4_file, DenoiseSettings,
-    Denoiser, FrameFlow, FrameFusion, FrameRotation, GpuMode, Image, Imu, LensModel, PhotoSeam,
-    Stabilization, Stitcher, Trailer, MAX_VIDEO_WIDTH,
+    uses_recorded_frame_times, video_sample_times, write_spherical_mp4_file, Defringer,
+    DenoiseSettings, Denoiser, FrameFlow, FrameFusion, FrameRotation, GpuMode, Image, Imu,
+    LensModel, PhotoSeam, Stabilization, Stitcher, Trailer, MAX_VIDEO_WIDTH,
 };
 use jpeg_encoder::{ColorType, Encoder, EncodingError};
 use rayon::prelude::*;
@@ -258,6 +258,11 @@ struct VideoOptions {
     /// the default grows with it (see docs/cli.md). From more than 0 up to 16. Not with `--no-denoise`
     #[arg(long, conflicts_with = "no_denoise", value_parser = parse_strength)]
     denoise_strength: Option<f32>,
+    /// Remove the purple and blue fringes at bright edges (lamps, the sky between branches) with a small network of this
+    /// project. As Studio, the CLI does this only for a video in which the camera asks for it (X5, X4 Air), and only
+    /// while the picture has fringes. It runs on the processor (see docs/cli.md)
+    #[arg(long)]
+    defringe: bool,
     /// Filter the wind noise of the audio with the public DeepFilterNet3 model, and encode the audio as AAC 256
     /// kbit/s, 48 kHz. The filter is not the same as the filter of Studio (it has different model weights). Not with `--bullet-time-view` (that view has no audio)
     #[arg(long, conflicts_with = "bullet_time_view")]
@@ -1621,6 +1626,33 @@ impl<W: Write> Write for DenoiseWriter<W> {
     }
 }
 
+/// Removes the fringes of the frames that go to `inner`. As for [`DenoiseWriter`], `write` can take any part of a frame.
+struct DefringeWriter<W: Write> {
+    inner: W,
+    defringer: Defringer,
+    pending: Vec<u8>,
+}
+
+impl<W: Write> Write for DefringeWriter<W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let rest = self.defringer.frame_bytes() - self.pending.len();
+        let count = rest.min(bytes.len());
+        self.pending.extend_from_slice(&bytes[..count]);
+        if count == rest {
+            self.defringer
+                .apply(&mut self.pending)
+                .map_err(std::io::Error::other)?;
+            self.inner.write_all(&self.pending)?;
+            self.pending.clear();
+        }
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 /// Reads the stacked lens frames of `in_bytes` from `decoded`, stitches frame n with `stitch(n, frame, window, out)`
 /// and writes each output of `out_bytes` to `encoded`. It stops after `limit` frames or at the end of
 /// `decoded`, and gives the number of frames. Decode, stitch and encode overlap.
@@ -2423,6 +2455,11 @@ fn video(
         );
     }
 
+    let defringe = options.defringe && stitcher.trailer.studio_defringes();
+    if options.defringe && !defringe {
+        eprintln!("insta360-stitch: no fringe filter: the camera does not ask for it in this video (remove_purple_fringing is not 2), and Studio does not filter it");
+    }
+
     // The work folder is next to the output, not in the system temporary folder.
     // That folder can be in memory (tmpfs), and a long 8K encode can be larger than the memory.
     // Also, the stitched file can then become the output with a rename.
@@ -2458,6 +2495,13 @@ fn video(
                 ),
             }
         }
+        let defringer = defringe
+            .then(|| Defringer::new(frames.width(), frames.height()))
+            .transpose()?
+            .map(|defringer| match options.ten_bit {
+                true => defringer.with_ten_bits(),
+                false => defringer,
+            });
         #[cfg(feature = "gpu")]
         let on_gpu = match gpu {
             GpuMode::Auto => frames.gpu_video().map_err(|e| reason(&e)),
@@ -2516,9 +2560,17 @@ fn video(
         .spawn()
         .map_err(|e| format!("cannot start {}: {e}", options.ffmpeg))?;
         let encoded = BufWriter::new(encoder.stdin.take().ok_or("no encoder input")?);
+        let encoded: Box<dyn Write + Send> = match defringer {
+            Some(defringer) => Box::new(DefringeWriter {
+                inner: encoded,
+                defringer,
+                pending: Vec::new(),
+            }),
+            None => Box::new(encoded),
+        };
         let encoded: Box<dyn Write + Send> = match denoiser {
             Some(denoiser) => Box::new(DenoiseWriter::new(encoded, denoiser)),
-            None => Box::new(encoded),
+            None => encoded,
         };
 
         // The colour fusion converts the frames to RGB as full-range BT.709, as the cameras record.
@@ -3704,6 +3756,7 @@ mod tests {
             no_denoise: false,
             denoise: false,
             denoise_strength: None,
+            defringe: false,
             wind_filter: false,
             start: None,
             end: None,

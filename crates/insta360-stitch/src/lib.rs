@@ -20,6 +20,7 @@
 mod align;
 mod blend;
 mod clock;
+mod defringe;
 mod denoise;
 mod dis;
 mod error;
@@ -48,6 +49,7 @@ mod video;
 pub mod wind_filter;
 
 pub use clock::{camera_utc_offset_minutes, wall_clock_seconds};
+pub use defringe::Defringer;
 pub use denoise::{
     DenoiseSettings, Denoiser, KNEE as DENOISE_KNEE, LIMIT as DENOISE_LIMIT,
     RADIUS as DENOISE_RADIUS,
