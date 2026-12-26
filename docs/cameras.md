@@ -17,7 +17,7 @@ compared with Insta360 Studio. [Comparison](comparison.md) shows pictures. To ad
 | Insta360 X6 | No guard (0), standard guard (4), premium guard (5) | v6, with one design for the two guards | Validated on one video |
 | Insta360 X3 | No guard (0) | v3 | Validated on one photo and one video |
 | Insta360 ONE X2 | No guard (0) | v3, or the first calibration (field 5) if v3 is the default of all cameras | Validated on two photos and one video |
-| Insta360 ONE X | No guard (0) | First calibration (field 5) | Validated on one photo; the level of a video is different (see below) |
+| Insta360 ONE X | No guard (0) | First calibration (field 5) | Validated on one photo and two videos; the level of a video is different (see below) |
 | All cameras | Diving housing, ND filters, other states | - | Refused: not measured |
 | Other cameras, for example the ONE R and the ONE RS | - | - | Refused |
 | X3, ONE X2, ONE X | Lens guards | - | Refused: we have no file with a guard |
@@ -108,15 +108,18 @@ rotation between the two pictures.
 | ONE X2 | Video, 2 files | 5760x2880 | 4 | 0.32 to 0.38 | 0.07, only the heading |
 | ONE X | Photo | 6080x3040 | 1 | 0.29 | 0.51, only the heading |
 | ONE X | Timelapse, 2 files | 5760x2880 | 5 | 0.34 to 0.56 | 0.5 to 1.7 (up to 5.7 in other frames) |
+| ONE X | Video at 50 frames/s, 1 file | 3840x1920 | 7 | 0.18 to 0.44 | 4.2 to 9.1, the level |
 
 - These cameras write a video as one file for each lens. The CLI finds the second file
-  ([CLI](cli.md#recordings-with-two-files)).
+  ([CLI](cli.md#recordings-with-two-files)). At 50 frames/s, the ONE X writes one file with the two lenses side by side.
 - Some ONE X2 cameras write a v3 calibration that is the same for all cameras. As Studio, the library then uses the
   first calibration of the file. With the default v3, the shift of the video was 7 to 8 pixels.
 - The gyroscope of the ONE X has a large bias. Studio uses an older filter for this camera only, thus the level of a
   moving camera is different. We measured the vertical edges in 25 frames of the timelapse: the median error of the level
-  was approximately 4 degrees with the library and 8 degrees with Studio. Thus, the library does not copy that filter.
-- We have no usual video of the ONE X.
+  was approximately 4 degrees with the library and 8 degrees with Studio. In 13 frames of the 50 frames/s video, we
+  measured the horizon of the sea: 1.0 degree with the library and 7.1 degrees with Studio. Thus, the library does not
+  copy that filter.
+- We have no 5.7K video of the ONE X that is not a timelapse.
 
 ## How the library got to these values
 

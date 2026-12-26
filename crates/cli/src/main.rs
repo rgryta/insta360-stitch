@@ -1019,6 +1019,14 @@ fn parse_width(text: &str) -> std::result::Result<usize, String> {
     Ok(width)
 }
 
+impl Probe {
+    /// Tells if the lens pictures are those of a small copy (.lrv). The ONE X also writes recordings of full size with
+    /// the lenses side by side. The lenses of a small copy are 832 pixels, those of the recordings are 1504 or more.
+    fn is_small_copy(&self) -> bool {
+        self.side_by_side && self.lens_size < 1024
+    }
+}
+
 /// The lens streams of a .insv file, from ffprobe.
 #[derive(Debug, PartialEq)]
 struct Probe {
@@ -2264,7 +2272,7 @@ fn video(
     };
     let lens_size = probe.lens_size.min(width / 2);
     let frames = stitcher.frame_stitcher(probe.lens_size, Some(width))?;
-    let frames = match probe.side_by_side {
+    let frames = match probe.is_small_copy() {
         true => frames.with_small_copy_lenses(),
         false => frames,
     }
@@ -3720,6 +3728,22 @@ mod tests {
             "width=64|height=64|r_frame_rate=24/1|nb_frames=0\n".repeat(2),
         ] {
             assert!(parse_probe(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_full_size_recording_with_the_lenses_side_by_side_is_not_a_small_copy() {
+        let probe = |width: usize| {
+            let height = width / 2;
+            parse_probe(&format!(
+                "width={width}|height={height}|r_frame_rate=50/1|nb_frames=9"
+            ))
+            .unwrap()
+        };
+        assert!(probe(1664).is_small_copy());
+        // The ONE X at 100 and 50 frames/s.
+        for width in [3008, 3840] {
+            assert!(probe(width).side_by_side && !probe(width).is_small_copy());
         }
     }
 
