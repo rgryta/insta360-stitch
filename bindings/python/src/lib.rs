@@ -2,7 +2,6 @@
 //! Each heavy operation has a sync form, which releases the GIL, and an async form.
 //! The async form is a native coroutine: it runs the work on a different thread, thus the event loop does not wait.
 
-use std::fs::File;
 use std::io::BufReader;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -143,7 +142,7 @@ fn photo_bytes<'py>(
 
 /// Reads the preview of the file at `path` and converts it to RGB.
 fn preview_of(path: &PathBuf, stitcher: &core::Stitcher) -> core::Result<(u32, u32, Vec<u8>)> {
-    let mut reader = BufReader::new(File::open(path)?);
+    let mut reader = BufReader::new(core::open_file(path)?);
     let preview = core::read_preview(&mut reader, &stitcher.trailer)?;
     Ok((preview.width, preview.height, core::preview_rgb(&preview)))
 }
@@ -233,7 +232,7 @@ struct Insta360File {
 impl Insta360File {
     /// Reads the trailer and calculates the level rotation.
     fn read(path: PathBuf, gpu: core::GpuMode) -> core::Result<Self> {
-        let trailer = core::read_trailer(&mut BufReader::new(File::open(&path)?))?;
+        let trailer = core::read_trailer(&mut BufReader::new(core::open_file(&path)?))?;
         Ok(Insta360File {
             path,
             stitcher: Arc::new(core::Stitcher::new(trailer).with_gpu(gpu)),

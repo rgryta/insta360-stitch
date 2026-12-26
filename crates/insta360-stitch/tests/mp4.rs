@@ -315,6 +315,14 @@ fn the_file_form_changes_the_output_only_after_success() {
         write_spherical_mp4_file(&output, &output),
         Err(Error::InvalidArgument(_))
     ));
+    // The error of a file that cannot be opened tells which file.
+    let missing = write_spherical_mp4_file(&folder.join("missing.mp4"), &output).unwrap_err();
+    assert!(missing.to_string().contains("missing.mp4"), "{missing}");
+    let nowhere = write_spherical_mp4_file(&output, &folder.join("no-folder/x.mp4")).unwrap_err();
+    assert!(nowhere.to_string().contains("no-folder"), "{nowhere}");
+    for error in [missing, nowhere] {
+        assert!(matches!(error, Error::Io(e) if e.kind() == std::io::ErrorKind::NotFound));
+    }
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
@@ -382,14 +390,24 @@ fn gives_the_time_of_each_video_sample_with_a_longer_step_for_a_missing_frame() 
     // The cameras write version 0.
     for version in [0, 1] {
         let file = timed_mp4(version, 30000, &[(3, 1001), (1, 2002), (2, 1001)]);
-        let times = video_sample_times(&mut Cursor::new(file)).unwrap().unwrap();
+        let times = video_sample_times(&mut Cursor::new(file), 0)
+            .unwrap()
+            .unwrap();
         assert_eq!(times, expected, "mdhd version {version}");
     }
     // Bytes after the `moov` box that are not a box (a raw trailer).
     let mut file = timed_mp4(0, 30000, &[(2, 1001)]);
     file.extend([0, 0, 0, 3, 1, 2, 3, 4, 5]);
-    let times = video_sample_times(&mut Cursor::new(file)).unwrap().unwrap();
+    let times = video_sample_times(&mut Cursor::new(file), 0)
+        .unwrap()
+        .unwrap();
     assert_eq!(times.len(), 2);
+    // One video track: no times for a second one.
+    let file = timed_mp4(0, 30000, &[(2, 1001)]);
+    assert_eq!(video_sample_times(&mut Cursor::new(file), 1).unwrap(), None);
     // No video track: no times.
-    assert_eq!(video_sample_times(&mut Cursor::new(mp4())).unwrap(), None);
+    assert_eq!(
+        video_sample_times(&mut Cursor::new(mp4()), 0).unwrap(),
+        None
+    );
 }

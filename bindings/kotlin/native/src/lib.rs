@@ -1,6 +1,7 @@
 //! The native bridge of the Kotlin and Java bindings. The JNI functions are for Android and the JVM. The C API is
 //! for iOS (Kotlin/Native cinterop). Both call the same functions in this file, thus they agree.
 
+#[cfg(all(unix, not(target_os = "ios")))]
 use std::fs::File;
 use std::io::BufReader;
 use std::sync::Arc;
@@ -135,7 +136,7 @@ pub struct Maps {
 impl Handle {
     /// Reads the trailer of the file at `path`. `gpu` is for the full photos.
     fn open(path: String, gpu: core::GpuMode) -> Result<Handle, Failure> {
-        let file = File::open(&path).map_err(core::Error::Io)?;
+        let file = core::open_file(&path)?;
         let trailer = core::read_trailer(&mut BufReader::new(file))?;
         Ok(Handle {
             source: Source::Path(path),
@@ -214,7 +215,7 @@ impl Handle {
     fn preview(&self) -> Result<(u32, u32, Vec<u8>), Failure> {
         let preview = match &self.source {
             Source::Path(path) => {
-                let file = File::open(path).map_err(core::Error::Io)?;
+                let file = core::open_file(path)?;
                 core::read_preview(&mut BufReader::new(file), &self.stitcher.trailer)?
             }
             #[cfg(all(unix, not(target_os = "ios")))]

@@ -279,6 +279,35 @@ fn a_wrong_frame_time_does_not_stop_a_short_clip() {
 }
 
 #[test]
+fn a_wrong_frame_time_in_one_lens_stream_does_not_stop_the_picture_of_that_lens() {
+    if no_ffmpeg() {
+        return;
+    }
+    let right = "setpts=N*1000";
+    let (good_dir, good) = recording("right-lenses", [right; 2], |_| true);
+    let (_, want) = whole(&good);
+    // The time step before frame 5 is too long, in the first or in the second stream. With 2 s more, a gap is possible.
+    for (name, extra, first) in [
+        ("a", 600_000, true),
+        ("b", 600_000, false),
+        ("c", 60_000, false),
+    ] {
+        let wrong = format!("setpts='N*1000+gte(N,5)*{extra}'");
+        let lenses = if first {
+            [&wrong, right]
+        } else {
+            [right, &wrong]
+        };
+        let (dir, input) = recording(&format!("wrong-lens-{name}"), lenses, |_| true);
+        let (error, frames) = stitch(&input, &[]);
+        assert_eq!((error, frames.len()), (None, FRAMES), "{name}");
+        assert!(frames == want, "{name}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    std::fs::remove_dir_all(&good_dir).unwrap();
+}
+
+#[test]
 fn a_video_that_starts_after_the_audio_keeps_its_first_picture_and_its_length() {
     if no_ffmpeg() {
         return;
@@ -451,12 +480,24 @@ fn motion_data_that_ends_early_gives_a_message_and_a_video_that_is_stabilized_be
     }
     let (good_dir, good) = recording("all-motion", ["setpts=N*1000"; 2], |_| true);
     let (dir, input) = recording("part-motion", ["setpts=N*1000"; 2], |_| true);
+    // The sensor reads its rows in 20 ms.
+    let sweep = [trailer::field_f64(25, 20.0)];
+    let encoder = ["libx264", "-qp", "0"];
+    let (rows_dir, rows) = recording_of(
+        &encoder,
+        "part-rows",
+        ["setpts=N*1000"; 2],
+        |_| true,
+        &sweep,
+    );
     // The frames are from 6 s to 8 s. The samples from 7 s are damaged (zeros).
-    let mut bytes = std::fs::read(&input).unwrap();
-    let sample = [&7_000_000u64.to_le_bytes()[..], &28_672u16.to_le_bytes()].concat();
-    let at = bytes.windows(10).position(|w| w == sample).unwrap();
-    bytes[at..at + 4000 * 20].fill(0);
-    std::fs::write(&input, bytes).unwrap();
+    for input in [&input, &rows] {
+        let mut bytes = std::fs::read(input).unwrap();
+        let sample = [&7_000_000u64.to_le_bytes()[..], &28_672u16.to_le_bytes()].concat();
+        let at = bytes.windows(10).position(|w| w == sample).unwrap();
+        bytes[at..at + 4000 * 20].fill(0);
+        std::fs::write(input, bytes).unwrap();
+    }
     let message = |input: &Path, options: &[&str]| {
         let run = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
             .args(["video", "--gpu", "off", "--width", "128", "--no-denoise"])
@@ -480,6 +521,17 @@ fn motion_data_that_ends_early_gives_a_message_and_a_video_that_is_stabilized_be
     assert_eq!(message(&input, &["--end", "1"]), None);
     assert_eq!(message(&input, &["--stabilization", "off"]), None);
     assert_eq!(message(&good, &[]), None);
+    // Without the stabilization, the frames lose only the correction of the rolling shutter, if the file has its time.
+    let off = ["--stabilization", "off"];
+    assert_eq!(
+        message(&rows, &[&off[..], &["--end", "1.967"]].concat()).unwrap(),
+        "insta360-stitch: the motion data has no samples at 27 of the 60 frames, the first is frame 33. The rolling shutter is not corrected there"
+    );
+    assert_eq!(
+        message(&rows, &[&off[..], &["--no-rolling-shutter"]].concat()),
+        None
+    );
+    std::fs::remove_dir_all(&rows_dir).unwrap();
     let ((error, frames), (_, want)) = (whole(&input), whole(&good));
     assert_eq!((error, frames.len()), (None, FRAMES));
     assert!(frames[..25] == want[..25]);

@@ -58,8 +58,9 @@ the small files in the repository.
 2. Merge the change to `main`. The `Tag` workflow then makes the tag `v<version>` and starts the `Release` workflow.
    It makes no tag if a version is different (`scripts/check-version.sh`).
 3. The `Release` workflow puts the licences of all the Rust crates into the binary packages
-   (`scripts/third-party-licenses.py`, which stops for a licence that it does not know). Then it publishes to PyPI, npm,
-   crates.io and Maven Central, and makes a GitHub release.
+   (`scripts/third-party-licenses.py`, which stops for a licence that it does not know). When all the builds and tests are
+   good, it waits for the approval of the maintainer: "Review deployments" on the page of the run, for `release`.
+4. After the approval, it publishes to PyPI, npm, crates.io and Maven Central, and makes a GitHub release.
 
 The documentation and the code comments use Simplified Technical English (ASD-STE100).
 
@@ -73,17 +74,10 @@ can have nothing. Look at the four registries before you continue.
   page of the run or with `gh run rerun <run id> --failed`. GitHub permits this for 30 days. The jobs use the same commit,
   and they skip the files, packages and crates that the registry has. If `publish-maven` failed, wait 30 minutes first:
   Maven Central shows a new version only after 10 to 30 minutes, and it refuses the same version a second time.
-- **A change is necessary, and no registry has a part of the version**: merge the change, then move the tag. The `Tag`
-  workflow does not move a tag. The push of the tag starts the `Release` workflow:
-
-  ```sh
-  git fetch origin
-  git tag -f v<version> origin/main
-  git push -f origin v<version>
-  ```
-
-- **A change is necessary, and a registry has a part of the version**: do not move the tag. The registries would then have
-  different code with the same version. Release the next version.
+- **A change is necessary**: merge the change, then release the next version. Do this also when no registry has a part of
+  the version: a rule of the repository does not permit to move or delete a `v*` tag.
+- **The `Tag` workflow made the tag, but the `Release` workflow did not start**: start it with
+  `gh workflow run release.yml --ref v<version>`.
 
 A version number that a registry has cannot be used again: PyPI and npm refuse it also after you delete the version, and
 crates.io and Maven Central do not delete or replace a version. Only the GitHub release can be deleted and made again.

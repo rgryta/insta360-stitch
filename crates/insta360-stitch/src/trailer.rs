@@ -862,7 +862,9 @@ fn read_gps<R: Read + Seek>(
 }
 
 /// Reads the attitude of the camera: time (f64 s) and quaternion (4 f64) for each sample. A sample that is not a unit
-/// quaternion, or with a time that does not increase, is not used. Gives `None` with fewer than 2 samples.
+/// quaternion, or with a time that does not increase, is not used. A sample that is later than the two samples after it has
+/// a wrong time: with it, all the samples after it would be too early. (The steps of this record are up to 40 s in good
+/// files, thus `time_fits` is not for it.) Gives `None` with fewer than 2 samples.
 fn read_attitude<R: Read + Seek>(
     reader: &mut R,
     location: Option<&(u64, u64)>,
@@ -875,14 +877,18 @@ fn read_attitude<R: Read + Seek>(
     }
     let bytes = read_at(reader, at, len as usize)?;
     let mut samples: Vec<Attitude> = Vec::new();
-    for sample in bytes.as_chunks::<40>().0 {
-        let value = |i: usize| f64::from_le_bytes(sample[i * 8..i * 8 + 8].try_into().unwrap());
-        let quat = [value(1), value(2), value(3), value(4)];
-        let time_us = value(0) * 1e6;
+    let records = bytes.as_chunks::<40>().0;
+    let value =
+        |n: usize, i: usize| f64::from_le_bytes(records[n][i * 8..i * 8 + 8].try_into().unwrap());
+    for n in 0..records.len() {
+        let quat = [value(n, 1), value(n, 2), value(n, 3), value(n, 4)];
+        let time_us = value(n, 0) * 1e6;
         let norm = quat.iter().map(|v| v * v).sum::<f64>().sqrt();
-        let later = samples.last().is_none_or(|last| time_us > last.time_us);
+        let last_us = samples.last().map_or(f64::NEG_INFINITY, |s| s.time_us);
+        let before = |n: usize| (last_us..time_us).contains(&(value(n, 0) * 1e6));
+        let too_late = n + 2 < records.len() && before(n + 1) && before(n + 2);
         // A NaN fails these comparisons.
-        if (norm - 1.0).abs() < 1e-3 && time_us.is_finite() && later {
+        if (norm - 1.0).abs() < 1e-3 && time_us.is_finite() && time_us > last_us && !too_late {
             samples.push(Attitude { time_us, quat });
         }
     }

@@ -51,6 +51,8 @@ pub use denoise::{
     DenoiseSettings, Denoiser, KNEE as DENOISE_KNEE, LIMIT as DENOISE_LIMIT,
     RADIUS as DENOISE_RADIUS,
 };
+#[doc(hidden)]
+pub use error::open_file;
 pub use error::{Error, Result};
 pub use fusion::FusionHistory;
 pub use gps::{gps_track, gpx};
@@ -302,7 +304,7 @@ fn on_own_threads<T>(work: impl FnOnce() -> T) -> Result<T> {
 /// A place for one photo in rayon. A rayon thread that waits for a part of its photo takes other work of the pool. That
 /// work can be the start of a different photo, on the same stack: some hundred photos at one time overflow it. The
 /// pool cannot do more photos at one time than it has threads, thus the limit does not make the work slower.
-struct PhotoSlot(bool);
+struct PhotoSlot(#[cfg(feature = "parallel")] bool);
 
 /// The number of places that are in use.
 #[cfg(feature = "parallel")]
@@ -332,13 +334,13 @@ impl PhotoSlot {
 
     #[cfg(not(feature = "parallel"))]
     fn take() -> PhotoSlot {
-        PhotoSlot(false)
+        PhotoSlot()
     }
 }
 
+#[cfg(feature = "parallel")]
 impl Drop for PhotoSlot {
     fn drop(&mut self) {
-        #[cfg(feature = "parallel")]
         if self.0 {
             *PHOTO_SLOTS.0.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
             PHOTO_SLOTS.1.notify_one();

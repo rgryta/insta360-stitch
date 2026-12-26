@@ -37,6 +37,7 @@ jobs:
       - run: cargo fmt --all --check
         if: runner.os == 'Linux'
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo clippy -p insta360-stitch --no-default-features --locked -- -D warnings
       # The tests of the CLI run ffmpeg. No runner image has it.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
         if: runner.os == 'Linux'
@@ -49,10 +50,10 @@ jobs:
           "$env:ChocolateyInstall\lib\ffmpeg\tools\ffmpeg\bin" >> $env:GITHUB_PATH
         if: runner.os == 'Windows'
       # The Linux runner has no GPU. The GPU of the Windows runners is a software adapter: most GPU tests use it, but
-      # the CLI does not.
+      # the CLI does not. On Windows on Arm no test uses it (see `adapter` in gpu.rs).
       - run: cargo test -p insta360-stitch -p insta360-stitch-cli -p insta360-stitch-jni --locked
         env:
-          INSTA360_EXPECT_GPU: ${{ runner.os != 'Linux' && '1' || '' }}
+          INSTA360_EXPECT_GPU: ${{ (matrix.os == 'macos-latest' || matrix.os == 'windows-latest') && '1' || '' }}
           INSTA360_EXPECT_REAL_GPU: ${{ runner.os == 'macOS' && '1' || '' }}
       # A new crate can have a licence that the release does not know.
       - run: python3 scripts/third-party-licenses.py

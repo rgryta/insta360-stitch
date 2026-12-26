@@ -31,12 +31,12 @@ jobs:
             echo "$tag exists"
             exit 0
           fi
-          # Before the tag: a tag that is there stops the next run of this workflow.
+          # Before the tag: nobody can delete a version tag, and a tag that is there stops the next run of this workflow.
           bash scripts/check-version.sh "$version"
           gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null
           gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$tag" || {
-            gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag"
-            echo "::error::release.yml did not start. $tag is deleted: run this job again"
+            # A rule of the repository does not permit to delete or move a version tag.
+            echo "::error::release.yml did not start. $tag is there: start it with 'gh workflow run release.yml --ref $tag'"
             exit 1
           }
           echo "Made $tag on $GITHUB_SHA and started release.yml"

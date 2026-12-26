@@ -1,5 +1,7 @@
 use std::fmt;
+use std::fs::File;
 use std::io;
+use std::path::Path;
 
 /// The reason why the library cannot read or stitch a file.
 #[derive(Debug)]
@@ -41,6 +43,18 @@ impl std::error::Error for Error {
             Error::Unsupported(_) | Error::InvalidArgument(_) => None,
         }
     }
+}
+
+/// Adds the path and what failed (`action`) to an error of the system, which does not have them. The kind stays.
+pub(crate) fn at_path(action: &str, path: &Path) -> impl Fn(io::Error) -> Error {
+    let what = format!("cannot {action} {}", path.display());
+    move |e| Error::Io(io::Error::new(e.kind(), format!("{what}: {e}")))
+}
+
+/// Opens a file to read it, with the path in the error. For the language bindings.
+#[doc(hidden)]
+pub fn open_file(path: impl AsRef<Path>) -> Result<File> {
+    File::open(&path).map_err(at_path("open", path.as_ref()))
 }
 
 impl From<io::Error> for Error {

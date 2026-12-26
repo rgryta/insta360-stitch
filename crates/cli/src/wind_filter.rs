@@ -117,7 +117,7 @@ fn decoder_command(ffmpeg: &str, input: &Path, range: &[String]) -> Command {
 
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]
-mod common;
+pub mod common;
 
 #[cfg(test)]
 mod tests {

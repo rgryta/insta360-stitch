@@ -1,7 +1,6 @@
 //! The Node.js bindings. A trailer read reads only the records that it needs.
 //! The stitch operations run on the libuv thread pool. Thus, they do not stop the event loop.
 
-use std::fs::File;
 use std::io::BufReader;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -307,7 +306,7 @@ impl Task for OpenFile {
     fn compute(&mut self) -> Result<Self::Output> {
         guarded(|| {
             let gpu = gpu_mode(self.gpu.as_deref())?;
-            let file = File::open(&self.path).map_err(|e| to_js(core::Error::Io(e)))?;
+            let file = core::open_file(&self.path).map_err(to_js)?;
             let trailer = core::read_trailer(&mut BufReader::new(file)).map_err(to_js)?;
             Ok(core::Stitcher::new(trailer).with_gpu(gpu))
         })
@@ -378,7 +377,7 @@ impl Task for ReadPreview {
 
     fn compute(&mut self) -> Result<Self::Output> {
         guarded(|| {
-            let file = File::open(&self.path).map_err(|e| to_js(core::Error::Io(e)))?;
+            let file = core::open_file(&self.path).map_err(to_js)?;
             let preview = core::read_preview(&mut BufReader::new(file), &self.stitcher.trailer)
                 .map_err(to_js)?;
             Ok((preview.width, preview.height, core::preview_rgb(&preview)))

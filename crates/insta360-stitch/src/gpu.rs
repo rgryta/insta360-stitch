@@ -22,6 +22,8 @@ impl std::fmt::Display for Fail {
 }
 
 /// The adapter of the fastest GPU. A GPU that is a processor (a software adapter) is used only if `software`.
+/// Only the tests use it, but not on Windows on Arm: its shader compiler (d3d10warp.dll) sometimes reads invalid memory
+/// and stops the process.
 pub(crate) fn adapter(software: bool) -> Result<(wgpu::Adapter, wgpu::AdapterInfo), Fail> {
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
@@ -33,6 +35,7 @@ pub(crate) fn adapter(software: bool) -> Result<(wgpu::Adapter, wgpu::AdapterInf
     }))
     .map_err(|e| Fail::Unavailable(format!("no GPU adapter: {e}")))?;
     let info = adapter.get_info();
+    let software = software && !cfg!(all(windows, target_arch = "aarch64"));
     if info.device_type == wgpu::DeviceType::Cpu && !software {
         return Err(Fail::Unavailable(format!(
             "the adapter {} is a software adapter",

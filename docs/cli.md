@@ -214,7 +214,8 @@ PSNR stays low. `--width` sets the width of the flat video.
 
 If the IMU stream is too short for stabilization, the CLI shows a warning and uses
 `--stabilization off`. If the motion data is damaged or ends before the video, the CLI makes the video and
-shows a warning with the number of frames that are not stabilized. If the exposure table does not have all
+shows a warning with the number of frames that are not stabilized. With `--stabilization off`, these frames have no
+rolling shutter correction. If the exposure table does not have all
 frames, the CLI shows a warning, and the frame times come from the frame rate. See
 [Video orientation](how-it-works.md#video-orientation).
 
@@ -467,8 +468,9 @@ The video of a damaged recording does not replace an output file that is already
 video stays in the temporary folder next to the output, and the error gives its path.
 
 If the camera did not write a frame, the output repeats the frame before it. This is not an error. If the frame times
-of a recording are not usable (the video would be more than 10 times longer than its frames), the CLI shows a warning and
-does not use them: each frame of the recording is one output frame.
+of a recording are not usable (the video would be more than 10 times longer than its frames, or the two lens streams end
+more than 1 s apart with the same number of frames), the CLI shows a warning and does not use them: each frame of the
+recording is one output frame.
 
 If a read of the recording fails while ffmpeg copies or filters the audio (for example, a network drive that drops),
 the CLI ends with an error and writes no output. Try again. If the part stays unreadable, `--encoder-arg=-an` makes the

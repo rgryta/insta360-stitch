@@ -755,7 +755,8 @@ fn decode_photo(path: &Path, damaged: &mut Vec<String>) -> Result<image::RgbImag
         Ok(Some(decoded)) => decoded,
         strict => {
             let decoded = ImageReader::with_format(std::io::Cursor::new(&bytes), ImageFormat::Jpeg)
-                .decode()?
+                .decode()
+                .map_err(|e| format!("cannot decode the photo {}: {e}", path.display()))?
                 .into_rgb8();
             if let Err(error) = strict {
                 let error = error.to_string();
@@ -1748,6 +1749,21 @@ fn timeline(video_s: &[f64], fps: f64) -> Result<Option<Vec<usize>>> {
     Ok(Some(shown.collect()))
 }
 
+/// Refuses the frame times `first` and `second` (s) of the two lens streams when one has a wrong time: that lens would
+/// stop for the time of the error. With the same number of frames, the two streams end at the same time, also when each
+/// of them misses other frames.
+fn lens_times_agree(first: Option<&[f64]>, second: Option<&[f64]>) -> Result<()> {
+    if let (Some(first), Some(second)) = (first, second) {
+        let ends = first.last().zip(second.last());
+        if first.len() == second.len() && ends.is_some_and(|(a, b)| (a - b).abs() > 1.0) {
+            return Err(
+                "the two lens streams have different frame times: they are not usable".into(),
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Gives the frames at the start of `range` that are in a gap the rotation of the frame after the gap: ffmpeg starts at
 /// the range, thus it does not have the frame before the gap.
 fn start_after_gap<T: Clone>(rotations: &mut [T], timeline: &[usize], range: FrameRange) {
@@ -1893,7 +1909,13 @@ fn decoder_command(
         "yuv420p"
     };
     let scale = if lens_size < probe.lens_size {
-        format!("scale={lens_size}:{}:flags=area,", 2 * lens_size)
+        // The positions: ffmpeg puts the colour samples between two columns. The stitch and the camera have them on
+        // the left column, and the colour would be 0.3 pixel to the side.
+        let positions = "in_h_chr_pos=0:out_h_chr_pos=0";
+        format!(
+            "scale={lens_size}:{}:flags=area:{positions},",
+            2 * lens_size
+        )
     } else {
         String::new()
     };
@@ -2084,13 +2106,16 @@ fn video(
     let mut probe = probe(&options.ffprobe, input)?;
     // From here, `probe.frame_count` is the number of output frames.
     let file_frames = probe.frame_count;
-    let mut video_times = File::open(input)
-        .ok()
-        .and_then(|file| video_sample_times(&mut BufReader::new(file)).ok().flatten())
-        .and_then(|times| Some(times.get(..file_frames)?.to_vec()));
+    let times_of = |stream: usize| {
+        let mut file = BufReader::new(File::open(input).ok()?);
+        video_sample_times(&mut file, stream).ok().flatten()
+    };
+    let (first, second) = (times_of(0), times_of(1));
+    let same_times = lens_times_agree(first.as_deref(), second.as_deref());
+    let mut video_times = first.and_then(|times| Some(times.get(..file_frames)?.to_vec()));
     let timeline = match video_times
         .as_deref()
-        .map(|times| timeline(times, probe.fps))
+        .map(|times| same_times.and_then(|()| timeline(times, probe.fps)))
     {
         Some(Err(why)) => {
             eprintln!("insta360-stitch: {why}. Each frame of the recording is one output frame");
@@ -2213,7 +2238,9 @@ fn video(
     if mode != Stabilization::Off && !uses_recorded_frame_times(&stitcher.trailer, camera_frames) {
         eprintln!("insta360-stitch: the file does not have the time of all frames, the frame times use the frame rate");
     }
-    if mode != Stabilization::Off || flat.is_some() {
+    let stabilized = mode != Stabilization::Off || flat.is_some();
+    let rows_corrected = (rotations.first()).is_some_and(|rotation| !rotation.rows[0].is_empty());
+    if stabilized || rows_corrected {
         // A timelapse has the attitude of the camera in place of the IMU stream.
         let attitude = stitcher.trailer.attitude.iter().flatten();
         let attitude_times: Vec<f64> = attitude.map(|sample| sample.time_us).collect();
@@ -2226,7 +2253,11 @@ fn video(
         let times = on_timeline(times, camera_timeline);
         let missing = frames_without_motion(&times, motion_times, range);
         if let Some(first) = missing.first() {
-            eprintln!("insta360-stitch: the motion data has no samples at {} of the {} frames, the first is frame {first}. The video is not stabilized there", missing.len(), range.count);
+            let lost = match stabilized {
+                true => "The video is not stabilized there",
+                false => "The rolling shutter is not corrected there",
+            };
+            eprintln!("insta360-stitch: the motion data has no samples at {} of the {} frames, the first is frame {first}. {lost}", missing.len(), range.count);
         }
     }
     // A TimeShift or timelapse has its own capture time for each frame, thus a step in the video is normal there.
@@ -4747,12 +4778,67 @@ mod tests {
             "{tuned:?}"
         );
         let limited = args("tv", 32);
-        let filter = "[l0][l1]vstack=inputs=2,scale=32:64:flags=area,format=yuv420p[v]";
+        let filter = "[l0][l1]vstack=inputs=2,scale=32:64:flags=area:in_h_chr_pos=0:out_h_chr_pos=0,format=yuv420p[v]";
         assert!(limited.iter().any(|a| a.ends_with(filter)), "{limited:?}");
         assert!(
             limited.windows(2).any(|w| w == ["-pix_fmt", "yuv420p"]),
             "{limited:?}"
         );
+    }
+
+    #[test]
+    fn the_scaled_colour_planes_stay_at_their_position() {
+        if !crate::wind_filter::common::has("ffmpeg") {
+            return;
+        }
+        let dir = new_temp_folder(&std::env::temp_dir()).unwrap();
+        let input = dir.join("in.mkv");
+        // Each colour sample is 7 levels more than the sample to its left.
+        let ramp =
+            "color=size=64x64:rate=24:duration=0.1,format=yuv420p,geq=lum=128:cb=10+7*X:cr=10+7*X";
+        let status = Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i", ramp])
+            .args(["-map", "0", "-map", "0", "-c:v", "ffv1"])
+            .arg(&input)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let line = "width=64|height=64|r_frame_rate=24/1|nb_frames=1|color_range=tv\n";
+        let probe = parse_probe(&line.repeat(2)).unwrap();
+        let options = test_video_options();
+        let range = FrameRange::whole(&probe);
+        for size in [32, 48] {
+            let out = decoder_command(&options, &probe, size, None, &input, range)
+                .output()
+                .unwrap();
+            assert_eq!(out.stdout.len(), size * size * 3, "{size}");
+            // The stitch reads colour sample x at luma column 2x (left siting).
+            let (row, scale) = (
+                &out.stdout[2 * size * size..][..size / 2],
+                64.0 / size as f64,
+            );
+            let columns = 3..size / 2 - 3;
+            let count = columns.len() as f64;
+            let shift = columns.map(|x| {
+                let source = ((2.0 * x as f64 + 0.5) * scale - 0.5) / 2.0;
+                (f64::from(row[x]) - 10.0) / 7.0 - source
+            });
+            let shift = shift.sum::<f64>() / count * 2.0 / scale;
+            assert!(shift.abs() < 0.08, "{size}: {shift} pixels");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_photo_that_is_not_a_jpeg_gives_an_error_with_its_path() {
+        let dir = new_temp_folder(&std::env::temp_dir()).unwrap();
+        let path = dir.join("broken.insp");
+        std::fs::write(&path, b"no picture").unwrap();
+        let error = decode_photo(&path, &mut Vec::new())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("broken.insp"), "{error}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

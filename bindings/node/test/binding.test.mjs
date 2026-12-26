@@ -128,7 +128,7 @@ test('opens a file off the event loop, and tells an unreadable file from an unsu
   const opening = Insta360File.open(syntheticX5());
   assert.ok(opening instanceof Promise);
   assert.ok((await opening).stitchable);
-  await assert.rejects(Insta360File.open('/nonexistent/IMG_1.insp'), /^Error: i\/o error/);
+  await assert.rejects(Insta360File.open('/nonexistent/IMG_1.insp'), /^Error: i\/o error: .*IMG_1\.insp/);
   await assert.rejects(Insta360File.open(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), /unsupported: no Insta360 trailer/);
 });
 

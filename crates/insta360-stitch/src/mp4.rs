@@ -7,12 +7,11 @@
 //!
 //! The module reads the `moov` box into memory. It copies the media data in sequence, thus a large video is not a problem.
 
-use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::error::{invalid, unsupported, Result};
+use crate::error::{at_path, invalid, open_file, unsupported, Result};
 
 /// A `moov` box contains the sample tables. One hour of video needs some MB. A larger box is not real.
 const MAX_MOOV_BYTES: u64 = 256 << 20;
@@ -148,7 +147,8 @@ struct VideoPath {
     boxes: Vec<Item>, // moov, trak, mdia, minf, stbl, stsd, sample entry
 }
 
-fn video_path(moov: &[u8]) -> Result<Option<VideoPath>> {
+/// The boxes of the video track number `track` (0 is the first video track).
+fn video_path(moov: &[u8], mut track: usize) -> Result<Option<VideoPath>> {
     let root = item_at(moov, 0, moov.len())?;
     for trak in children(moov, &root, 0)?
         .into_iter()
@@ -181,8 +181,10 @@ fn video_path(moov: &[u8]) -> Result<Option<VideoPath>> {
             };
             Ok(Some(vec![root, trak, mdia, minf, stbl, stsd, entry]))
         })()?;
-        if let Some(boxes) = path {
-            return Ok(Some(VideoPath { trak, boxes }));
+        match path {
+            Some(boxes) if track == 0 => return Ok(Some(VideoPath { trak, boxes })),
+            Some(_) => track -= 1,
+            None => {}
         }
     }
     Ok(None)
@@ -200,7 +202,7 @@ fn insert(moov: &mut Vec<u8>, ancestors: &[Item], at: usize, data: &[u8]) -> Res
 /// Adds the V2 boxes to the video sample entry and the V1 box to the video track.
 /// It gives `false` if the moov already has 360 metadata.
 fn add_metadata(moov: &mut Vec<u8>) -> Result<bool> {
-    let Some(path) = video_path(moov)? else {
+    let Some(path) = video_path(moov, 0)? else {
         return unsupported("the MP4 file has no video track");
     };
     let entry = *path.boxes.last().unwrap();
@@ -222,7 +224,7 @@ fn add_metadata(moov: &mut Vec<u8>) -> Result<bool> {
         .map_or(entry.start + entry.header + 78, Item::end);
     insert(moov, &path.boxes, end as usize, &v2_boxes())?;
     // The video track is now larger: read the path again, then add the V1 box at the end of the track.
-    let path = video_path(moov)?.unwrap();
+    let path = video_path(moov, 0)?.unwrap();
     let has_v1 = children(moov, &path.trak, 0)?.iter().any(|item| {
         let at = (item.start + item.header) as usize;
         &item.kind == b"uuid" && item.size >= item.header + 16 && moov[at..at + 16] == V1_UUID
@@ -330,10 +332,10 @@ fn top_level<R: Read + Seek>(input: &mut R, last: Option<&[u8; 4]>) -> Result<Ve
 /// More samples than 1 day at 120 fps are not a real recording.
 const MAX_SAMPLES: u64 = 120 * 86_400;
 
-/// The decode time (s) of each sample of the first video track of an MP4 file, from its `mdhd` and `stts` boxes. A
-/// frame that the camera did not write shows as a longer step. `None` if the file has no video track with these
-/// boxes. The function reads only the `moov` box.
-pub fn video_sample_times<R: Read + Seek>(input: &mut R) -> Result<Option<Vec<f64>>> {
+/// The decode time (s) of each sample of a video track of an MP4 file, from its `mdhd` and `stts` boxes. `track`: 0 is
+/// the first video track; a .insv file has one for each lens. A frame that the camera did not write shows as a longer
+/// step. `None` if the file has no such video track with these boxes. The function reads only the `moov` box.
+pub fn video_sample_times<R: Read + Seek>(input: &mut R, track: usize) -> Result<Option<Vec<f64>>> {
     let items = top_level(input, Some(b"moov"))?;
     let Some(moov_item) = items.last().filter(|i| &i.kind == b"moov") else {
         return Ok(None);
@@ -344,7 +346,7 @@ pub fn video_sample_times<R: Read + Seek>(input: &mut R) -> Result<Option<Vec<f6
     input.seek(SeekFrom::Start(moov_item.start))?;
     let mut moov = vec![0u8; moov_item.size as usize];
     input.read_exact(&mut moov)?;
-    let Some(path) = video_path(&moov)? else {
+    let Some(path) = video_path(&moov, track)? else {
         return Ok(None);
     };
     let (mdia, stbl) = (&path.boxes[2], &path.boxes[4]);
@@ -476,7 +478,7 @@ pub fn check_different_files(input: &Path, output: &Path) -> Result<()> {
 pub fn write_spherical_mp4_file(input: &Path, output: &Path) -> Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     check_different_files(input, output)?;
-    let mut source = BufReader::new(File::open(input)?);
+    let mut source = BufReader::new(open_file(input)?);
     // Each call has its own temporary file. Thus, two calls with the same output do not mix their data.
     let mut part = output.as_os_str().to_owned();
     part.push(format!(
@@ -488,7 +490,8 @@ pub fn write_spherical_mp4_file(input: &Path, output: &Path) -> Result<()> {
     let file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&part)?;
+        .open(&part)
+        .map_err(at_path("write", output))?;
     let result = (|| {
         let mut target = BufWriter::new(file);
         write_spherical_mp4(&mut source, &mut target)?;
@@ -496,7 +499,7 @@ pub fn write_spherical_mp4_file(input: &Path, output: &Path) -> Result<()> {
             .into_inner()
             .map_err(|e| e.into_error())?
             .sync_all()?;
-        Ok(std::fs::rename(&part, output)?)
+        std::fs::rename(&part, output).map_err(at_path("write", output))
     })();
     if result.is_err() {
         std::fs::remove_file(&part).ok();
