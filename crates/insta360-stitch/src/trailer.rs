@@ -170,6 +170,9 @@ pub struct Trailer {
     pub hdr_process_type: Option<HdrProcessType>,
     /// The temporal filter of the camera (ExtraMetadata field 149). See [`Trailer::studio_denoises`].
     pub mctf_process_type: Option<MctfProcessType>,
+    /// Who removes the purple fringes (ExtraMetadata field 156 `remove_purple_fringing`): 0 not supported, 1 the camera
+    /// did it, 2 the app must do it. See [`Trailer::studio_defringes`].
+    pub remove_purple_fringing: Option<u64>,
     /// The time on the camera clock when the camera made the file, as `YYYYMMDDhhmmss` digits.
     pub local_time: Option<String>,
     /// The time when the camera exposed the first frame, on the IMU clock (µs).
@@ -311,6 +314,13 @@ impl Trailer {
     /// clips with the other types.
     pub fn studio_denoises(&self) -> bool {
         self.mctf_process_type != Some(MctfProcessType::Amba)
+    }
+
+    /// Whether Insta360 Studio removes the purple fringes of this video: only when the camera asks the app to do it
+    /// (field 156 = 2). All our videos of the X5 and the X4 Air have this value. Those of the X4 and the X6 do not have
+    /// the field.
+    pub fn studio_defringes(&self) -> bool {
+        self.remove_purple_fringing == Some(2)
     }
 
     /// Whether the file is a Bullet Time recording.
@@ -1109,6 +1119,7 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
         hdr_mode: None,
         hdr_process_type: None,
         mctf_process_type: None,
+        remove_purple_fringing: None,
         local_time: None,
         first_frame_us: None,
         acc_range: 8.0,
@@ -1165,6 +1176,7 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
             (74, Value::Varint(value)) => trailer.hdr_process_type = Some(value.into()),
             (97, Value::Varint(value)) => trailer.hdr_mode = Some(value.into()),
             (149, Value::Varint(value)) => trailer.mctf_process_type = Some(value.into()),
+            (156, Value::Varint(value)) => trailer.remove_purple_fringing = Some(value),
             (154, Value::Varint(value)) => trailer.trim_ms[0] = value,
             (155, Value::Varint(value)) => trailer.trim_ms[1] = value,
             (26, Value::Bytes(bytes)) => {
@@ -1627,6 +1639,20 @@ mod tests {
         assert!(with(1).studio_denoises());
         assert!(with(4).studio_denoises());
         assert!(parse_metadata(&metadata(&[])).unwrap().studio_denoises());
+    }
+
+    #[test]
+    fn studio_removes_the_fringes_only_when_the_camera_asks_for_it() {
+        // field 156 (key e0 09) = remove_purple_fringing: 0 not supported, 1 the camera did it, 2 the app must do it
+        let with = |value: u8| {
+            let mut bytes = metadata(&[]);
+            bytes.extend([0xe0, 0x09, value]);
+            parse_metadata(&bytes).unwrap()
+        };
+        assert!(with(2).studio_defringes());
+        assert!(!with(1).studio_defringes());
+        assert!(!with(0).studio_defringes());
+        assert!(!parse_metadata(&metadata(&[])).unwrap().studio_defringes());
     }
 
     #[test]

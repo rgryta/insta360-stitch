@@ -191,7 +191,8 @@ The library also stitches these modes. [CLI](cli.md) gives the comparisons with 
 
 - The neural seam flow of Studio (#33). The library uses the DIS flow. For a video, you can use the
   network of this project or supply one ([Seam model](seam-model.md)).
-- The purple-fringe removal of Studio (#35).
+- The purple-fringe removal of Studio (#35). You can use `--defringe` with the network of this project
+  ([CLI](cli.md#fringe-filter)): its result is not the same as that of Studio.
 - The audio wind filter of Studio (#90). The CLI copies the audio. You can use `--wind-filter` with a public model
   ([CLI](cli.md#wind-filter)): its result is not the same as that of Studio.
 - The anti-flicker filter of Studio (#138).

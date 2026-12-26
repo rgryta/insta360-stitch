@@ -79,3 +79,16 @@ pub fn add_trailer(lenses: &Path, output: &Path) {
     insv.extend_from_slice(&photo[photo.len() - length..]);
     std::fs::write(output, insv).unwrap();
 }
+
+/// Adds the bytes `fields` to the metadata of a file of `add_trailer`. The metadata is the last record: its length is
+/// before the 72 bytes at the end of the file.
+pub fn add_metadata(file: &Path, fields: &[u8]) {
+    let mut insv = std::fs::read(file).unwrap();
+    let end = insv.len();
+    for at in [end - 76, end - 40] {
+        let bytes: &mut [u8; 4] = (&mut insv[at..at + 4]).try_into().unwrap();
+        *bytes = (u32::from_le_bytes(*bytes) + fields.len() as u32).to_le_bytes();
+    }
+    insv.splice(end - 78..end - 78, fields.iter().copied());
+    std::fs::write(file, insv).unwrap();
+}

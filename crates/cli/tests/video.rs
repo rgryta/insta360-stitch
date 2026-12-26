@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::Command;
 
 mod common;
-use common::{add_trailer, has, synthetic_insv, synthetic_insv_of};
+use common::{add_metadata, add_trailer, has, synthetic_insv, synthetic_insv_of};
 
 /// The frame count of the first video stream of `path`.
 fn frames(path: &Path) -> usize {
@@ -760,5 +760,68 @@ fn the_ffmpeg_filter_of_the_library_takes_each_pixel_from_the_lens_of_its_map() 
     // The colour data of the video has half the size: the picture is near (10 levels), not equal. With the lenses
     // exchanged, the difference is more than 100 levels.
     assert!(difference < 40.0, "{difference}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_fringe_filter_removes_blue_rims_when_the_camera_asks_for_it() {
+    if !has("ffmpeg") || !has("ffprobe") {
+        return;
+    }
+    let (dir, _) = synthetic_insv("defringe", false);
+    // White lamps on a dark frame, each with a thin blue rim.
+    let far = "hypot(mod(X\\,48)-24\\,mod(Y\\,48)-24)";
+    let half = "hypot(mod(2*X\\,48)-24\\,mod(2*Y\\,48)-24)";
+    let rim = format!("between({half}\\,8\\,11)");
+    let lamps = format!("color=size=256x256:rate=30:duration=0.2,format=yuv420p,geq=lum=if(lt({far}\\,8)\\,235\\,50):cb=128+57*{rim}:cr=128+7*{rim}");
+    let lenses = dir.join("lamps.mp4");
+    let status = Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", &lamps])
+        .args(["-map", "0", "-map", "0", "-c:v", "libx264", "-qp", "0"])
+        .args(["-pix_fmt", "yuv420p"])
+        .arg(&lenses)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let (input, output) = (dir.join("in.insv"), dir.join("out.mp4"));
+    add_trailer(&lenses, &input);
+    // The share of the U samples that are clearly blue, and the messages of the program.
+    let blue = |extra: &[&str]| {
+        let run = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+            .args(["video", "--gpu", "off", "--no-denoise", "--crf", "4"])
+            .args(["--preset", "ultrafast"])
+            .args(extra)
+            .args([&input, &output])
+            .output()
+            .unwrap();
+        let messages = String::from_utf8_lossy(&run.stderr).into_owned();
+        assert!(run.status.success(), "{messages}");
+        let raw = Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(&output)
+            .args(["-frames:v", "1", "-vf", "extractplanes=u", "-f", "rawvideo"])
+            .args(["-pix_fmt", "gray", "pipe:1"])
+            .output()
+            .unwrap();
+        assert_eq!(raw.stdout.len(), 256 * 128);
+        // The rows near the equator: the stitch makes the rims near the poles wide, and the filter keeps wide areas.
+        let rows = &raw.stdout[256 * 48..256 * 80];
+        let blue = rows.iter().filter(|&&u| u > 150).count();
+        (blue as f32 / rows.len() as f32, messages)
+    };
+    let (off, _) = blue(&[]);
+    assert!(off > 0.05, "{off}");
+    // The recording does not ask for the filter: no change, and a message.
+    let (same, messages) = blue(&["--defringe"]);
+    assert_eq!(same, off);
+    assert!(messages.contains("no fringe filter"), "{messages}");
+    // ExtraMetadata field 156 (key e0 09) = 2: the app must remove the fringes.
+    add_metadata(&input, &[0xe0, 0x09, 2]);
+    let (default, _) = blue(&[]);
+    assert_eq!(default, off);
+    for ten_bit in [&["--defringe"][..], &["--defringe", "--ten-bit"]] {
+        let (on, _) = blue(ten_bit);
+        assert!(on < 0.8 * off, "{ten_bit:?}: {off} -> {on}");
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }

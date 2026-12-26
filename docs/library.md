@@ -52,6 +52,10 @@ mixes the network flow with the DIS flow (see [Seam model](seam-model.md#mix-wit
 has the same limits: the CLI uses it for `--seam-model`, the packages for Node.js, Python, Kotlin and Java do not
 have it, and Windows on ARM needs clang.
 
+`Defringer` removes the purple fringes from the frames of a stitched video, in place: `Defringer::new(width, height)`,
+then `apply(frame)` for each frame in order, after the denoise. `Trailer::studio_defringes` tells whether the camera asks
+for it. For frames with 10 bits, call `with_ten_bits`. The packages for Node.js, Python, Kotlin and Java do not have it.
+
 The main entry points: `read_trailer` reads the trailer from a seekable source, and `Stitcher::new` makes the stitcher.
 Then use `Stitcher::photo`, `photo_into` or `photo_bands` for a photo, `Stitcher::frame_stitcher` for a stabilized
 video, and `Stitcher::video_maps` for the remap planes. For these two, give the size of the lens streams in the file. If
