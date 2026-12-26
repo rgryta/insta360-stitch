@@ -45,6 +45,64 @@ fn check_lens_size(lens_size: usize) -> Result<()> {
     Ok(())
 }
 
+/// How the bytes of a frame hold its samples. The samples are full range.
+trait Samples {
+    /// The bytes of one sample.
+    const BYTES: usize;
+    /// The largest sample.
+    const MAX: f32;
+    /// The chroma sample of a grey pixel.
+    const GREY: f32;
+    /// The steps of 8 bits in one step of these samples.
+    const STEP: f32 = 255.0 / Self::MAX;
+    /// Sample `i` of `plane`.
+    fn get(plane: &[u8], i: usize) -> f32;
+    /// Sets sample `i` of `plane` to the nearest step of `value`.
+    fn put(plane: &mut [u8], i: usize, value: f32);
+}
+
+/// yuv420p: one byte for each sample.
+struct EightBits;
+
+impl Samples for EightBits {
+    const BYTES: usize = 1;
+    const MAX: f32 = 255.0;
+    const GREY: f32 = 128.0;
+    #[inline(always)]
+    fn get(plane: &[u8], i: usize) -> f32 {
+        plane[i] as f32
+    }
+    #[inline(always)]
+    fn put(plane: &mut [u8], i: usize, value: f32) {
+        plane[i] = (value + 0.5) as u8;
+    }
+}
+
+/// yuv420p10le: two bytes for each sample, the low byte first.
+struct TenBits;
+
+impl TenBits {
+    #[inline(always)]
+    fn sample(plane: &[u8], i: usize) -> u16 {
+        u16::from_le_bytes([plane[2 * i], plane[2 * i + 1]])
+    }
+}
+
+impl Samples for TenBits {
+    const BYTES: usize = 2;
+    const MAX: f32 = 1023.0;
+    const GREY: f32 = 512.0;
+    #[inline(always)]
+    fn get(plane: &[u8], i: usize) -> f32 {
+        f32::from(Self::sample(plane, i))
+    }
+    #[inline(always)]
+    fn put(plane: &mut [u8], i: usize, value: f32) {
+        let value = (value + 0.5).min(Self::MAX) as u16;
+        plane[2 * i..2 * i + 2].copy_from_slice(&value.to_le_bytes());
+    }
+}
+
 /// The lens model at one output position: u0, v0, u1, v1 (lens pixels), the seam weight of lens 0, and how far
 /// inside the field of view of each lens the ray is (degrees, positive inside).
 type Point = [f32; 7];
@@ -134,6 +192,8 @@ pub struct FrameStitcher {
     lens_size: usize,
     width: usize,
     step: usize,
+    /// The frames have 10 bits for each sample ([`FrameStitcher::with_ten_bits`]).
+    ten_bits: bool,
     /// The seam strips, made at the first seam flow. `None` for a model without the Studio blend.
     strips: OnceLock<Option<Strips>>,
     /// The network of the seam flow. `None`: the DIS flow.
@@ -173,6 +233,7 @@ impl FrameStitcher {
             lens_size,
             width,
             step,
+            ten_bits: false,
             strips: OnceLock::new(),
             #[cfg(feature = "seam-model")]
             seam_model: None,
@@ -213,6 +274,22 @@ impl FrameStitcher {
         Ok(self)
     }
 
+    /// The input and the output frames have 10 bits for each sample: yuv420p10le in place of yuv420p (each sample is
+    /// two bytes, the low byte first), full range. The frames have two times the bytes. The seam flow uses the upper
+    /// 8 bits. Call it before [`FrameStitcher::gpu_video`].
+    pub fn with_ten_bits(mut self) -> Self {
+        self.ten_bits = true;
+        self
+    }
+
+    /// The bytes of one sample of a frame.
+    fn sample_bytes(&self) -> usize {
+        match self.ten_bits {
+            true => TenBits::BYTES,
+            false => EightBits::BYTES,
+        }
+    }
+
     pub fn width(&self) -> usize {
         self.width
     }
@@ -221,14 +298,28 @@ impl FrameStitcher {
         self.width / 2
     }
 
-    /// The size of one input frame: yuv420p, the two lens streams stacked (lens 0 on top), `size` x `2 * size`.
+    /// The size of one input frame: yuv420p, the two lens streams stacked (lens 0 on top), `size` x `2 * size`. With
+    /// [`FrameStitcher::with_ten_bits`]: yuv420p10le.
     pub fn input_frame_bytes(&self) -> usize {
-        self.lens_size * self.lens_size * 3
+        self.lens_size * self.lens_size * 3 * self.sample_bytes()
     }
 
-    /// The size of one output frame: yuv420p, `width` x `width / 2`.
+    /// The size of one output frame: yuv420p, `width` x `width / 2`. With [`FrameStitcher::with_ten_bits`]:
+    /// yuv420p10le.
     pub fn output_frame_bytes(&self) -> usize {
-        self.width * self.width / 2 * 3 / 2
+        self.width * self.width / 2 * 3 / 2 * self.sample_bytes()
+    }
+
+    /// The luma of the input frame `src` with 8 bits, with lens 1 to the right of lens 0.
+    fn grey<'a>(&self, src: &'a [u8]) -> impl Fn(usize, usize) -> u8 + Sync + 'a {
+        let (size, ten_bits) = (self.lens_size, self.ten_bits);
+        move |x, y| {
+            let i = (x / size * size + y) * size + x % size;
+            match ten_bits {
+                true => (TenBits::sample(src, i) >> 2) as u8,
+                false => src[i],
+            }
+        }
     }
 
     /// The exact lens model at each grid point, for the rotations of one frame.
@@ -349,12 +440,10 @@ impl FrameStitcher {
     /// the network flow and the DIS flow. Studio uses the mean of the flows of 5 frames ([`FrameFlow::mean`]).
     pub fn frame_flow(&self, src: &[u8]) -> Result<Option<FrameFlow>> {
         self.check_input(src)?;
-        let size = self.lens_size;
         let Some(strips) = self.strips() else {
             return Ok(None);
         };
-        let luma = [&src[..size * size], &src[size * size..2 * size * size]];
-        let render = strips.render(|x: usize, y: usize| luma[x / size][y * size + x % size]);
+        let render = strips.render(self.grey(src));
         #[cfg(feature = "seam-model")]
         if let Some(net) = &self.seam_model {
             // With the seam mix, the network and the DIS flow use the same strips and run at the same time.
@@ -380,13 +469,10 @@ impl FrameStitcher {
     #[doc(hidden)]
     pub fn seam_dump(&self, src: &[u8], flows: bool) -> Result<Option<SeamDump>> {
         self.check_input(src)?;
-        let size = self.lens_size;
         let Some(strips) = self.strips() else {
             return Ok(None);
         };
-        let luma = [&src[..size * size], &src[size * size..2 * size * size]];
-        let [(belt0, input0), (belt1, input1)] =
-            strips.dump(|x: usize, y: usize| luma[x / size][y * size + x % size]);
+        let [(belt0, input0), (belt1, input1)] = strips.dump(self.grey(src));
         let start = std::time::Instant::now();
         let flow = match flows {
             true => self.frame_flow(src)?,
@@ -424,20 +510,27 @@ impl FrameStitcher {
         history: &mut FusionHistory,
     ) -> Result<FrameFusion> {
         self.check_input(src)?;
+        Ok(match self.ten_bits {
+            true => self.fusion_of::<TenBits>(src, history),
+            false => self.fusion_of::<EightBits>(src, history),
+        })
+    }
+
+    fn fusion_of<S: Samples>(&self, src: &[u8], history: &mut FusionHistory) -> FrameFusion {
         let size = self.lens_size;
-        let lenses = Lenses::new(src, size);
+        let lenses = Lenses::new::<S>(src, size);
         let geometry = self
             .fusion
             .get_or_init(|| FusionGeometry::new(&self.model, size));
-        Ok(FrameFusion(crate::fusion::fusion_maps_after(
+        FrameFusion(crate::fusion::fusion_maps_after(
             geometry,
             |l, u, v| {
                 lenses
-                    .rgb(l, u as f32, v as f32)
+                    .rgb::<S>(l, u as f32, v as f32)
                     .map(|c| c.clamp(0.0, 255.0))
             },
             history,
-        )))
+        ))
     }
 
     /// Stitches one frame with a rotation for each sensor row and the seam `flow` (for example the mean of
@@ -496,24 +589,39 @@ impl FrameStitcher {
         out: &mut [u8],
     ) -> Result<()> {
         self.check_frame(rotation, src, out)?;
+        match self.ten_bits {
+            true => self.stitch::<TenBits>(rotation, flow, fusion, src, out),
+            false => self.stitch::<EightBits>(rotation, flow, fusion, src, out),
+        }
+        Ok(())
+    }
+
+    fn stitch<S: Samples>(
+        &self,
+        rotation: &FrameRotation,
+        flow: Option<&FrameFlow>,
+        fusion: Option<&FrameFusion>,
+        src: &[u8],
+        out: &mut [u8],
+    ) {
         let seam =
             flow.and_then(|flow| Some(SeamFlow::from_flows(&self.model, self.strips()?, &flow.0)));
         let grid = self.grid(rotation, seam.as_ref());
         let fused = fusion.map(|fusion| self.fused(rotation, fusion, &grid));
         let gw = self.grid_cols.len();
         let size = self.lens_size;
-        let (luma, chroma) = src.split_at(size * size * 2);
-        let (cb, cr) = chroma.split_at(size * size / 2);
         let (w, h) = (self.width, self.height());
-        let (out_luma, out_chroma) = out.split_at_mut(w * h);
-        let (out_cb, out_cr) = out_chroma.split_at_mut(w * h / 4);
+        // The bytes of one luma row and of one chroma row.
+        let (row_bytes, chroma_row_bytes) = (w * S::BYTES, w / 2 * S::BYTES);
+        let (out_luma, out_chroma) = out.split_at_mut(h * row_bytes);
+        let (out_cb, out_cr) = out_chroma.split_at_mut(h / 2 * chroma_row_bytes);
 
         let line = |y: f32| grid_line(&grid, gw, self.step, y);
-        let luma_lens = [&luma[..size * size], &luma[size * size..]];
         let half = size / 2;
-        let cb_lens = [&cb[..half * half], &cb[half * half..]];
-        let cr_lens = [&cr[..half * half], &cr[half * half..]];
-        let lenses = Lenses::new(src, size);
+        let lenses = Lenses::new::<S>(src, size);
+        let luma_lens = lenses.planes.map(|p| p.0);
+        let cb_lens = lenses.planes.map(|p| p.1);
+        let cr_lens = lenses.planes.map(|p| p.2);
         // Two luma rows and one chroma row (4:2:0, left siting) at a time. The colour fusion makes the pixels of its
         // active cells; the blend does not make them first.
         let pair = |cy: usize, (luma_rows, row_b, row_r): (&mut [u8], &mut [u8], &mut [u8])| {
@@ -521,11 +629,11 @@ impl FrameStitcher {
             let skip = |x: usize| active.as_ref().is_some_and(|a| a[x]);
             for (y, row) in [2 * cy, 2 * cy + 1]
                 .into_iter()
-                .zip(luma_rows.chunks_mut(w))
+                .zip(luma_rows.chunks_mut(row_bytes))
             {
                 fill(&line(y as f32), self.step, w, 1, |p, x| {
                     if !skip(x) {
-                        row[x] = blend(p, luma_lens, size);
+                        S::put(row, x, blend::<S>(p, luma_lens, size));
                     }
                 });
             }
@@ -550,31 +658,30 @@ impl FrameStitcher {
                         p[5],
                         p[6],
                     ];
-                    row_b[x] = blend(&c, cb_lens, half);
-                    row_r[x] = blend(&c, cr_lens, half);
+                    S::put(row_b, x, blend::<S>(&c, cb_lens, half));
+                    S::put(row_r, x, blend::<S>(&c, cr_lens, half));
                 },
             );
             if let (Some(fused), Some(active)) = (&fused, &active) {
-                self.fuse(fused, active, &lenses, cy, (luma_rows, row_b, row_r));
+                self.fuse::<S>(fused, active, &lenses, cy, (luma_rows, row_b, row_r));
             }
         };
         #[cfg(feature = "parallel")]
         out_luma
-            .par_chunks_mut(2 * w)
-            .zip(out_cb.par_chunks_mut(w / 2))
-            .zip(out_cr.par_chunks_mut(w / 2))
+            .par_chunks_mut(2 * row_bytes)
+            .zip(out_cb.par_chunks_mut(chroma_row_bytes))
+            .zip(out_cr.par_chunks_mut(chroma_row_bytes))
             .enumerate()
             .for_each(|(cy, ((l, b), r))| pair(cy, (l, b, r)));
         #[cfg(not(feature = "parallel"))]
         for (cy, ((l, b), r)) in out_luma
-            .chunks_mut(2 * w)
-            .zip(out_cb.chunks_mut(w / 2))
-            .zip(out_cr.chunks_mut(w / 2))
+            .chunks_mut(2 * row_bytes)
+            .zip(out_cb.chunks_mut(chroma_row_bytes))
+            .zip(out_cr.chunks_mut(chroma_row_bytes))
             .enumerate()
         {
             pair(cy, (l, b, r));
         }
-        Ok(())
     }
 
     /// The gains of grid point `k` (lens 0, then lens 1, [r, g, b] each) for the rotations of one frame.
@@ -640,7 +747,7 @@ impl FrameStitcher {
     /// makes the pixels with the colour of each lens changed before the blend (c' = (c + 255) * gain - 255 in RGB, as
     /// the Studio shader). It uses the same grid as the blend, thus the pixels agree with the blend where the gain
     /// is 1. `active` is from `active_columns`.
-    fn fuse(
+    fn fuse<S: Samples>(
         &self,
         fused: &Fused,
         active: &[bool],
@@ -654,7 +761,7 @@ impl FrameStitcher {
         // its gain, then the blend.
         let pixel = |p: &Wide| -> [f32; 3] {
             let colour = |l: usize| -> [f32; 3] {
-                let c = lenses.rgb(l, p[2 * l], p[2 * l + 1]);
+                let c = lenses.rgb::<S>(l, p[2 * l], p[2 * l + 1]);
                 std::array::from_fn(|k| {
                     ((c[k].clamp(0.0, 255.0) + 255.0) * p[7 + 3 * l + k] - 255.0).clamp(0.0, 255.0)
                 })
@@ -668,10 +775,10 @@ impl FrameStitcher {
                 let (a, b) = (colour(0), colour(1));
                 std::array::from_fn(|k| a[k] * weight + b[k] * (1.0 - weight))
             };
-            ycc_from_rgb(&c)
+            ycc_from_rgb::<S>(&c)
         };
         let (w, step) = (self.width, self.step);
-        let (top, bottom) = luma_rows.split_at_mut(w);
+        let (top, bottom) = luma_rows.split_at_mut(w * S::BYTES);
         let lines = [2 * cy, 2 * cy + 1].map(|y| grid_line(&fused.wide, gw, step, y as f32));
         for x in (0..w).filter(|&x| active[x]) {
             let i = (x / step).min(cells - 1);
@@ -680,11 +787,13 @@ impl FrameStitcher {
                 std::array::from_fn(|k| line[i][k] + (line[i + 1][k] - line[i][k]) * f)
             };
             let (c0, c1) = (pixel(&at(&lines[0])), pixel(&at(&lines[1])));
-            top[x] = byte(c0[0]);
-            bottom[x] = byte(c1[0]);
+            // The colours can be outside the range.
+            let put = |row: &mut [u8], x: usize, v: f32| S::put(row, x, v.clamp(0.0, S::MAX));
+            put(top, x, c0[0]);
+            put(bottom, x, c1[0]);
             if x % 2 == 0 {
-                row_b[x / 2] = byte((c0[1] + c1[1]) / 2.0);
-                row_r[x / 2] = byte((c0[2] + c1[2]) / 2.0);
+                put(row_b, x / 2, (c0[1] + c1[1]) / 2.0);
+                put(row_r, x / 2, (c0[2] + c1[2]) / 2.0);
             }
         }
     }
@@ -755,15 +864,15 @@ struct Lenses<'a> {
 }
 
 impl<'a> Lenses<'a> {
-    fn new(src: &'a [u8], size: usize) -> Self {
-        let half = size / 2;
-        let (luma, chroma) = src.split_at(size * size * 2);
-        let (cb, cr) = chroma.split_at(size * size / 2);
+    fn new<S: Samples>(src: &'a [u8], size: usize) -> Self {
+        let luma = size * size * S::BYTES;
+        let chroma = luma / 4;
+        // Luma of lens 0 and lens 1, Cb of lens 0 and lens 1, Cr of lens 0 and lens 1.
         let lens = |l: usize| {
             (
-                &luma[l * size * size..(l + 1) * size * size],
-                &cb[l * half * half..(l + 1) * half * half],
-                &cr[l * half * half..(l + 1) * half * half],
+                &src[l * luma..][..luma],
+                &src[2 * luma + l * chroma..][..chroma],
+                &src[2 * luma + (2 + l) * chroma..][..chroma],
             )
         };
         Lenses {
@@ -773,20 +882,24 @@ impl<'a> Lenses<'a> {
     }
 
     /// The colour of lens `l` at the lens position (u, v), with the chroma siting of the stitch (not clamped).
-    fn rgb(&self, l: usize, u: f32, v: f32) -> [f32; 3] {
+    fn rgb<S: Samples>(&self, l: usize, u: f32, v: f32) -> [f32; 3] {
         let (y, cb, cr) = self.planes[l];
         let half = self.size / 2;
-        rgb_from_ycc(
-            sample(y, self.size, u, v),
-            sample(cb, half, u * 0.5, (v - 0.5) * 0.5),
-            sample(cr, half, u * 0.5, (v - 0.5) * 0.5),
+        rgb_from_ycc::<S>(
+            sample::<S>(y, self.size, u, v),
+            sample::<S>(cb, half, u * 0.5, (v - 0.5) * 0.5),
+            sample::<S>(cr, half, u * 0.5, (v - 0.5) * 0.5),
         )
     }
 }
 
-/// The colour of a pixel from its Y, Cb and Cr (0 to 255, full range, BT.709: the X5 records this).
-fn rgb_from_ycc(y: f32, cb: f32, cr: f32) -> [f32; 3] {
-    let (cb, cr) = (cb - 128.0, cr - 128.0);
+/// The colour (0 to 255) of a pixel from its samples Y, Cb and Cr (full range, BT.709: the X5 records this).
+fn rgb_from_ycc<S: Samples>(y: f32, cb: f32, cr: f32) -> [f32; 3] {
+    let (y, cb, cr) = (
+        y * S::STEP,
+        (cb - S::GREY) * S::STEP,
+        (cr - S::GREY) * S::STEP,
+    );
     [
         y + 1.5748 * cr,
         y - 0.18732 * cb - 0.46812 * cr,
@@ -794,13 +907,14 @@ fn rgb_from_ycc(y: f32, cb: f32, cr: f32) -> [f32; 3] {
     ]
 }
 
-fn ycc_from_rgb(c: &[f32; 3]) -> [f32; 3] {
+/// The samples Y, Cb and Cr of a colour (0 to 255).
+fn ycc_from_rgb<S: Samples>(c: &[f32; 3]) -> [f32; 3] {
     let y = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-    [y, (c[2] - y) / 1.8556 + 128.0, (c[0] - y) / 1.5748 + 128.0]
-}
-
-fn byte(v: f32) -> u8 {
-    (v + 0.5).clamp(0.0, 255.0) as u8
+    [
+        y / S::STEP,
+        (c[2] - y) / 1.8556 / S::STEP + S::GREY,
+        (c[0] - y) / 1.5748 / S::STEP + S::GREY,
+    ]
 }
 
 /// A gain that is not 1 by more than this changes a pixel by less than one level at the most.
@@ -808,28 +922,27 @@ const GAIN_EPSILON: f32 = 1e-3;
 
 /// The pixel at lens model point `p`. Outside the seam, one lens has the weight 0: that lens is not sampled.
 #[inline(always)]
-fn blend(p: &Point, lens: [&[u8]; 2], size: usize) -> u8 {
+fn blend<S: Samples>(p: &Point, lens: [&[u8]; 2], size: usize) -> f32 {
     let weight = blend_weight(p[5] > 0.0, p[6] > 0.0, p[4]);
-    let value = if weight >= 1.0 {
-        sample(lens[0], size, p[0], p[1])
+    if weight >= 1.0 {
+        sample::<S>(lens[0], size, p[0], p[1])
     } else if weight <= 0.0 {
-        sample(lens[1], size, p[2], p[3])
+        sample::<S>(lens[1], size, p[2], p[3])
     } else {
-        sample(lens[0], size, p[0], p[1]) * weight
-            + sample(lens[1], size, p[2], p[3]) * (1.0 - weight)
-    };
-    (value + 0.5) as u8
+        sample::<S>(lens[0], size, p[0], p[1]) * weight
+            + sample::<S>(lens[1], size, p[2], p[3]) * (1.0 - weight)
+    }
 }
 
 /// Bilinear sample of a `size` x `size` plane at (u, v), pixel centres at integer positions. Edges repeat.
 #[inline(always)]
-fn sample(plane: &[u8], size: usize, u: f32, v: f32) -> f32 {
+fn sample<S: Samples>(plane: &[u8], size: usize, u: f32, v: f32) -> f32 {
     let max = (size - 1) as f32;
     let (u, v) = (u.clamp(0.0, max), v.clamp(0.0, max));
     let (x, y) = (u as usize, v as usize);
     let (x1, y1) = ((x + 1).min(size - 1), (y + 1).min(size - 1));
     let (fx, fy) = (u - x as f32, v - y as f32);
-    let p = |xx: usize, yy: usize| plane[yy * size + xx] as f32;
+    let p = |xx: usize, yy: usize| S::get(plane, yy * size + xx);
     (p(x, y) * (1.0 - fx) + p(x1, y) * fx) * (1.0 - fy)
         + (p(x, y1) * (1.0 - fx) + p(x1, y1) * fx) * fy
 }
@@ -884,6 +997,119 @@ mod tests {
             .collect();
         src.resize(frames.input_frame_bytes(), 128);
         (frames, src)
+    }
+
+    /// The frame of 8 bits as a frame of 10 bits (full range).
+    fn ten_bit_frame(src: &[u8], luma: usize) -> Vec<u8> {
+        let scale = 1023.0 / 255.0;
+        src.iter()
+            .enumerate()
+            .flat_map(|(i, &v)| {
+                let v = match i < luma {
+                    true => f32::from(v) * scale,
+                    false => 512.0 + (f32::from(v) - 128.0) * scale,
+                };
+                (v.round() as u16).to_le_bytes()
+            })
+            .collect()
+    }
+
+    fn ten_bit_samples(bytes: &[u8]) -> Vec<u16> {
+        bytes
+            .chunks_exact(2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .collect()
+    }
+
+    /// Gains that change all colours, a different change for each lens.
+    fn some_gains() -> FrameFusion {
+        let mut maps = FusionMaps::identity();
+        for (l, gain) in maps.gain.iter_mut().enumerate() {
+            gain.fill([1.02, 0.97, 1.05 - 0.04 * l as f32]);
+        }
+        FrameFusion(maps)
+    }
+
+    #[test]
+    fn a_stitch_with_ten_bits_agrees_with_the_stitch_with_eight_bits() {
+        let (frames, mut src) = textured_frame();
+        let luma = 2 * 256 * 256;
+        for (i, v) in src[luma..].iter_mut().enumerate() {
+            *v = (100 + i % 57) as u8;
+        }
+        let (ten, _) = textured_frame();
+        let ten = ten.with_ten_bits();
+        let ten_src = ten_bit_frame(&src, luma);
+        assert_eq!(ten.input_frame_bytes(), ten_src.len());
+        assert_eq!(ten.output_frame_bytes(), 2 * frames.output_frame_bytes());
+
+        let rotation = FrameRotation::fixed(rotate_matrix(2.0, 4.0, -3.0));
+        let flow = frames.frame_flow(&src).unwrap();
+        let ten_flow = ten.frame_flow(&ten_src).unwrap();
+        let solved = frames.frame_fusion(&src).unwrap().0;
+        let ten_solved = ten.frame_fusion(&ten_src).unwrap().0;
+        let (mut worst, mut total) = (0f32, 0f32);
+        for (a, b) in solved
+            .gain
+            .iter()
+            .flatten()
+            .zip(ten_solved.gain.iter().flatten())
+        {
+            for k in 0..3 {
+                worst = worst.max((a[k] - b[k]).abs());
+                total += (a[k] - b[k]).abs();
+            }
+        }
+        // A gain of 0.005 changes a bright pixel by two levels of 8 bits. The mean difference is much smaller.
+        let mean = total / (6 * solved.gain[0].len()) as f32;
+        assert!(worst < 5e-3 && mean < 1e-4, "gains: {worst}, mean {mean}");
+        let gains = some_gains();
+        for (flow, ten_flow, fusion) in [
+            (None, None, None),
+            (flow.as_ref(), ten_flow.as_ref(), Some(&gains)),
+        ] {
+            let mut out = vec![0u8; frames.output_frame_bytes()];
+            frames
+                .stitch_yuv420_full(&rotation, flow, fusion, &src, &mut out)
+                .unwrap();
+            let mut ten_out = vec![0u8; ten.output_frame_bytes()];
+            ten.stitch_yuv420_full(&rotation, ten_flow, fusion, &ten_src, &mut ten_out)
+                .unwrap();
+            let out_luma = frames.width() * frames.height();
+            for (i, (&a, b)) in out.iter().zip(ten_bit_samples(&ten_out)).enumerate() {
+                let (zero, ten_zero) = if i < out_luma {
+                    (0.0, 0.0)
+                } else {
+                    (128.0, 512.0)
+                };
+                let b = (f32::from(b) - ten_zero) * 255.0 / 1023.0 + zero;
+                assert!((f32::from(a) - b).abs() < 0.8, "sample {i}: {a} and {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_stitch_with_ten_bits_keeps_more_levels_than_eight_bits_have() {
+        let (ten, _) = textured_frame();
+        let ten = ten.with_ten_bits();
+        let size = 256;
+        // Each lens column has its own level: the sky from dark to bright, with steps of less than one 8-bit level.
+        let samples = (0..3 * size * size).map(|i| match i < 2 * size * size {
+            true => (300 + 2 * (i % size) + (i / size) % 2) as u16,
+            false => 512,
+        });
+        let src: Vec<u8> = samples.flat_map(u16::to_le_bytes).collect();
+        let gains = some_gains();
+        for fusion in [None, Some(&gains)] {
+            let mut out = vec![0u8; ten.output_frame_bytes()];
+            let rotation = FrameRotation::fixed(IDENTITY);
+            ten.stitch_yuv420_full(&rotation, None, fusion, &src, &mut out)
+                .unwrap();
+            let luma = &ten_bit_samples(&out)[..ten.width() * ten.height()];
+            let levels: std::collections::BTreeSet<_> = luma.iter().collect();
+            assert!(levels.len() > 300, "{} levels", levels.len());
+            assert!(luma.iter().all(|&v| v < 1024));
+        }
     }
 
     #[test]
@@ -1178,10 +1404,19 @@ mod tests {
         let (black, grey) = (vec![0u8; 16], vec![200u8; 16]);
         let lenses = [&black[..], &grey[..]];
         let point = |fov0: f32, fov1: f32| -> Point { [1.0, 1.0, 1.0, 1.0, 0.7, fov0, fov1] };
-        assert_eq!(blend(&point(1.0, 1.0), lenses, 4), 60);
+        assert_eq!(
+            blend::<EightBits>(&point(1.0, 1.0), lenses, 4).round(),
+            60.0
+        );
         // Outside the field of view of a lens (negative margin), the other lens gives the full pixel.
-        assert_eq!(blend(&point(-1.0, 1.0), lenses, 4), 200);
-        assert_eq!(blend(&point(1.0, -1.0), lenses, 4), 0);
+        assert_eq!(
+            blend::<EightBits>(&point(-1.0, 1.0), lenses, 4).round(),
+            200.0
+        );
+        assert_eq!(
+            blend::<EightBits>(&point(1.0, -1.0), lenses, 4).round(),
+            0.0
+        );
     }
 
     #[test]
@@ -1339,12 +1574,12 @@ mod tests {
             )
             .unwrap();
         // The expected colour of lens 0 after the gain, with the same maths as the Studio shader.
-        let rgb = rgb_from_ycc(f32::from(c0[0]), f32::from(c0[1]), f32::from(c0[2]));
+        let rgb = rgb_from_ycc::<EightBits>(f32::from(c0[0]), f32::from(c0[1]), f32::from(c0[2]));
         let gain = [1.1, 1.0, 0.9];
         let changed: [f32; 3] = std::array::from_fn(|k| {
             ((rgb[k].clamp(0.0, 255.0) + 255.0) * gain[k] - 255.0).clamp(0.0, 255.0)
         });
-        let want = ycc_from_rgb(&changed).map(byte);
+        let want = ycc_from_rgb::<EightBits>(&changed).map(|v| v.round() as u8);
         assert_ne!(want[0], c0[0], "the test needs a visible change");
         let (mut only0, mut only1, mut mixed) = (0, 0, 0);
         for (&p, &f) in plain.iter().zip(&fused).take(width * width / 2) {

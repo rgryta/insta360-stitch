@@ -4,7 +4,7 @@
 //! bytes are different by 1 (a different rounding).
 //!
 //! The seam flow and the fusion solve stay on the processor. For each frame, the GPU gets the lens planes (two R8
-//! textures: one bilinear sample is one `textureGather`) and one buffer with the rotations, the seam flow and the
+//! textures, or R16 for 10 bits: one bilinear sample is one `textureGather`) and one buffer with the rotations, the seam flow and the
 //! colour gains. One kernel makes a block of 8 x 2 luma pixels and its 4 chroma pixels.
 //!
 //! The GPU gives the output of a frame one call later: thus the processor sends frame n and copies out frame n - 1
@@ -26,13 +26,30 @@ const MAP: usize = GW * GH;
 /// The fields of the frame buffer before the maps (see video.wgsl).
 const F_MAPS: usize = 16;
 
+/// The start of the shader: how a texture and the output hold the samples of a frame of 8 or of 10 bits. The integer
+/// format R16 is in each GPU; the normalized one is an option.
+const EIGHT_BITS: &str = "
+alias Texel = f32;
+const SAMPLE_BITS = 8u;
+const MAX_LEVEL = 255.0;
+const GREY = 128.0;
+fn levels(g: vec4<f32>) -> vec4<f32> { return round(g * 255.0); }
+";
+const TEN_BITS: &str = "
+alias Texel = u32;
+const SAMPLE_BITS = 16u;
+const MAX_LEVEL = 1023.0;
+const GREY = 512.0;
+fn levels(g: vec4<u32>) -> vec4<f32> { return vec4<f32>(g); }
+";
+
 /// The video stitch on a GPU, for the frames of one [`FrameStitcher`]. Make it with [`FrameStitcher::gpu_video`].
 pub struct GpuVideo {
     device: wgpu::Device,
     queue: wgpu::Queue,
     name: String,
-    /// The output width, the output height and the lens size of the frame stitcher.
-    size: (usize, usize, usize),
+    /// The output width, the output height and the lens size of the frame stitcher, and if its frames have 10 bits.
+    size: (usize, usize, usize, bool),
     /// The camera of the frame stitcher (see `camera`).
     camera: Option<(Vec<f32>, crate::blend::Design)>,
     pipelines: [wgpu::ComputePipeline; 3],
@@ -113,11 +130,22 @@ impl FrameStitcher {
         .map_err(|e| Fail::Failed(e.to_string()))?;
         let lost = crate::gpu::lost_flag(&device);
         let scope = crate::gpu::Scopes::push(&device);
+        let (samples, sample_type, format) = match self.ten_bits {
+            true => (
+                TEN_BITS,
+                wgpu::TextureSampleType::Uint,
+                wgpu::TextureFormat::R16Uint,
+            ),
+            false => (
+                EIGHT_BITS,
+                wgpu::TextureSampleType::Float { filterable: false },
+                wgpu::TextureFormat::R8Unorm,
+            ),
+        };
+        let shader = concat!(include_str!("../lens.wgsl"), include_str!("../video.wgsl"));
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("video"),
-            source: wgpu::ShaderSource::Wgsl(
-                concat!(include_str!("../lens.wgsl"), include_str!("../video.wgsl")).into(),
-            ),
+            source: wgpu::ShaderSource::Wgsl(format!("{samples}{shader}").into()),
         });
         let entry = |binding: u32, ty: wgpu::BindingType| wgpu::BindGroupLayoutEntry {
             binding,
@@ -139,7 +167,7 @@ impl FrameStitcher {
             entry(
                 binding,
                 wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    sample_type,
                     view_dimension: wgpu::TextureViewDimension::D2Array,
                     multisampled: false,
                 },
@@ -214,7 +242,7 @@ impl FrameStitcher {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::R8Unorm,
+                format,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             })
@@ -282,7 +310,7 @@ impl FrameStitcher {
             device,
             queue,
             name: info.name,
-            size: (w, h, self.lens_size),
+            size: (w, h, self.lens_size, self.ten_bits),
             camera: camera(&self.model),
             pipelines,
             luma,
@@ -310,8 +338,10 @@ impl FrameStitcher {
         out: Vec<u8>,
     ) -> Result<Option<Vec<u8>>> {
         self.check_frame(rotation, src, &out)?;
-        if gpu.size != (self.width, self.height(), self.lens_size) {
-            return invalid("the GPU video was made for a frame stitcher of a different size");
+        if gpu.size != (self.width, self.height(), self.lens_size, self.ten_bits) {
+            return invalid(
+                "the GPU video was made for a frame stitcher of a different size or number of bits",
+            );
         }
         if gpu.camera != camera(&self.model) {
             return invalid("the GPU video was made for a frame stitcher of a different camera");
@@ -377,7 +407,7 @@ impl FrameStitcher {
                 data,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(size as u32),
+                    bytes_per_row: Some((size * self.sample_bytes()) as u32),
                     rows_per_image: Some(size as u32),
                 },
                 wgpu::Extent3d {
@@ -387,9 +417,9 @@ impl FrameStitcher {
                 },
             );
         };
-        let luma = size * size;
-        put(&gpu.luma, &src[..2 * luma], size, 2);
-        put(&gpu.chroma, &src[2 * luma..], size / 2, 4);
+        let (luma, chroma) = src.split_at(2 * size * size * self.sample_bytes());
+        put(&gpu.luma, luma, size, 2);
+        put(&gpu.chroma, chroma, size / 2, 4);
         let (w, h) = (self.width, self.height());
         let (gw, gh) = (self.grid_cols.len(), self.grid_rows.len());
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -473,11 +503,16 @@ mod tests {
     fn the_gpu_stitch_is_near_the_stitch_on_the_processor() {
         // A grid point for each pixel, then for each second pixel: there, the shader interpolates between the points.
         for (size, width) in [(512, 1024), (960, 1920)] {
-            gpu_near_the_processor(size, width);
+            gpu_near_the_processor(size, width, false);
         }
     }
 
-    fn gpu_near_the_processor(size: usize, width: usize) {
+    #[test]
+    fn the_gpu_stitch_with_ten_bits_is_near_the_stitch_on_the_processor() {
+        gpu_near_the_processor(960, 1920, true);
+    }
+
+    fn gpu_near_the_processor(size: usize, width: usize, ten_bits: bool) {
         // The first calibration (polynomial) and v6 (MEI projection), a frame with texture in all planes, a rolling
         // shutter, the seam flow and gains that are not flat: all parts of the shader have work.
         let first = trailer(&[metadata(&[field_bytes(5, OFFSET.as_bytes())])]);
@@ -498,6 +533,13 @@ mod tests {
                     .clamp(0.0, 255.0) as u8
             })
             .collect();
+        let src = match ten_bits {
+            // The lower bits are not 0: the levels between two levels of 8 bits.
+            true => (src.iter().enumerate())
+                .flat_map(|(i, &v)| (4 * u16::from(v) + i as u16 % 4).to_le_bytes())
+                .collect(),
+            false => src,
+        };
         let rows = |a: f64| (0..5).map(move |k| rotate_matrix(a + k as f64 * 0.2, 4.0, -3.0));
         let rotation = FrameRotation {
             centre: rotate_matrix(2.0, 4.0, -3.0),
@@ -526,7 +568,11 @@ mod tests {
                     .with_seam_model(crate::seam_model::tests::fixture_model())
                     .unwrap(),
             ];
-            for frames in &stitchers {
+            for frames in stitchers {
+                let frames = &match ten_bits {
+                    true => frames.with_ten_bits(),
+                    false => frames,
+                };
                 let Some(gpu) = for_test(frames.gpu_video_with(true)) else {
                     return;
                 };
@@ -545,10 +591,18 @@ mod tests {
                     assert!(none.is_none());
                     let on_gpu = frames.finish_gpu(&gpu).unwrap().unwrap();
                     assert!(frames.finish_gpu(&gpu).unwrap().is_none());
-                    let diffs: Vec<u8> = cpu
-                        .iter()
-                        .zip(&on_gpu)
-                        .map(|(a, b)| a.abs_diff(*b))
+                    let samples = |bytes: &[u8]| -> Vec<u16> {
+                        match ten_bits {
+                            true => (bytes.chunks_exact(2))
+                                .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                                .collect(),
+                            false => bytes.iter().map(|&b| b.into()).collect(),
+                        }
+                    };
+                    let diffs: Vec<u16> = samples(&cpu)
+                        .into_iter()
+                        .zip(samples(&on_gpu))
+                        .map(|(a, b)| a.abs_diff(b))
                         .collect();
                     let max = *diffs.iter().max().unwrap();
                     let different = diffs.iter().filter(|&&d| d > 0).count();

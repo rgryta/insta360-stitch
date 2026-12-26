@@ -13,9 +13,10 @@ struct Params {
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
-// The lens planes of the frame: luma (layers lens 0, lens 1) and chroma (Cb 0, Cb 1, Cr 0, Cr 1), R8.
-@group(0) @binding(1) var luma_tex: texture_2d_array<f32>;
-@group(0) @binding(7) var chroma_tex: texture_2d_array<f32>;
+// The lens planes of the frame: luma (layers lens 0, lens 1) and chroma (Cb 0, Cb 1, Cr 0, Cr 1).
+// `Texel`, `SAMPLE_BITS`, `MAX_LEVEL`, `GREY` and `levels` are for frames of 8 or of 10 bits: see video/gpu.rs.
+@group(0) @binding(1) var luma_tex: texture_2d_array<Texel>;
+@group(0) @binding(7) var chroma_tex: texture_2d_array<Texel>;
 @group(0) @binding(8) var edge: sampler;
 // 13 floats for each grid point: u0, v0, u1, v1, alpha, in0, in1, gains lens 0 (rgb), gains lens 1 (rgb).
 @group(0) @binding(2) var<storage, read_write> grid: array<f32>;
@@ -27,6 +28,9 @@ struct Params {
 @group(0) @binding(6) var<storage, read> fr: array<f32>;
 
 const WIDE: u32 = 13u;
+// The samples in one word of `out`, and the steps of 8 bits in one step of a sample.
+const PER_WORD: u32 = 32u / SAMPLE_BITS;
+const STEP: f32 = 255.0 / MAX_LEVEL;
 // The fields of `fr`.
 const F_CENTRE: u32 = 0u;
 const F_ROWS: u32 = 9u;      // number of row rotations of lens 0 and lens 1
@@ -203,7 +207,7 @@ fn make_cells(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 // Bilinear sample of a lens plane (layer of the luma or chroma texture) at (u, v). Edges repeat.
-// textureGather at the corner of texels (x, y) and (x + 1, y + 1) gives the 4 bytes, as the processor reads them.
+// textureGather at the corner of texels (x, y) and (x + 1, y + 1) gives the 4 samples, as the processor reads them.
 fn sample(chroma: bool, layer: u32, u_in: f32, v_in: f32) -> f32 {
     let size = select(params.size, params.size / 2u, chroma);
     let m = f32(size - 1u);
@@ -214,14 +218,14 @@ fn sample(chroma: bool, layer: u32, u_in: f32, v_in: f32) -> f32 {
     let fx = u - f32(x);
     let fy = v - f32(y);
     let c = vec2f(f32(x) + 1.0, f32(y) + 1.0) / f32(size);
-    var g: vec4f;
+    var g: vec4<Texel>;
     if chroma {
         g = textureGather(0, chroma_tex, edge, c, layer);
     } else {
         g = textureGather(0, luma_tex, edge, c, layer);
     }
     // x: (x, y + 1), y: (x + 1, y + 1), z: (x + 1, y), w: (x, y).
-    let q = round(g * 255.0);
+    let q = levels(g);
     return (q.w * (1.0 - fx) + q.z * fx) * (1.0 - fy) + (q.x * (1.0 - fx) + q.y * fx) * fy;
 }
 
@@ -268,9 +272,9 @@ fn blend(w: W, layer0: u32, layer1: u32, chroma: bool) -> f32 {
 }
 
 fn rgb(l: u32, u: f32, v: f32) -> vec3<f32> {
-    let y = sample(false, l, u, v);
-    let cb = sample(true, l, u * 0.5, (v - 0.5) * 0.5) - 128.0;
-    let cr = sample(true, 2u + l, u * 0.5, (v - 0.5) * 0.5) - 128.0;
+    let y = sample(false, l, u, v) * STEP;
+    let cb = (sample(true, l, u * 0.5, (v - 0.5) * 0.5) - GREY) * STEP;
+    let cr = (sample(true, 2u + l, u * 0.5, (v - 0.5) * 0.5) - GREY) * STEP;
     return vec3<f32>(y + 1.5748 * cr, y - 0.18732 * cb - 0.46812 * cr, y + 1.8556 * cb);
 }
 
@@ -292,7 +296,7 @@ fn fused(w: W) -> vec3<f32> {
         c = colour(rgb(0u, w.a.x, w.a.y), g0) * weight + colour(rgb(1u, w.a.z, w.a.w), g1) * (1.0 - weight);
     }
     let y = 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z;
-    return vec3<f32>(y, (c.z - y) / 1.8556 + 128.0, (c.x - y) / 1.5748 + 128.0);
+    return vec3<f32>(y / STEP, (c.z - y) / 1.8556 / STEP + GREY, (c.x - y) / 1.5748 / STEP + GREY);
 }
 
 fn is_active(x: u32, cy: u32) -> bool {
@@ -305,8 +309,8 @@ fn is_active(x: u32, cy: u32) -> bool {
     return cells_on[j0 * cells + i] != 0u || cells_on[j1 * cells + i] != 0u;
 }
 
-fn to_byte(v: f32) -> u32 {
-    return u32(clamp(v + 0.5, 0.0, 255.0));
+fn to_sample(v: f32) -> u32 {
+    return u32(clamp(v + 0.5, 0.0, MAX_LEVEL));
 }
 
 // The grid row of luma row y: the index j and the fraction, as grid_line.
@@ -336,11 +340,17 @@ fn block(bx: u32, cy: u32) {
     var right: array<W, 3>;
     var cell = 0xffffffffu;
     var gains = false;
-    var lw = array<u32, 4>(0u, 0u, 0u, 0u);
-    var wb = 0u;
-    var wr = 0u;
+    // The words of the two luma rows (4 for each row at the most), and of the Cb and the Cr row.
+    var lw: array<u32, 8>;
+    var wb: array<u32, 2>;
+    var wr: array<u32, 2>;
     for (var k = 0u; k < 8u; k++) {
         let x = x0 + k;
+        let word = k / PER_WORD;
+        let shift = SAMPLE_BITS * (k % PER_WORD);
+        // The chroma sample k / 2, for each second k.
+        let cword = k / 2u / PER_WORD;
+        let cshift = SAMPLE_BITS * (k / 2u % PER_WORD);
         let xf = f32(x);
         let i = min(u32(xf / s), params.gw - 2u);
         let on = is_active(x, cy);
@@ -360,31 +370,37 @@ fn block(bx: u32, cy: u32) {
         if on {
             let c0 = fused(w0);
             let c1 = fused(w1);
-            v0 = to_byte(c0.x);
-            v1 = to_byte(c1.x);
+            v0 = to_sample(c0.x);
+            v1 = to_sample(c1.x);
             if (k & 1u) == 0u {
-                wb |= to_byte((c0.y + c1.y) / 2.0) << (4u * k);
-                wr |= to_byte((c0.z + c1.z) / 2.0) << (4u * k);
+                wb[cword] |= to_sample((c0.y + c1.y) / 2.0) << cshift;
+                wr[cword] |= to_sample((c0.z + c1.z) / 2.0) << cshift;
             }
         } else {
             v0 = u32(blend(w0, 0u, 1u, false) + 0.5);
             v1 = u32(blend(w1, 0u, 1u, false) + 0.5);
             if (k & 1u) == 0u {
                 let wc = mix_w(left[2], right[2], fx);
-                wb |= u32(blend(wc, 0u, 1u, true) + 0.5) << (4u * k);
-                wr |= u32(blend(wc, 2u, 3u, true) + 0.5) << (4u * k);
+                wb[cword] |= u32(blend(wc, 0u, 1u, true) + 0.5) << cshift;
+                wr[cword] |= u32(blend(wc, 2u, 3u, true) + 0.5) << cshift;
             }
         }
-        lw[k / 4u] |= v0 << (8u * (k % 4u));
-        lw[2u + k / 4u] |= v1 << (8u * (k % 4u));
+        lw[word] |= v0 << shift;
+        lw[4u + word] |= v1 << shift;
     }
     let w = params.width;
-    let at0 = (2u * cy * w + x0) / 4u;
-    let at1 = ((2u * cy + 1u) * w + x0) / 4u;
-    out[at0] = lw[0]; out[at0 + 1u] = lw[1];
-    out[at1] = lw[2]; out[at1 + 1u] = lw[3];
+    let at0 = (2u * cy * w + x0) / PER_WORD;
+    let at1 = ((2u * cy + 1u) * w + x0) / PER_WORD;
+    for (var n = 0u; n < 8u / PER_WORD; n++) {
+        out[at0 + n] = lw[n];
+        out[at1 + n] = lw[4u + n];
+    }
     let plane = w * params.height;
     let cw = w / 2u;
-    out[(plane + cy * cw + x0 / 2u) / 4u] = wb;
-    out[(plane + plane / 4u + cy * cw + x0 / 2u) / 4u] = wr;
+    let atb = (plane + cy * cw + x0 / 2u) / PER_WORD;
+    let atr = (plane + plane / 4u + cy * cw + x0 / 2u) / PER_WORD;
+    for (var n = 0u; n < 4u / PER_WORD; n++) {
+        out[atb + n] = wb[n];
+        out[atr + n] = wr[n];
+    }
 }
