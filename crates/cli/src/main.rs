@@ -413,6 +413,7 @@ fn info(path: &Path) -> Result<()> {
         "firstFrameUs": trailer.first_frame_us,
         "imuSamples": trailer.imu.as_ref().map_or(0, |imu| imu.len()),
         "flickerSpansMs": trailer.flicker_spans_ms(),
+        "highlightsMs": trailer.highlights_ms(),
         "preview": trailer.preview_size().map(|(width, height)| serde_json::json!({ "width": width, "height": height })),
     });
     writeln!(
