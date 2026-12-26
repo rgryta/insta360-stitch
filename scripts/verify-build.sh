@@ -148,6 +148,8 @@ case $target in
     step "No Visual C++ runtime DLL ($target)"
     for file in "$cli" "$out"/npm-app/node_modules/@cradgear/insta360-stitch-win32-*/*.node; do
       [ "$(grep -aci VCRUNTIME140 "$file")" = 0 ] || { echo "$file needs VCRUNTIME140.dll"; exit 1; }
+      # The C runtime of Windows, not a copy in the file: the copy is slower.
+      grep -aqi api-ms-win-crt "$file" || { echo "$file contains a copy of the C runtime"; exit 1; }
     done
     done_step
     step "Windows wheels ($target)"
