@@ -11,10 +11,11 @@ Insta360 Studio.
    v6 calibration of the file (metadata field 111) if the file has it. For each lens, v6 gives a
    unified (MEI) projection with 13 distortion terms, the center and the rotation. Before the
    projection, the library does the same two changes as Studio:
-   - With the premium lens guard, Studio changes each lens to the lens-guard design (lens type
+   - With a lens guard, Studio changes each lens to the lens-guard design (for the X5: lens type
      115, `ins::OffsetConvert::convertOffset` type 0x35). It sets xi and the radial terms of that
      design, and it fits the focal length again (least squares on the angle-to-radius curve of the
-     lens, from 0 to 100 degrees). The image radius becomes approximately 2.4 % larger.
+     lens, from 0 to 100 degrees; for the X6, only the radius at 90 degrees). For the X5, the image radius becomes
+     approximately 2.4 % larger.
    - A video shows only a part of the calibration frame (field 27: 5312 of 5376 pixels). The
      library moves the lens centers for this crop.
 

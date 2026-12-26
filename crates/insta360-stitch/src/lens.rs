@@ -16,9 +16,9 @@ use crate::trailer::Trailer;
 /// The constants of a camera with its lens guard.
 #[derive(Debug)]
 pub(crate) struct Camera {
-    /// The angle (degrees) -> radius polynomial of the lens type. Only the first calibration and the change to a
+    /// The angle (degrees) -> radius (mm) polynomial of the lens type. Only the first calibration and the change to a
     /// lens-guard design use it.
-    coefficients: [f64; 5],
+    curve: &'static [f64],
     /// The half field of view (degrees) of the first calibration. Without a guard, the value agrees with the
     /// 200 degree field of view of the lens type. For the premium guard of the X5, we measured the value from Studio
     /// exports (97.43, 97.56, 97.45).
@@ -27,24 +27,35 @@ pub(crate) struct Camera {
     guard: Option<GuardLens>,
 }
 
+const X5_CURVE: &[f64] = &[0.0, 0.03159, -8.415e-5, 2.201e-6, -1.284e-8];
+const X4_CURVE: &[f64] = &[0.0, 0.02249, -5.79e-5, 1.932e-6, -1.295e-8];
+const X4_AIR_CURVE: &[f64] = &[
+    0.0,
+    0.023200178479423714,
+    -2.6527512394617657e-5,
+    1.2910990660481257e-6,
+    -1.0421589669384779e-8,
+];
+const X6_CURVE: &[f64] = &[
+    0.0,
+    0.0446046592,
+    -2.21051865e-5,
+    2.45643803e-6,
+    -2.58126467e-8,
+    1.61274114e-10,
+    -1.04220336e-12,
+];
+
 /// The cameras and the lens guards that we compared with Studio. The library refuses all others.
 fn camera(trailer: &Trailer) -> Result<Camera> {
+    use OffsetState::{Common, ProtectA, ProtectS};
     let lens_type = trailer.lens_type();
-    let bare = |design, coefficients| Camera {
-        coefficients,
-        half_fov: 100.0,
-        design,
-        guard: None,
-    };
-    let camera = match (lens_type, trailer.camera.as_deref()) {
-        (113, _) => bare(Design::X5, [0.0, 0.03159, -8.415e-5, 2.201e-6, -1.284e-8]),
+    let (curve, design) = match (lens_type, trailer.camera.as_deref()) {
+        (113, _) => (X5_CURVE, Design::X5),
         // The X3 has the same lens type.
-        (71, Some("Insta360 X4")) => {
-            bare(Design::X4, [0.0, 0.02249, -5.79e-5, 1.932e-6, -1.295e-8])
-        }
-        // X4 Air and X6: without a guard, nothing uses the polynomial.
-        (131, _) => bare(Design::X4, [0.0; 5]),
-        (193, _) => bare(Design::X6, [0.0; 5]),
+        (71, Some("Insta360 X4")) => (X4_CURVE, Design::X4),
+        (131, _) => (X4_AIR_CURVE, Design::X4),
+        (193, _) => (X6_CURVE, Design::X6),
         (_, name) => {
             let name = name.map(|name| format!(" of the {name}"));
             return unsupported(format!(
@@ -53,24 +64,33 @@ fn camera(trailer: &Trailer) -> Result<Camera> {
             ));
         }
     };
-    match (camera.design, trailer.offset_state) {
-        (_, OffsetState::Common) => Ok(camera),
-        (Design::X5, OffsetState::ProtectS) => Ok(Camera {
-            half_fov: 97.5,
-            design: Design::X5Guard,
-            guard: Some(X5_PREMIUM_GUARD),
-            ..camera
-        }),
-        (Design::X4, OffsetState::ProtectA) if lens_type == 71 => Ok(Camera {
-            design: Design::X4Guard,
-            guard: Some(X4_STANDARD_GUARD),
-            ..camera
-        }),
-        (_, state) => unsupported(format!(
-            "unsupported lens guard or accessory (offset state {}, {state:?})",
-            u64::from(state)
-        )),
-    }
+    // Only the X4 has different designs for the standard and the premium guard. For the first calibration of the X5,
+    // we measured only the premium guard.
+    let guard = match (lens_type, trailer.offset_state) {
+        (_, Common) => None,
+        (113, ProtectS) => Some(X5_GUARD),
+        (113, ProtectA) if trailer.offset_v6.is_some() => Some(X5_GUARD),
+        (71, ProtectA) => Some(X4_STANDARD_GUARD),
+        (71, ProtectS) => Some(X4_PREMIUM_GUARD),
+        (131, ProtectA | ProtectS) => Some(X4_AIR_GUARD),
+        (193, ProtectA | ProtectS) => Some(X6_GUARD),
+        (_, state) => {
+            return unsupported(format!(
+                "unsupported lens guard or accessory (offset state {}, {state:?})",
+                u64::from(state)
+            ))
+        }
+    };
+    Ok(Camera {
+        curve,
+        half_fov: if guard.is_some() { 97.5 } else { 100.0 },
+        design: if guard.is_some() {
+            design.with_guard()
+        } else {
+            design
+        },
+        guard,
+    })
 }
 
 /// Insta360 (`FlowstateRender2`) samples a lens up to this angle from its axis with the v6 calibration.
@@ -86,12 +106,12 @@ struct GuardLens {
     focal_mm: f64,
 }
 /// Lens type 115.
-const X5_PREMIUM_GUARD: GuardLens = GuardLens {
+const X5_GUARD: GuardLens = GuardLens {
     xi: Some(2.0),
     radial: [0.2701227043, 1.213889541, 1.572668844, -10.02050387, 0.0],
     focal_mm: 5.327691706,
 };
-/// Lens type 107. Insta360 divides the focal length by 1.002.
+/// Lens type 107. For the two guards of the X4, Insta360 divides the focal length by 1.002.
 const X4_STANDARD_GUARD: GuardLens = GuardLens {
     xi: None,
     radial: [
@@ -103,6 +123,47 @@ const X4_STANDARD_GUARD: GuardLens = GuardLens {
     ],
     focal_mm: 3.722975 / 1.002,
 };
+/// Lens type 106.
+const X4_PREMIUM_GUARD: GuardLens = GuardLens {
+    xi: None,
+    radial: [
+        0.7377793719939669,
+        -2.7700429891419356,
+        14.11492830084103,
+        -28.163174893027904,
+        0.0,
+    ],
+    focal_mm: 3.74310154 / 1.002,
+};
+/// Lens type 140.
+const X4_AIR_GUARD: GuardLens = GuardLens {
+    xi: Some(2.314935),
+    radial: [
+        1.1213350827564104,
+        -4.049363617500001,
+        17.340993832564102,
+        -35.07600902878205,
+        0.0,
+    ],
+    focal_mm: 4.421110029437531,
+};
+/// Lens type 197.
+const X6_GUARD: GuardLens = GuardLens {
+    xi: Some(2.455428),
+    radial: [
+        1.2522707627500003,
+        4.338202020899998,
+        -85.27257251719995,
+        578.8499748226499,
+        -1330.5107531735002,
+    ],
+    focal_mm: 8.994672,
+};
+
+/// The value of a polynomial at `t`.
+fn polynomial(c: &[f64], t: f64) -> f64 {
+    c.iter().rev().fold(0.0, |sum, c| sum * t + c)
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct Lens {
@@ -143,22 +204,30 @@ impl Mei {
     }
 
     /// Changes the lens to the lens-guard design, as Insta360 (`ins::OffsetConvert::convertOffset`, type 0x35).
-    /// The pixels per mm come from a least-squares fit of the projection of this lens to `mm`, the angle (degrees)
-    /// -> radius (mm) polynomial of the lens type, from 0 to 100 degrees in steps of 0.1 degree. The centre, the
-    /// rotation and the terms d5..d12 do not change.
-    fn fit_guard(&mut self, guard: &GuardLens, mm: impl Fn(f64) -> f64) {
+    /// The pixels per mm come from a least-squares fit of the projection of this lens to `curve`, the angle (degrees)
+    /// -> radius (mm) polynomial of the lens type, from 0 to 100 degrees in steps of 0.1 degree. If `at_90` is true
+    /// (Insta360 X6), they come from the radius at 90 degrees only. The centre, the rotation and the terms d5..d12
+    /// do not change.
+    fn fit_guard(&mut self, guard: &GuardLens, curve: &[f64], at_90: bool) {
         let (f, d) = ((self.fx * self.fy).sqrt(), &self.distortion);
-        let (mut sum_xy, mut sum_yy, mut t) = (0.0, 0.0, 0.0f64);
-        while t < 100.0 {
-            let r = mm(t);
+        let radius = |t: f64| {
             let x = t.to_radians().sin() / (t.to_radians().cos() + self.xi);
             let x2 = x * x;
-            let xd = x * (1.0 + x2 * (d[0] + x2 * (d[1] + x2 * (d[2] + x2 * (d[3] + x2 * d[4])))));
-            sum_xy += f * xd * r;
-            sum_yy += r * r;
-            t += 0.1;
-        }
-        let focal = sum_xy / sum_yy * guard.focal_mm;
+            x * (1.0 + x2 * (d[0] + x2 * (d[1] + x2 * (d[2] + x2 * (d[3] + x2 * d[4])))))
+        };
+        let pixels_per_mm = if at_90 {
+            f * radius(90.0) / polynomial(curve, 90.0)
+        } else {
+            let (mut sum_xy, mut sum_yy, mut t) = (0.0, 0.0, 0.0f64);
+            while t < 100.0 {
+                let r = polynomial(curve, t);
+                sum_xy += f * radius(t) * r;
+                sum_yy += r * r;
+                t += 0.1;
+            }
+            sum_xy / sum_yy
+        };
+        let focal = pixels_per_mm * guard.focal_mm;
         (self.xi, self.fx, self.fy) = (guard.xi.unwrap_or(self.xi), focal, focal);
         self.distortion[..5].copy_from_slice(&guard.radial);
     }
@@ -175,6 +244,7 @@ impl Mei {
 #[derive(Debug, Clone)]
 pub struct LensModel {
     pub lenses: [Lens; 2],
+    /// The polynomial of the first calibration. Not used with `mei`.
     pub coefficients: [f64; 5],
     pub half_fov: f64,
     pub level: Mat3,
@@ -232,11 +302,12 @@ impl LensModel {
     /// same as in `new`.
     pub(crate) fn without_blend(trailer: &Trailer, lens_size: usize, level: Mat3) -> Result<Self> {
         let Camera {
-            coefficients,
+            curve,
             half_fov,
             guard,
             ..
         } = Self::check(trailer)?;
+        let coefficients = std::array::from_fn(|k| curve[k]);
         let o = &trailer.offset;
         let lens_size = lens_size as f64;
         let p = mul(&axis_rotation('x', 90.0), &axis_rotation('y', 90.0));
@@ -264,13 +335,7 @@ impl LensModel {
                     calibration_size: width,
                 };
                 if let Some(guard) = &guard {
-                    let poly = |t: f64| {
-                        coefficients[0]
-                            + t * (coefficients[1]
-                                + t * (coefficients[2]
-                                    + t * (coefficients[3] + t * coefficients[4])))
-                    };
-                    mei.fit_guard(guard, poly);
+                    mei.fit_guard(guard, curve, trailer.lens_type() == 193);
                 }
                 // The image shows a part of the calibration frame (`convertOffset` with the crop). The image starts at
                 // (source - image) / 2 + offset: the band of a Bullet Time stream is the lower half of the lens (we

@@ -1030,6 +1030,7 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
         imu_location: None,
     };
     let mut offset: Option<Vec<f64>> = None;
+    let mut found_guard = None;
     for field in ProtobufFields::new(metadata) {
         match field? {
             (2, Value::Bytes(bytes)) => {
@@ -1052,6 +1053,15 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
             }
             (28, Value::Fixed64(value)) if value.abs() <= 1000.0 => trailer.gyro_delay_ms = value,
             (68, Value::Varint(value)) => trailer.offset_state = value.into(),
+            // The guard that the camera found.
+            (104, Value::Varint(value)) => {
+                found_guard = match value {
+                    1 => Some(OffsetState::ProtectA),
+                    2 => Some(OffsetState::ProtectS),
+                    3 => Some(OffsetState::Common),
+                    _ => None,
+                }
+            }
             (74, Value::Varint(value)) => trailer.hdr_process_type = Some(value.into()),
             (97, Value::Varint(value)) => trailer.hdr_mode = Some(value.into()),
             (149, Value::Varint(value)) => trailer.mctf_process_type = Some(value.into()),
@@ -1098,6 +1108,12 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
             }
             _ => {}
         }
+    }
+    // As Studio: the guard that the camera found replaces the guard of the settings. A diving housing or a filter stays.
+    if let (Some(guard), OffsetState::Common | OffsetState::ProtectA | OffsetState::ProtectS) =
+        (found_guard, trailer.offset_state)
+    {
+        trailer.offset_state = guard;
     }
     match offset {
         Some(values) if values.len() == 16 && values.iter().all(|v| v.is_finite()) => {

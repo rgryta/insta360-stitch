@@ -40,7 +40,7 @@ class Insta360File:
         """The time on the camera clock when the camera made the file, as ``YYYYMMDDhhmmss``."""
     @property
     def offset_state(self) -> int:
-        """The state of the lens guard or accessory: 0 = none, 5 = premium guard."""
+        """The state of the lens guard or accessory: 0 = none, 4 = standard guard, 5 = premium guard."""
     @property
     def is_pure_video(self) -> bool:
         """Is ``True`` for a ``PUREVIDEO`` (night) recording: the camera already filters its noise in time."""

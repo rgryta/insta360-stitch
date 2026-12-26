@@ -28,8 +28,8 @@ const FALLBACK_DEG: f64 = 50.0;
 const FEATHER: f32 = 0.243_902_44;
 
 /// The usable field of view of a lens (degrees from its axis) as a function of the angle from straight down in the
-/// lens image (degrees). Lens type 113: X5. Lens type 115: X5 with the premium lens guard. Lens type 71: X4 (107 with
-/// the standard lens guard). Lens type 131: X4 Air. Lens type 193: X6.
+/// lens image (degrees). Lens type 113: X5. Lens type 115: X5 with a lens guard. Lens type 71: X4 (106 and 107 with a lens
+/// guard). Lens type 131: X4 Air (140 with a lens guard). Lens type 193: X6 (197 with a lens guard).
 type Table = &'static [(f64, f64)];
 const X5: [Table; 2] = [
     &[
@@ -110,13 +110,12 @@ const X6: [Table; 2] = [
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Design {
     X5,
-    /// With the premium lens guard (lens type 115).
     X5Guard,
     /// Also the X4 Air.
     X4,
-    /// With the standard lens guard (lens type 107).
     X4Guard,
     X6,
+    X6Guard,
 }
 
 impl Design {
@@ -128,6 +127,16 @@ impl Design {
             Design::X4 => (X4, 100.0),
             Design::X4Guard => (X4, 96.0),
             Design::X6 => (X6, 100.0),
+            Design::X6Guard => (X5_GUARD, 95.0),
+        }
+    }
+
+    /// The design with a lens guard.
+    pub(crate) fn with_guard(self) -> Self {
+        match self {
+            Design::X5 | Design::X5Guard => Design::X5Guard,
+            Design::X4 | Design::X4Guard => Design::X4Guard,
+            Design::X6 | Design::X6Guard => Design::X6Guard,
         }
     }
 
@@ -137,7 +146,7 @@ impl Design {
         matches!(self, Design::X5 | Design::X5Guard)
     }
 
-    /// Whether the seam strips use the rules of the X5 with the premium lens guard. We did not compare the strips of
+    /// Whether the seam strips use the rules of the X5 with a lens guard. We did not compare the strips of
     /// the other cameras with Studio: they use the rules of the X5 without a guard.
     pub(crate) fn x5_guard(self) -> bool {
         self == Design::X5Guard

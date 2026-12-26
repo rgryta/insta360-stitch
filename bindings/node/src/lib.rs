@@ -151,7 +151,7 @@ impl Insta360File {
         self.stitcher.trailer.local_time.clone()
     }
 
-    /// The state of the lens guard or accessory: 0 = none, 5 = premium guard.
+    /// The state of the lens guard or accessory: 0 = none, 4 = standard guard, 5 = premium guard.
     #[napi(getter)]
     pub fn offset_state(&self) -> u32 {
         u64::from(self.stitcher.trailer.offset_state) as u32

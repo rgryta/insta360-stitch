@@ -94,7 +94,7 @@ metadata_enum! {
 
 metadata_enum! {
     /// The lens guard or accessory (ExtraMetadata field 68 `offset_states`, `OffsetState`). The library stitches
-    /// only [`OffsetState::Common`] and [`OffsetState::ProtectS`].
+    /// only [`OffsetState::Common`], [`OffsetState::ProtectA`] and [`OffsetState::ProtectS`].
     OffsetState {
         /// No guard or accessory.
         Common = 0 "Common",
