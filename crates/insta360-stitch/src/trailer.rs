@@ -33,6 +33,13 @@ const RECORD_FRAME_TIMES: u16 = 0x600;
 const RECORD_ATTITUDE: u16 = 0x1800;
 /// The flicker flags of the camera (Insta360 `EXTRA_TYPE_AEFLICKER`).
 const RECORD_FLICKER: u16 = 0x1d00;
+/// The highlight marks of the user: blocks of `[u8 kind][u32 count]` and the items.
+const RECORD_HIGHLIGHTS: u16 = 0xa00;
+/// The kind of the block with the marks: a time (`i64`, µs on the IMU clock) for each mark. The camera also writes
+/// blocks of the kinds 2, 3, 4, 16, 17 and 18. They were empty in all our files.
+const HIGHLIGHT_MARKS: u8 = 1;
+/// A record without marks has 35 bytes. 1 MiB is 131 000 marks.
+const MAX_HIGHLIGHTS_BYTES: u64 = 1 << 20;
 /// The GPS fixes of the camera: entries of [`GPS_ENTRY_BYTES`].
 const RECORD_GPS: u16 = 0x700;
 /// One GPS entry: `[u64 time, s][u16 ms][u8 'A' valid / 'V' void][f64 latitude][u8 'N'/'S'][f64 longitude]
@@ -178,6 +185,8 @@ pub struct Trailer {
     /// The flicker flags of the camera (record 0x1d00): the time (µs, IMU clock) and the flag of each entry. See
     /// [`Trailer::flicker_spans_ms`].
     pub flicker: Option<Vec<(f64, bool)>>,
+    /// The times of the highlight marks of the user (record 0xa00, µs, IMU clock). See [`Trailer::highlights_ms`].
+    pub highlights: Vec<f64>,
     /// The time from the first to the last row of a frame (rolling shutter, ExtraMetadata field 25
     /// `rolling_shutter_time`, ms). 0 if the file does not give it, or if it is not from 0 to 1000 ms.
     pub rolling_shutter_ms: f64,
@@ -235,6 +244,16 @@ impl Trailer {
             }
         }
         spans
+    }
+
+    /// The highlight marks that the user set during the recording, in ms from the first frame. Empty if the file has no
+    /// marks or no first frame time.
+    pub fn highlights_ms(&self) -> Vec<f64> {
+        let Some(first) = self.first_frame_us else {
+            return Vec::new();
+        };
+        let ms = self.highlights.iter().map(|time| (time - first) / 1000.0);
+        ms.filter(|&ms| ms >= 0.0).collect()
     }
 
     /// Whether the file is a `PUREVIDEO` (night video) recording.
@@ -353,6 +372,7 @@ pub fn read_trailer<R: Read + Seek>(reader: &mut R) -> Result<Trailer> {
     trailer.exposures_lens1 = read_exposures(reader, records.get(&RECORD_EXPOSURE_LENS1))?;
     trailer.frame_times = read_frame_times(reader, records.get(&RECORD_FRAME_TIMES))?;
     trailer.flicker = read_flicker(reader, records.get(&RECORD_FLICKER))?;
+    trailer.highlights = read_highlights(reader, records.get(&RECORD_HIGHLIGHTS))?;
     trailer.gps = read_gps(reader, records.get(&RECORD_GPS))?;
 
     if let Some(&(preview_at, preview_len)) = records.get(&RECORD_PREVIEW) {
@@ -806,6 +826,35 @@ fn read_flicker<R: Read + Seek>(
         .then_some(entries))
 }
 
+/// Reads the highlight marks (record 0xa00). We know the size of an item only for [`HIGHLIGHT_MARKS`]: the read stops
+/// at a different block that is not empty, and at a block that is cut.
+fn read_highlights<R: Read + Seek>(
+    reader: &mut R,
+    location: Option<&(u64, u64)>,
+) -> Result<Vec<f64>> {
+    let mut marks = Vec::new();
+    let Some(&(at, len)) = location.filter(|(_, len)| *len <= MAX_HIGHLIGHTS_BYTES) else {
+        return Ok(marks);
+    };
+    let bytes = read_at(reader, at, len as usize)?;
+    let mut rest = &bytes[..];
+    while rest.len() >= 5 {
+        let (kind, count) = (rest[0], u32_at(rest, 1) as usize);
+        rest = &rest[5..];
+        if kind == HIGHLIGHT_MARKS {
+            let Some((items, after)) = rest.split_at_checked(count.saturating_mul(8)) else {
+                break;
+            };
+            let items = items.as_chunks::<8>().0;
+            marks.extend(items.iter().map(|item| i64::from_le_bytes(*item) as f64));
+            rest = after;
+        } else if count > 0 {
+            break;
+        }
+    }
+    Ok(marks)
+}
+
 /// One GPS fix of the camera.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GpsFix {
@@ -951,6 +1000,7 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
         frame_times: None,
         attitude: None,
         flicker: None,
+        highlights: Vec::new(),
         gps: None,
         gps_start_ms: None,
         rolling_shutter_ms: 0.0,
@@ -1277,6 +1327,52 @@ mod tests {
         );
         let mut odd = std::io::Cursor::new(vec![0u8; 54]);
         assert!(read_gps(&mut odd, Some(&(0, 54))).unwrap().is_none());
+    }
+
+    /// A block of record 0xa00: the kind, the number of items and the items.
+    fn marks_block(kind: u8, items: &[i64]) -> Vec<u8> {
+        let mut bytes = vec![kind];
+        bytes.extend((items.len() as u32).to_le_bytes());
+        bytes.extend(items.iter().flat_map(|item| item.to_le_bytes()));
+        bytes
+    }
+
+    fn highlights_of(record: Vec<u8>) -> Vec<f64> {
+        let len = record.len() as u64;
+        let mut trailer = parse_metadata(&metadata(&[])).unwrap();
+        trailer.first_frame_us = Some(8_000_000.0);
+        trailer.highlights =
+            read_highlights(&mut std::io::Cursor::new(record), Some(&(0, len))).unwrap();
+        trailer.highlights_ms()
+    }
+
+    #[test]
+    fn the_highlights_are_the_items_of_the_first_kind_in_ms_from_the_first_frame() {
+        let mut record = marks_block(1, &[9_500_000, 12_033_333]);
+        for kind in [2, 3, 4, 16, 17, 18] {
+            record.extend(marks_block(kind, &[]));
+        }
+        assert_eq!(highlights_of(record), [1500.0, 4033.333]);
+        // The record of a clip without marks.
+        let empty = [1, 2, 3, 4, 16, 17, 18].map(|kind| marks_block(kind, &[]));
+        assert!(highlights_of(empty.concat()).is_empty());
+    }
+
+    #[test]
+    fn a_highlight_record_with_an_unknown_or_cut_block_gives_only_the_marks_before_it() {
+        // The size of an item is known only for kind 1: the bytes after a block of a different kind have no meaning.
+        let mut unknown = marks_block(1, &[9_000_000]);
+        unknown.extend(marks_block(2, &[1]));
+        unknown.extend(marks_block(1, &[10_000_000]));
+        assert_eq!(highlights_of(unknown), [1000.0]);
+        let mut cut = marks_block(1, &[9_000_000, 10_000_000]);
+        cut.truncate(cut.len() - 1);
+        assert!(highlights_of(cut).is_empty());
+        let mut huge = vec![1];
+        huge.extend(u32::MAX.to_le_bytes());
+        assert!(highlights_of(huge).is_empty());
+        // A mark before the first frame is not in the video.
+        assert_eq!(highlights_of(marks_block(1, &[-5, 8_000_000])), [0.0]);
     }
 
     #[test]

@@ -42,6 +42,7 @@ The `info` command writes the data of the trailer as JSON:
 | `firstFrameUs` | The time of the first frame on the clock of the motion sensor (µs). |
 | `imuSamples` | The number of motion sensor samples in the first 120 s. |
 | `flickerSpansMs` | The spans with flicker (see [Anti-flicker](#anti-flicker)). |
+| `highlightsMs` | The highlight marks that you set during the recording, in ms from the first frame. |
 | `preview` | The size of the small preview of the camera (`width`, `height`), or `null`. |
 
 ## Preview
