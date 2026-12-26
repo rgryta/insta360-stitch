@@ -597,6 +597,83 @@ fn a_narrow_video_reads_the_scaled_lenses_at_the_correct_positions() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn a_video_with_ten_bits_keeps_the_levels_of_the_recording() {
+    if !has("ffmpeg") || !has("ffprobe") {
+        return;
+    }
+    let (dir, _) = synthetic_insv("ten-bit", false);
+    // As the X6: 10 bits with a limited range. A smooth ramp from dark to bright, with 876 levels.
+    let ramp = "color=size=256x256:rate=30:duration=0.2,format=yuv420p10le,geq=lum=64+X*3.4+mod(Y\\,4):cb=512:cr=512";
+    let lenses = dir.join("ramp.mp4");
+    let status = Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", ramp])
+        .args(["-map", "0", "-map", "0", "-c:v", "libx264", "-qp", "0"])
+        .args(["-pix_fmt", "yuv420p10le", "-color_range", "tv"])
+        .arg(&lenses)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let (input, output) = (dir.join("in.insv"), dir.join("out.mp4"));
+    add_trailer(&lenses, &input);
+    // The levels of the first frame, in steps of 10 bits.
+    let luma = |extra: &[&str]| -> Vec<u16> {
+        let status = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+            .args([
+                "video",
+                "--gpu",
+                "off",
+                "--preset",
+                "ultrafast",
+                "--crf",
+                "4",
+            ])
+            .args(extra)
+            .args([&input, &output])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let raw = Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(&output)
+            .args(["-frames:v", "1", "-f", "rawvideo"])
+            .args(["-vf", "scale=in_range=pc:out_range=pc,format=yuv420p10le"])
+            .args(["-pix_fmt", "yuv420p10le", "pipe:1"])
+            .output()
+            .unwrap();
+        assert_eq!(raw.stdout.len(), 512 * 256 * 3);
+        (raw.stdout[..512 * 256 * 2].chunks_exact(2))
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .collect()
+    };
+    let count = |luma: &[u16]| luma.iter().collect::<std::collections::BTreeSet<_>>().len();
+    let eight = luma(&[]);
+    assert!(count(&eight) <= 256, "{}", count(&eight));
+    let ten = luma(&["--ten-bit"]);
+    assert!(count(&ten) > 600, "{}", count(&ten));
+    let difference: u64 = (eight.iter().zip(&ten))
+        .map(|(&a, &b)| u64::from(a.abs_diff(b)))
+        .sum();
+    // One level of 8 bits is 4 steps.
+    assert!(difference < 4 * ten.len() as u64, "{difference}");
+    let probe = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "v", "-show_entries"])
+        .args([
+            "stream=codec_name,profile,pix_fmt,color_range",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(&output)
+        .output()
+        .unwrap();
+    let probe = String::from_utf8_lossy(&probe.stdout);
+    assert_eq!(
+        probe.trim().trim_end_matches(','),
+        "hevc,Main 10,yuv420p10le,pc"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The first frame of the video stream `map` of `input`, as RGB.
 fn first_frame(input: &Path, map: &str) -> Vec<u8> {
     let out = Command::new("ffmpeg")

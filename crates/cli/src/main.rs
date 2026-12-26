@@ -170,8 +170,16 @@ struct VideoOptions {
     /// The ffmpeg video encoder, for example libx264, libx265, hevc_nvenc, hevc_vaapi or hevc_qsv. A hardware
     /// encoder is much faster at 8K, for example hevc_nvenc on an NVIDIA GPU (approximately 2 times faster).
     /// Give it the quality options of docs/hardware-encoding.md, else ffmpeg uses its low default bitrate
-    #[arg(long, default_value = "libx264")]
-    encoder: String,
+    /// The default is libx264, and libx265 with `--ten-bit`
+    #[arg(long)]
+    encoder: Option<String>,
+    /// Make a video with 10 bits for each sample, for example from the 10-bit recordings of the Insta360 X6. A smooth
+    /// area such as the sky keeps its fine levels, which helps when you change the colours later. The stitch is slower
+    /// and uses more memory. The video is H.265 (Main 10): many players cannot play H.264 with 10 bits. A hardware
+    /// encoder must support 10 bits, else ffmpeg can change the video back to 8 bits. By default, the video has 8 bits,
+    /// as the Insta360 Studio export
+    #[arg(long)]
+    ten_bit: bool,
     /// The quality for libx264 and libx265 (lower is better)
     #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u8).range(0..=51))]
     crf: u8,
@@ -1449,6 +1457,12 @@ fn parse_probe(text: &str) -> Result<Probe> {
 /// `fps` is the frame rate of the output.
 fn encoder_args(options: &VideoOptions, probe: &Probe, fps: f64) -> Vec<String> {
     let mut args = Vec::new();
+    // NVENC has its own order of the 10-bit samples.
+    let (format, nvenc_format, encoder) = match options.ten_bit {
+        true => ("yuv420p10le", "p010le", "libx265"),
+        false => ("yuv420p", "yuv420p", "libx264"),
+    };
+    let encoder = options.encoder.as_deref().unwrap_or(encoder);
     // One key frame each second (a GOP of the rounded frame rate) and no B-frames, as the Studio export.
     // hvc1 is the sample tag that Apple players need.
     let gop = fps.round().max(1.0);
@@ -1464,7 +1478,7 @@ fn encoder_args(options: &VideoOptions, probe: &Probe, fps: f64) -> Vec<String> 
             "-g".into(),
             gop.to_string(),
             "-pix_fmt".into(),
-            "yuv420p".into(),
+            nvenc_format.into(),
             "-tag:v".into(),
             "hvc1".into(),
         ]);
@@ -1479,25 +1493,23 @@ fn encoder_args(options: &VideoOptions, probe: &Probe, fps: f64) -> Vec<String> 
             "-x265-params".into(),
             format!("keyint={gop}:min-keyint={gop}:scenecut=0:bframes=0"),
             "-pix_fmt".into(),
-            "yuv420p".into(),
+            format.into(),
             "-tag:v".into(),
             "hvc1".into(),
         ]);
     } else {
-        args.extend(["-c:v".to_string(), options.encoder.clone()]);
-        if matches!(options.encoder.as_str(), "libx264" | "libx265") {
+        args.extend(["-c:v".to_string(), encoder.to_string()]);
+        if matches!(encoder, "libx264" | "libx265") {
             args.extend([
                 "-preset".into(),
                 options.preset.clone(),
                 "-crf".into(),
                 options.crf.to_string(),
             ]);
-            args.extend(["-pix_fmt".into(), "yuv420p".into()]);
+            args.extend(["-pix_fmt".into(), format.into()]);
         }
         // Without this tag, Apple players do not play HEVC.
-        if options.encoder.starts_with("hevc")
-            || matches!(options.encoder.as_str(), "libx265" | "libkvazaar")
-        {
+        if encoder.starts_with("hevc") || matches!(encoder, "libx265" | "libkvazaar") {
             args.extend(["-tag:v".into(), "hvc1".into()]);
         }
     }
@@ -1989,12 +2001,21 @@ fn decoder_command(
     }
     if !probe.full_range {
         // ffmpeg rounds the colour planes down when it changes the range: at 8 bits, the colours are half a level too
-        // low (measured). At 12 bits, the error is 0.1 level. The last filter then changes the frame to 8 bits.
+        // low (measured). At 12 bits, the error is 0.1 level. The last filter then changes the frame to 8 bits
+        // (or to 10 bits: the colours are then 0.25 step of 10 bits too low).
         scale.push("in_range=tv:out_range=pc,format=yuv420p12le".into());
     }
     let scale = match scale.is_empty() {
         true => String::new(),
         false => format!("scale={},", scale.join(":")),
+    };
+    // For 10 bits, there is no format as yuvj420p: the filter gets the range.
+    let (last, format) = match options.ten_bit {
+        true => (
+            "scale=in_range=pc:out_range=pc,format=yuv420p10le",
+            "yuv420p10le",
+        ),
+        false => ("format=yuvj420p", "yuvj420p"),
     };
     // A band stream goes into a square at its row (see `band_offset`), lens 0 on top as for a square stream.
     let pad = band.map_or(String::new(), |row| {
@@ -2061,12 +2082,12 @@ fn decoder_command(
     }
     command
         .arg("-filter_complex")
-        .arg(format!("{lenses}vstack=inputs=2,{scale}format=yuvj420p[v]"))
+        .arg(format!("{lenses}vstack=inputs=2,{scale}{last}[v]"))
         // passthrough: after the clock, no frame is dropped or repeated.
         .args(["-map", "[v]", "-fps_mode", "passthrough"])
         // The decoder stops by itself after the last frame of the range. Else it writes errors to a closed pipe.
         .args(["-frames:v", &range.count.to_string()]);
-    command.args(["-f", "rawvideo", "-pix_fmt", "yuvj420p", "pipe:1"]);
+    command.args(["-f", "rawvideo", "-pix_fmt", format, "pipe:1"]);
     command
 }
 
@@ -2107,7 +2128,11 @@ fn encoder_command(
     command
         // Without -xerror, ffmpeg ends the audio at a part of the file that it cannot read, and gives no error.
         .args(["-v", "error", "-y", "-xerror"])
-        .args(["-f", "rawvideo", "-pix_fmt", "yuv420p"])
+        .args(["-f", "rawvideo", "-pix_fmt"])
+        .arg(match options.ten_bit {
+            true => "yuv420p10le",
+            false => "yuv420p",
+        })
         .args(["-s", &format!("{width}x{height}"), "-framerate", rate])
         // The colour tags of the source on the pipe input. Thus, the output gets them, and ffmpeg does not
         // convert the frames: with the tags on the output only, ffmpeg changes full range to limited range.
@@ -2277,6 +2302,10 @@ fn video(
         false => frames,
     }
     .with_scaled_lenses(lens_size)?;
+    let frames = match options.ten_bit {
+        true => frames.with_ten_bits(),
+        false => frames,
+    };
     let frames = match seam_model {
         Some(model) => seam_model::add(frames, model, options.seam_mix)?,
         None => frames,
@@ -2408,7 +2437,13 @@ fn video(
         // the two processes running.
         let denoiser = denoise_on
             // The settings have the strength already: 1 keeps them.
-            .then(|| Denoiser::with_gpu(frames.width(), frames.height(), 1.0, Some(denoise), gpu))
+            .then(|| {
+                let make = match options.ten_bit {
+                    true => Denoiser::with_ten_bits,
+                    false => Denoiser::with_gpu,
+                };
+                make(frames.width(), frames.height(), 1.0, Some(denoise), gpu)
+            })
             .transpose()?;
         if let Some(denoiser) = &denoiser {
             match denoiser.gpu() {
@@ -3652,7 +3687,8 @@ mod tests {
             width: None,
             stabilization: None,
             studio_encode: None,
-            encoder: "libx264".into(),
+            encoder: None,
+            ten_bit: false,
             crf: 20,
             preset: "medium".into(),
             encoder_args: vec!["-tune".into(), "film".into()],
@@ -3811,7 +3847,7 @@ mod tests {
                 "-tune", "film"
             ]
         );
-        options.encoder = "hevc_vaapi".into();
+        options.encoder = Some("hevc_vaapi".into());
         options.encoder_args = vec!["-vf".into(), "format=nv12,hwupload".into()];
         assert_eq!(
             encoder_args(&options, &probe, probe.fps),
@@ -3831,14 +3867,40 @@ mod tests {
         // ffmpeg selects its HEVC encoder for the name of the codec.
         options.encoder_args.clear();
         for encoder in ["hevc", "libkvazaar"] {
-            options.encoder = encoder.into();
+            options.encoder = Some(encoder.into());
             let args = encoder_args(&options, &probe, probe.fps);
             assert_eq!(args[2..], ["-tag:v", "hvc1"], "{encoder}");
         }
         // H.264 has its own tag.
-        options.encoder = "h264_nvenc".into();
+        options.encoder = Some("h264_nvenc".into());
         options.encoder_args.clear();
         assert_eq!(encoder_args(&options, &probe, probe.fps).len(), 2);
+    }
+
+    #[test]
+    fn a_video_with_ten_bits_is_h265_when_the_user_gives_no_encoder() {
+        let probe = probe_of("24/1");
+        let mut options = test_video_options();
+        options.ten_bit = true;
+        options.encoder_args.clear();
+        let args = |options: &VideoOptions| encoder_args(options, &probe, probe.fps).join(" ");
+        assert_eq!(
+            args(&options),
+            "-c:v libx265 -preset medium -crf 20 -pix_fmt yuv420p10le -tag:v hvc1"
+        );
+        options.encoder = Some("libx264".into());
+        assert_eq!(
+            args(&options),
+            "-c:v libx264 -preset medium -crf 20 -pix_fmt yuv420p10le"
+        );
+        options.encoder = None;
+        for (encoder, format) in [
+            (StudioEncoder::Libx265, "-pix_fmt yuv420p10le"),
+            (StudioEncoder::HevcNvenc, "-pix_fmt p010le"),
+        ] {
+            options.studio_encode = Some(encoder);
+            assert!(args(&options).contains(format), "{}", args(&options));
+        }
     }
 
     #[test]
@@ -4962,12 +5024,12 @@ mod tests {
         }
         let dir = new_temp_folder(&std::env::temp_dir()).unwrap();
         let input = dir.join("in.mkv");
-        let options = test_video_options();
-        // (10-bit limited range, 8-bit full range) of Y and of the two colour planes.
+        let mut options = test_video_options();
+        // (10-bit limited range, 8-bit full range, 10-bit full range) of Y and of the two colour planes.
         for (luma, chroma) in [
-            ((64, 0), (512, 128)),
-            ((940, 255), (960, 255)),
-            ((502, 128), (64, 0)),
+            ((64, 0, 0), (512, 128, 512)),
+            ((940, 255, 1023), (960, 255, 1023)),
+            ((502, 128, 512), (64, 0, 0)),
         ] {
             let source = format!(
                 "color=size=64x64:rate=24:duration=0.1,format=yuv420p10le,geq=lum={}:cb={1}:cr={1}",
@@ -4995,6 +5057,24 @@ mod tests {
                 let probe = parse_probe(&line.repeat(2)).unwrap();
                 for size in [64, 32] {
                     let range = FrameRange::whole(&probe);
+                    options.ten_bit = true;
+                    let out = decoder_command(&options, &probe, size, None, &input, range)
+                        .output()
+                        .unwrap();
+                    let samples: Vec<i32> = (out.stdout.chunks_exact(2))
+                        .map(|b| u16::from_le_bytes([b[0], b[1]]).into())
+                        .collect();
+                    assert_eq!(samples.len(), 3 * size * size);
+                    let (y, colour) = samples.split_at(2 * size * size);
+                    let near =
+                        |plane: &[i32], want: i32| plane.iter().all(|v| (v - want).abs() <= 1);
+                    assert!(near(y, luma.2), "{luma:?} {tag} {size}: {}", y[0]);
+                    assert!(
+                        near(colour, chroma.2),
+                        "{chroma:?} {tag} {size}: {}",
+                        colour[0]
+                    );
+                    options.ten_bit = false;
                     let out = decoder_command(&options, &probe, size, None, &input, range)
                         .output()
                         .unwrap();
