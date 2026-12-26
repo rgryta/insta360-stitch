@@ -120,7 +120,7 @@ pub fn seam_dump(
     let probe = probe(&options.ffprobe, input)?;
     if probe.lens_height != probe.lens_size || probe.side_by_side {
         return Err(format!(
-            "the dump needs a square stream for each lens, not {}x{}{}",
+            "the dump needs square lens streams, one for each lens, not {}x{}{}",
             probe.lens_size,
             probe.lens_height,
             if probe.side_by_side {
