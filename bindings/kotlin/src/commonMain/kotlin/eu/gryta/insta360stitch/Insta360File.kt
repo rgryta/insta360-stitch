@@ -27,7 +27,7 @@ expect class Insta360File : AutoCloseable {
     /** The time on the camera clock when the camera made the file, as `YYYYMMDDhhmmss`. */
     val localTime: String?
 
-    /** The state of the lens guard or accessory: 0 = none, 5 = premium guard. */
+    /** The state of the lens guard or accessory: 0 = none, 4 = standard guard, 5 = premium guard. */
     val offsetState: Int
 
     /**

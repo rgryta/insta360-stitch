@@ -11,12 +11,19 @@ compared with Insta360 Studio. [Comparison](comparison.md) shows pictures. To ad
 |---|---|---|---|
 | Insta360 X5 | Premium lens guard (5) | v6, changed to the lens-guard design | Validated against Insta360 Studio |
 | Insta360 X5 | No guard (0) | v6 | Validated against Insta360 Studio |
-| Insta360 X5 | Standard lens guard (4) | - | Refused: not measured |
-| Insta360 X5 | Diving housing, ND filters, other states | - | Refused: not measured |
-| Other cameras (lens type not 113) | - | - | Refused |
+| Insta360 X5 | Standard lens guard (4) | v6, changed to the same design as the premium guard | Validated on one video |
+| Insta360 X4 | No guard (0), standard guard (4), premium guard (5) | v6, with one design for each guard | Validated on one video |
+| Insta360 X4 Air | No guard (0), standard guard (4), premium guard (5) | v6, with one design for the two guards | Validated on one video |
+| Insta360 X6 | No guard (0), standard guard (4), premium guard (5) | v6, with one design for the two guards | Validated on one video |
+| All cameras | Diving housing, ND filters, other states | - | Refused: not measured |
+| Other cameras, for example the X3 | - | - | Refused |
 
-A file without the v6 calibration uses the first calibration (field 5) with the polynomial of the
-lens type. The library refuses the same accessories for these files.
+If the camera itself found the guard (metadata field 104), this value replaces the guard of the settings (field 68), as in
+Insta360 Studio.
+
+An X5 file without the v6 calibration uses the first calibration (field 5) with the polynomial of the
+lens type. For such a file, the library also refuses the standard guard. For the other cameras, the v6 calibration is
+necessary.
 
 Without a guard, the library uses the v6 calibration without a change, as Insta360 Studio does.
 
@@ -58,6 +65,28 @@ The library does not read the RAW photos (`.dng`).
 The low-resolution video copies (`.lrv`) have the two lenses side by side in one stream of 1664x832. The camera puts
 these pictures approximately 0.35 pixel to the right of and below the pictures of the recording (4 recordings of 3 sizes,
 both lenses), and the CLI corrects it. We compared them with our stitch of the recording, not with Insta360 Studio.
+
+## X4, X4 Air, X6 and the standard guard of the X5
+
+We have one video of each of these cameras, and no photo. For the guards that a video did not have, we changed the
+guard in a copy of the file or in Insta360 Studio: this compares the calculation, but not a real guard. The shift is the median distance between our picture
+and the Studio picture in tiles of 1/24 of the height, more than 8 degrees from the seam, after we removed the mean
+shift of the frame.
+
+| Camera | Guard | Lens stream | Output of the comparison | Frames | Shift (pixels) | At the seam (pixels) |
+|---|---|---|---|---|---|---|
+| X4 | Standard | 1920x1920 | 3840x1920 | 3 | 0.30 to 0.43 | 0.12 to 0.43 |
+| X4 | None (changed) | 1920x1920 | 3840x1920 | 2 | 0.30 | 0.14 to 0.40 |
+| X4 | Premium (changed) | 1920x1920 | 3840x1920 | 2 | 0.29 to 0.31 | 0.13 to 0.43 |
+| X4 Air | None | 3840x3840 | 7680x3840 | 2 | 0.26 to 0.30 | 0.53 to 0.60 |
+| X4 Air | Standard, premium (changed) | 3840x3840 | 7680x3840 | 1 | 0.24 | 0.40 to 0.41 |
+| X6 | None | 1920x1920 | 3840x1920 | 3 | 0.30 to 0.41 | 0.35 to 1.80 |
+| X6 | Standard, premium (changed) | 1920x1920 | 3840x1920 | 2 | 0.30 to 0.37 | 0.39 to 0.45 |
+| X5 | Standard (changed), TimeShift | 3840x3840 | 7680x3840 | 3 | 0.33 to 0.39 | 0.63 to 1.53 |
+
+- The X6 records 10-bit video with a limited range. The output has 8 bits, and it has no colour fusion (see
+  [CLI](cli.md#colour-fusion)).
+- The seam flow of these cameras uses the limits and the strip masks of the X5.
 
 ## How the library got to these values
 
@@ -132,7 +161,7 @@ The library also stitches these modes. [CLI](cli.md) gives the comparisons with 
 - The audio wind filter of Studio (#90). The CLI copies the audio. You can use `--wind-filter` with a public model
   ([CLI](cli.md#wind-filter)): its result is not the same as that of Studio.
 - The anti-flicker filter of Studio (#138).
-- Other cameras, for example the X2 (#58). We have no files of them.
+- Other cameras, for example the X3 and the X2 (#58). We have some files of them, but no comparison with Insta360 Studio.
 
 ## Calibrate button
 

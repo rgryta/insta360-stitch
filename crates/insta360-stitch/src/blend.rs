@@ -28,7 +28,8 @@ const FALLBACK_DEG: f64 = 50.0;
 const FEATHER: f32 = 0.243_902_44;
 
 /// The usable field of view of a lens (degrees from its axis) as a function of the angle from straight down in the
-/// lens image (degrees). Lens type 113: X5. Lens type 115: X5 with the premium lens guard.
+/// lens image (degrees). Lens type 113: X5. Lens type 115: X5 with a lens guard. Lens type 71: X4 (106 and 107 with a lens
+/// guard). Lens type 131: X4 Air (140 with a lens guard). Lens type 193: X6 (197 with a lens guard).
 type Table = &'static [(f64, f64)];
 const X5: [Table; 2] = [
     &[
@@ -58,6 +59,100 @@ const X5_GUARD: [Table; 2] = [
     ],
 ];
 
+const X4: [Table; 2] = [
+    &[
+        (0.0, 91.3),
+        (13.0, 91.3),
+        (18.0, 93.25),
+        (24.0, 94.5),
+        (28.0, 95.5),
+        (37.0, 96.5),
+        (53.5, 96.5),
+        (57.0, 97.5),
+        (61.0, 98.5),
+        (70.0, 99.5),
+    ],
+    &[
+        (0.0, 91.5),
+        (10.0, 91.5),
+        (15.0, 92.0),
+        (18.0, 93.5),
+        (23.0, 95.25),
+        (30.0, 97.0),
+        (31.0, 97.5),
+    ],
+];
+const X6: [Table; 2] = [
+    &[
+        (0.0, 90.2),
+        (13.0, 90.2),
+        (18.0, 91.25),
+        (24.0, 92.25),
+        (28.0, 93.25),
+        (37.0, 94.25),
+        (45.0, 95.5),
+        (53.5, 96.5),
+        (57.0, 97.5),
+        (61.0, 98.5),
+        (70.0, 99.5),
+    ],
+    &[
+        (0.0, 91.0),
+        (13.0, 91.0),
+        (18.0, 91.5),
+        (40.0, 95.5),
+        (57.0, 98.5),
+        (61.0, 100.0),
+    ],
+];
+
+/// The lens design of a camera with its lens guard. It selects the lens masks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Design {
+    X5,
+    X5Guard,
+    /// Also the X4 Air.
+    X4,
+    X4Guard,
+    X6,
+    X6Guard,
+}
+
+impl Design {
+    /// The mask tables of the two lenses, and the largest field of view of a mask (degrees from the lens axis).
+    fn masks(self) -> ([Table; 2], f64) {
+        match self {
+            Design::X5 => (X5, 98.0),
+            Design::X5Guard => (X5_GUARD, 95.5),
+            Design::X4 => (X4, 100.0),
+            Design::X4Guard => (X4, 96.0),
+            Design::X6 => (X6, 100.0),
+            Design::X6Guard => (X5_GUARD, 95.0),
+        }
+    }
+
+    /// The design with a lens guard.
+    pub(crate) fn with_guard(self) -> Self {
+        match self {
+            Design::X5 | Design::X5Guard => Design::X5Guard,
+            Design::X4 | Design::X4Guard => Design::X4Guard,
+            Design::X6 | Design::X6Guard => Design::X6Guard,
+        }
+    }
+
+    /// Between two table points, Studio interpolates the squared radius for the X5, but the field of view for the
+    /// other cameras.
+    fn interpolates_the_radius(self) -> bool {
+        matches!(self, Design::X5 | Design::X5Guard)
+    }
+
+    /// Whether the seam strips use the rules of the X5 with a lens guard. We did not compare the strips of
+    /// the other cameras with Studio: they use the rules of the X5 without a guard.
+    pub(crate) fn x5_guard(self) -> bool {
+        self == Design::X5Guard
+    }
+}
+
 /// The seam blend of one lens model.
 #[derive(Debug, Clone)]
 pub struct Blend {
@@ -65,8 +160,7 @@ pub struct Blend {
     pub(crate) mask: [Vec<f32>; 2],
     /// The size of the lens images (pixels).
     pub(crate) size: f64,
-    /// The lens-guard design (lens type 115).
-    pub(crate) guard: bool,
+    pub(crate) design: Design,
 }
 
 /// The panorama frame (x = lens 0 axis, z = zenith) from the camera frame of the lens model (lens 0 axis -z, up +y).
@@ -162,22 +256,20 @@ pub(crate) fn bilinear(
 impl Blend {
     /// Makes the blend. `project(lens, lens_ray)` gives the position (pixels, from the lens centre) of a ray in the
     /// frame of that lens (axis +z, image down +y). `position(camera_direction)` gives the position of a
-    /// camera-frame direction in each lens image (pixels). `centre` is the centre of each lens (pixels). `guard`
-    /// selects the tables of the lens-guard design.
+    /// camera-frame direction in each lens image (pixels). `centre` is the centre of each lens (pixels).
     pub fn new(
         size: f64,
         centre: [(f64, f64); 2],
-        guard: bool,
+        design: Design,
         project: impl Fn(usize, &Vec3) -> (f64, f64),
         position: impl Fn(&Vec3) -> [(f64, f64); 2],
     ) -> Self {
-        let (tables, max_fov) = if guard {
-            (X5_GUARD, 195.0 / 2.0 - 2.0)
-        } else {
-            (X5, 200.0 / 2.0 - 2.0)
-        };
+        let (tables, max_fov) = design.masks();
+        // The disk of both lenses ends at the last table point of lens 0.
+        let disk = max_fov.min(tables[0][tables[0].len() - 1].1);
         let mask = std::array::from_fn(|l| {
-            lens_mask(tables[l], tables[0], max_fov, size, centre[l], |ray| {
+            let by_radius = design.interpolates_the_radius();
+            lens_mask(tables[l], by_radius, disk, size, centre[l], |ray| {
                 project(l, ray)
             })
         });
@@ -194,7 +286,7 @@ impl Blend {
             alpha,
             mask,
             size,
-            guard,
+            design,
         }
     }
 
@@ -333,12 +425,13 @@ fn nadir_fix(row: &mut [f32]) {
     }
 }
 
-/// The mask of one lens image (`calcFisheyeMaskONEX5AndProtector`, version < 7): a disk at the field of view of
-/// lens 0's last table point (at most `max_fov`), cut in the lower half along `table`, with a soft edge.
+/// The mask of one lens image (`calcFisheyeMaskONEX5AndProtector`, version < 7): a disk at `disk` degrees from the
+/// axis, cut in the lower half along `table`, with a soft edge. Between two table points, it interpolates the squared
+/// radius if `by_radius` is true, else the field of view.
 fn lens_mask(
     table: Table,
-    lens0_table: Table,
-    max_fov: f64,
+    by_radius: bool,
+    disk: f64,
     size: f64,
     centre: (f64, f64),
     project: impl Fn(&Vec3) -> (f64, f64),
@@ -351,8 +444,7 @@ fn lens_mask(
         let (du, dv) = project(&[sf * sa, sf * ca, cf]);
         (du * s).powi(2) + (dv * s).powi(2)
     };
-    let fc = max_fov.min(lens0_table[lens0_table.len() - 1].1);
-    let rc = radius2(fc, 0.0).sqrt();
+    let rc = radius2(disk, 0.0).sqrt();
     let points: Vec<(f64, f64)> = table.iter().map(|&(a, f)| (a, radius2(f, a))).collect();
     let (cx, cy) = (centre.0 * s, centre.1 * s);
     let mut mask = vec![0u8; MASK * MASK];
@@ -377,7 +469,12 @@ fn lens_mask(
             for k in 0..points.len().saturating_sub(1) {
                 let ((a0, r0), (a1, r1)) = (points[k], points[k + 1]);
                 if a0 <= theta && theta < a1 {
-                    rr = r0 + (theta - a0) * (r1 - r0) / (a1 - a0);
+                    let t = (theta - a0) / (a1 - a0);
+                    rr = if by_radius {
+                        r0 + (theta - a0) * (r1 - r0) / (a1 - a0)
+                    } else {
+                        radius2(table[k].1 + t * (table[k + 1].1 - table[k].1), theta)
+                    };
                 }
             }
             if dx * dx + dy * dy <= rr {
@@ -467,6 +564,39 @@ mod tests {
         assert_eq!(at(93.1, 0.0), 0.0);
         // At 85 degrees south, the ramp is 15 degrees wide: 1.5 degrees from the seam is 0.6.
         assert!((at(88.5, -0.99) - 0.6).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_mask_interpolates_the_squared_radius_for_the_x5_and_the_field_of_view_for_the_others() {
+        // A steep lens: 200 pixels from the centre at 90 degrees, 400 pixels at 100 degrees.
+        let project = |ray: &Vec3| {
+            let r = 20.0 * (ray[2].acos().to_degrees() - 80.0);
+            let n = ray[0].hypot(ray[1]);
+            (r * ray[0] / n, r * ray[1] / n)
+        };
+        let edge = |by_radius| {
+            let mask = lens_mask(
+                &[(0.0, 90.0), (60.0, 100.0)],
+                by_radius,
+                99.0,
+                MASK as f64,
+                (400.0, 400.0),
+                project,
+            );
+            // The last pixel of the mask, 30 degrees from straight down.
+            (0..400)
+                .rev()
+                .find(|&r| {
+                    let (s, c) = 30f64.to_radians().sin_cos();
+                    let (x, y) = (400.0 + f64::from(r) * s, 400.0 + f64::from(r) * c);
+                    mask[y.round() as usize * MASK + x.round() as usize] > 0.0
+                })
+                .unwrap()
+        };
+        // sqrt((200^2 + 400^2) / 2) = 316.2, and 95 degrees is at 300 pixels.
+        let (squared, angle) = (edge(true), edge(false));
+        assert!((314..=317).contains(&squared), "{squared}");
+        assert!((298..=301).contains(&angle), "{angle}");
     }
 
     #[test]

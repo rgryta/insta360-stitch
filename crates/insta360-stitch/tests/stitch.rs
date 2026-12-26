@@ -1230,8 +1230,9 @@ fn gives_the_unsupported_reasons_in_order_level_lens_type_lens_guard_calibration
         parse_trailer(&trailer(&records)).unwrap()
     };
     let level = "no IMU record in trailer";
-    let lens_type = "unsupported lens type 114 (only the Insta360 X5 is supported)";
-    let guard = "unsupported lens guard or accessory (offset state 4, ProtectA)";
+    let lens_type =
+        "unsupported lens type 114 (only the Insta360 X5, X4, X4 Air and X6 are supported)";
+    let guard = "unsupported lens guard or accessory (offset state 2, DivingWater)";
     let calibration = "invalid lens calibration";
     let bad_type = OFFSET.replace("_1137", "_1138");
     let bad_calibration = OFFSET.replace("_10752_", "_0_");
@@ -1242,15 +1243,15 @@ fn gives_the_unsupported_reasons_in_order_level_lens_type_lens_guard_calibration
     let cases = [
         (make(OFFSET, false, 0), level, None),
         (make(&bad_type, true, 0), lens_type, Some(lens_type)),
-        (make(OFFSET, true, 4), guard, Some(guard)),
+        (make(OFFSET, true, 2), guard, Some(guard)),
         (
             make(&bad_calibration, true, 0),
             calibration,
             Some(calibration),
         ),
-        (make(&bad_calibration, true, 4), guard, Some(guard)),
-        (make(&all_bad, true, 4), lens_type, Some(lens_type)),
-        (make(&all_bad, false, 4), level, Some(lens_type)),
+        (make(&bad_calibration, true, 2), guard, Some(guard)),
+        (make(&all_bad, true, 2), lens_type, Some(lens_type)),
+        (make(&all_bad, false, 2), level, Some(lens_type)),
     ];
     for (t, own, borrowed) in cases {
         let stitcher = Stitcher::new(t.clone());
@@ -1263,6 +1264,174 @@ fn gives_the_unsupported_reasons_in_order_level_lens_type_lens_guard_calibration
         let lent = Stitcher::new(good.clone()).with_level_of(&t);
         let lent_reason = (own == level).then_some(level);
         assert_eq!(lent.unsupported_reason(), lent_reason);
+    }
+}
+
+/// A trailer of a different camera: its name, its lens type in both calibrations, and the offset state.
+fn camera_trailer(name: &str, lens_type: u32, offset_state: u64) -> Trailer {
+    let imu = record(0x300, &imu_samples(2, 1000, [0, 0, -1024], 1_000_000));
+    let word = format!("_{}", 1024 + lens_type);
+    let v6 = OFFSET_V6.replace("_113_", &format!("_{lens_type}_"));
+    let meta = metadata(&[
+        field_bytes(2, name.as_bytes()),
+        field_bytes(5, OFFSET.replace("_1137", &word).as_bytes()),
+        field_varint(68, offset_state),
+        field_bytes(111, v6.as_bytes()),
+    ]);
+    parse_trailer(&trailer(&[imu, meta])).unwrap()
+}
+
+#[test]
+fn accepts_only_the_cameras_and_guards_that_agree_with_studio() {
+    let reason = |t: Trailer| Stitcher::new(t).unsupported_reason().map(str::to_owned);
+    // No guard, the standard guard and the premium guard.
+    for (name, lens_type) in [
+        ("Insta360 X5", 113),
+        ("Insta360 X4", 71),
+        ("Insta360 X4 Air", 131),
+        ("Insta360 X6", 193),
+    ] {
+        for state in [0, 4, 5] {
+            let t = camera_trailer(name, lens_type, state);
+            assert_eq!(reason(t), None, "{name} {state}");
+        }
+        // Diving housings and ND filters.
+        for state in [2, 7] {
+            let why = reason(camera_trailer(name, lens_type, state)).unwrap();
+            assert!(
+                why.starts_with("unsupported lens guard or accessory"),
+                "{why}"
+            );
+        }
+    }
+    // The X3 has the lens type of the X4.
+    assert_eq!(
+        reason(camera_trailer("Insta360 X3", 71, 0)).as_deref(),
+        Some("unsupported lens type 71 of the Insta360 X3 (only the Insta360 X5, X4, X4 Air and X6 are supported)")
+    );
+    // Only the X5 has a tested model for the first calibration.
+    let mut old = camera_trailer("Insta360 X4", 71, 0);
+    old.offset_v6 = None;
+    assert_eq!(
+        reason(old).as_deref(),
+        Some("no v6 lens calibration (necessary for all cameras except the Insta360 X5)")
+    );
+}
+
+#[test]
+fn a_file_with_only_the_v6_calibration_stitches() {
+    // The Insta360 X6 does not write the first calibration.
+    let imu = record(0x300, &imu_samples(2, 1000, [0, 0, -1024], 1_000_000));
+    let v6 = OFFSET_V6.replace("_113_", "_193_");
+    let meta = metadata(&[
+        field_bytes(2, b"Insta360 X6"),
+        field_bytes(111, v6.as_bytes()),
+    ]);
+    let t = parse_trailer(&trailer(&[imu, meta])).unwrap();
+    assert_eq!(
+        (t.camera.as_deref(), t.lens_type()),
+        (Some("Insta360 X6"), 193)
+    );
+    assert_eq!(t.calibration_frame(), [10752.0, 5376.0]);
+    let stitcher = Stitcher::new(t);
+    assert_eq!(stitcher.unsupported_reason(), None);
+    assert!(stitcher.model(1000).is_ok());
+}
+
+#[test]
+fn each_lens_guard_changes_the_lens_to_its_design() {
+    // xi of the design (`None`: xi of the lens), d0, and the focal lengths of the two lenses from an independent
+    // implementation of the formulas (Python), rounded to 3 decimals.
+    let cases = [
+        (
+            "Insta360 X4",
+            71,
+            4,
+            None,
+            0.7473497562653975,
+            [4190.610, 4190.608],
+        ),
+        (
+            "Insta360 X4",
+            71,
+            5,
+            None,
+            0.7377793719939669,
+            [4213.265, 4213.262],
+        ),
+        (
+            "Insta360 X4 Air",
+            131,
+            4,
+            Some(2.314935),
+            1.1213350827564104,
+            [4884.432, 4884.453],
+        ),
+        (
+            "Insta360 X4 Air",
+            131,
+            5,
+            Some(2.314935),
+            1.1213350827564104,
+            [4884.432, 4884.453],
+        ),
+        (
+            "Insta360 X6",
+            193,
+            4,
+            Some(2.455428),
+            1.2522707627500003,
+            [4990.383, 4989.318],
+        ),
+        (
+            "Insta360 X6",
+            193,
+            5,
+            Some(2.455428),
+            1.2522707627500003,
+            [4990.383, 4989.318],
+        ),
+    ];
+    for (name, lens_type, state, xi, d0, focal) in cases {
+        let model = |state| {
+            let t = camera_trailer(name, lens_type, state);
+            LensModel::new(&t, 5376, IDENTITY).unwrap()
+        };
+        let (raw, guard) = (model(0), model(state));
+        for l in 0..2 {
+            let (rm, gm) = (raw.lenses[l].mei.unwrap(), guard.lenses[l].mei.unwrap());
+            assert!(
+                (gm.fx - focal[l]).abs() < 1e-3 && gm.fx == gm.fy,
+                "{name} {state}, lens {l}: {gm:?}"
+            );
+            assert_eq!((gm.xi, gm.distortion[0]), (xi.unwrap_or(rm.xi), d0));
+            assert_eq!(gm.distortion[5..], rm.distortion[5..]);
+        }
+    }
+    // Insta360 uses one design for the two guards of the X5.
+    let x5 = |state| {
+        let model = LensModel::new(&camera_trailer("Insta360 X5", 113, state), 5376, IDENTITY);
+        model.unwrap().lenses.map(|lens| lens.mei)
+    };
+    assert_eq!(x5(4), x5(5));
+}
+
+#[test]
+fn the_guard_that_the_camera_found_replaces_the_guard_of_the_settings() {
+    // (field 68, field 104, state)
+    for (setting, found, want) in [
+        (5, Some(3), 0),
+        (4, Some(2), 5),
+        (0, Some(1), 4),
+        (4, None, 4),
+        (5, Some(0), 5),
+        // A diving housing stays.
+        (2, Some(3), 2),
+    ] {
+        let mut fields = vec![field_bytes(5, OFFSET.as_bytes()), field_varint(68, setting)];
+        fields.extend(found.map(|value| field_varint(104, value)));
+        let t = parse_trailer(&trailer(&[metadata(&fields)])).unwrap();
+        assert_eq!(u64::from(t.offset_state), want, "{setting} {found:?}");
     }
 }
 

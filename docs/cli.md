@@ -34,7 +34,8 @@ The `info` command writes the data of the trailer as JSON:
 | Key | Value |
 |---|---|
 | `stitchable`, `reason` | If the library can stitch the file. If not, the reason. |
-| `lensType`, `offsetState` | The lens type of the camera (113 for the X5) and the accessory state. |
+| `camera` | The name of the camera, for example `Insta360 X5`. `null` if the file does not have it. |
+| `lensType`, `offsetState` | The lens type of the camera (113 for the X5) and the accessory state (0: none, 4: standard guard, 5: premium guard). |
 | `subMediaType` | The recording mode of the camera, or `null`. |
 | `iso` | The ISO of the recording, or `null` with automatic exposure. |
 | `calibration` | The size of the calibration frame (`width`, `height`). |
@@ -300,7 +301,7 @@ By default, the CLI matches the colours of the two lenses at the seam, as the St
 ("Chromatic Calibration"). It calculates the correction for each frame, and it changes only the pixels
 near the seam. Use `--no-color-fusion` to stitch without it. When the stitch is the slow step (a fast
 encoder), an 8K video took approximately 11% more time with the colour fusion. The CLI needs a full-range
-source, as the X5 records (BT.709). With another source, it stitches without the colour fusion and says so.
+source, as the X5 records (BT.709). With another source, for example a video of the X6, it stitches without the colour fusion and says so.
 
 ### Time range
 
