@@ -830,6 +830,7 @@ mod attitude_tests {
 
     fn bare_trailer(attitude: Option<Vec<Attitude>>) -> Trailer {
         Trailer {
+            camera: None,
             offset: [0.0; 16],
             offset_v6: None,
             window_crop: None,
@@ -917,6 +918,7 @@ mod attitude_tests {
         let tilt = qmul(&[s1, 0.0, 0.0, c1], &[0.0, s2, 0.0, c2]);
         let quat = [tilt[3], tilt[0], tilt[1], tilt[2]];
         let trailer = Trailer {
+            camera: None,
             offset: [0.0; 16],
             offset_v6: None,
             window_crop: None,

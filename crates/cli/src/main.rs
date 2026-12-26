@@ -400,15 +400,16 @@ fn gpx(input: &Path, output: &Path, smooth: bool) -> Result<()> {
 fn info(path: &Path) -> Result<()> {
     let stitcher = Stitcher::new(trailer_of(path)?);
     let trailer = &stitcher.trailer;
-    let offset = &trailer.offset;
+    let [width, height] = trailer.calibration_frame();
     let json = serde_json::json!({
         "stitchable": stitcher.unsupported_reason().is_none(),
         "reason": stitcher.unsupported_reason(),
-        "lensType": offset[15] as u32 & 0xff,
+        "camera": trailer.camera,
+        "lensType": trailer.lens_type(),
         "offsetState": u64::from(trailer.offset_state),
         "subMediaType": trailer.sub_media_type.map(u64::from),
         "iso": trailer.iso,
-        "calibration": { "width": offset[13], "height": offset[14] },
+        "calibration": { "width": width, "height": height },
         "localTime": trailer.local_time,
         "firstFrameUs": trailer.first_frame_us,
         "imuSamples": trailer.imu.as_ref().map_or(0, |imu| imu.len()),

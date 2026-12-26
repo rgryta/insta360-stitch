@@ -34,7 +34,7 @@ pub struct GpuVideo {
     /// The output width, the output height and the lens size of the frame stitcher.
     size: (usize, usize, usize),
     /// The camera of the frame stitcher (see `camera`).
-    camera: Option<(Vec<f32>, bool)>,
+    camera: Option<(Vec<f32>, crate::blend::Design)>,
     pipelines: [wgpu::ComputePipeline; 3],
     luma: wgpu::Texture,
     chroma: wgpu::Texture,
@@ -55,10 +55,10 @@ struct Pending {
     mapped: mpsc::Receiver<std::result::Result<(), wgpu::BufferAsyncError>>,
 }
 
-/// The lens data that a [`GpuVideo`] keeps on the GPU, to compare two cameras: the lens model, and the lens guard, which
+/// The lens data that a [`GpuVideo`] keeps on the GPU, to compare two cameras: the lens model, and the lens design, which
 /// selects the masks.
-fn camera(model: &LensModel) -> Option<(Vec<f32>, bool)> {
-    Some((crate::photo_gpu::head(model)?, model.blend.as_ref()?.guard))
+fn camera(model: &LensModel) -> Option<(Vec<f32>, crate::blend::Design)> {
+    Some((crate::photo_gpu::head(model)?, model.blend.as_ref()?.design))
 }
 
 impl GpuVideo {

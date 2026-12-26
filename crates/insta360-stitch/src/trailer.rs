@@ -136,7 +136,10 @@ pub(crate) struct PreviewLocation {
 /// The data in a trailer that the stitcher needs.
 #[derive(Debug, Clone)]
 pub struct Trailer {
+    /// The name of the camera (ExtraMetadata field 2), for example `Insta360 X5`.
+    pub camera: Option<String>,
     /// The calibration: count, two sets of [radius cx cy rx ry rz], calibration width, calibration height, lens word.
+    /// All values are 0 if the file has only the v6 calibration (Insta360 X6).
     pub offset: [f64; 16],
     /// The v6 calibration (ExtraMetadata field 111 `offset_v6`), if the file has one. Insta360 uses it before the
     /// older calibrations. For each lens: xi fx fy cx cy rx ry rz tx ty tz d0..d12 width height lens-type.
@@ -289,6 +292,22 @@ impl Trailer {
     /// Whether the file is a TimeShift (hyperlapse) recording.
     pub fn is_time_shift(&self) -> bool {
         self.sub_media_type == Some(SubMediaType::VideoTimeShift)
+    }
+
+    /// Gives the lens type of the calibration: for example 113 for the Insta360 X5.
+    pub fn lens_type(&self) -> u32 {
+        match (&self.offset_v6, self.offset[15] as u32 & 0xff) {
+            (Some(v6), 0) => v6[0][26] as u32,
+            (_, lens_type) => lens_type,
+        }
+    }
+
+    /// Gives the width and the height of the calibration frame: the two lenses side by side.
+    pub fn calibration_frame(&self) -> [f64; 2] {
+        match &self.offset_v6 {
+            Some(v6) if self.offset[13] == 0.0 => [v6[0][24], v6[0][25]],
+            _ => [self.offset[13], self.offset[14]],
+        }
     }
 
     /// Gives the rotation angles (rx, ry, rz, degrees) of lens `lens` (0 or 1) in the calibration that Insta360
@@ -981,6 +1000,7 @@ fn read_imu_window<R: Read + Seek>(
 
 fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
     let mut trailer = Trailer {
+        camera: None,
         offset: [0.0; 16],
         offset_v6: None,
         window_crop: None,
@@ -1012,6 +1032,9 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
     let mut offset: Option<Vec<f64>> = None;
     for field in ProtobufFields::new(metadata) {
         match field? {
+            (2, Value::Bytes(bytes)) => {
+                trailer.camera = Some(String::from_utf8_lossy(bytes).into_owned())
+            }
             (5, Value::Bytes(bytes)) if offset.is_none() => {
                 offset = Some(
                     String::from_utf8_lossy(bytes)
@@ -1081,6 +1104,7 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
             trailer.offset.copy_from_slice(&values);
             Ok(trailer)
         }
+        None if trailer.offset_v6.is_some() => Ok(trailer),
         _ => unsupported("no ExtraMetadata calibration offset"),
     }
 }

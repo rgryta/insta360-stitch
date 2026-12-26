@@ -837,6 +837,7 @@ fn sample(plane: &[u8], size: usize, u: f32, v: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::blend::Design;
     use crate::lens::Lens;
     use crate::math::{axis_rotation, rotate_matrix, IDENTITY};
 
@@ -871,7 +872,10 @@ mod tests {
     /// As `textured_frame`, with or without the lens guard.
     fn textured_frame_with(guard: bool) -> (FrameStitcher, Vec<u8>) {
         let size = 256;
-        let model = x5_like(size as f64).with_blend(size as f64, guard);
+        let model = x5_like(size as f64).with_blend(
+            size as f64,
+            if guard { Design::X5Guard } else { Design::X5 },
+        );
         let frames = FrameStitcher::new(&model, size, 2 * size).unwrap();
         let mut src: Vec<u8> = (0..2 * size * size)
             .map(|k| {

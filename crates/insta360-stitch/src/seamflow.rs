@@ -373,7 +373,7 @@ impl Strips {
         scale: f64,
         geometry: Geometry,
     ) -> Option<Self> {
-        let guard = model.blend.as_ref()?.guard;
+        let guard = model.blend.as_ref()?.design.x5_guard();
         let maps = strip_maps(model, geometry.extra);
         let table = grid_table(model, size, scale);
         let strip_map = strip_map(&table);
@@ -795,7 +795,7 @@ fn model_masks(
     table: &[Vec<[f32; 2]>; 2],
     size: f64,
 ) -> [Vec<u8>; 2] {
-    let guard = model.blend.as_ref().is_some_and(|b| b.guard);
+    let guard = model.blend.as_ref().is_some_and(|b| b.design.x5_guard());
     let margin = if guard {
         let keep = (MODEL_GUARD_KEEP_DEG / 400.0 * ROWS as f32) as usize;
         COLS.saturating_sub(keep) >> 1
@@ -975,11 +975,12 @@ fn erode_belt(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::blend::Design;
 
     #[test]
     fn the_strip_map_interpolates_the_grid_table_of_the_model_times_size_over_size_minus_1() {
         let size = 3000.0;
-        let model = x5_like(size).with_blend(size, false);
+        let model = x5_like(size).with_blend(size, Design::X5);
         let strips = Strips::new(&model, size, Geometry::DIS).unwrap();
         let unlevel = transpose(&model.level);
         let k = size / (size - 1.0);
@@ -1216,7 +1217,7 @@ mod tests {
 
     #[test]
     fn each_flow_direction_finds_a_large_move_only_to_its_own_side() {
-        let model = x5_like(1000.0).with_blend(1000.0, true);
+        let model = x5_like(1000.0).with_blend(1000.0, Design::X5Guard);
         let strips = Strips::new(&model, 1000.0, Geometry::DIS).unwrap();
         // A picture without a period, moved by `dx` render pixels (3 for each strip pixel) along the strip columns.
         let picture = |dx: f32| -> Vec<u8> {
@@ -1255,7 +1256,8 @@ mod tests {
     #[test]
     fn the_dis_flow_has_the_same_strip_mask_in_the_two_geometries() {
         for guard in [true, false] {
-            let model = x5_like(1000.0).with_blend(1000.0, guard);
+            let model = x5_like(1000.0)
+                .with_blend(1000.0, if guard { Design::X5Guard } else { Design::X5 });
             let mask = |g| Strips::new(&model, 1000.0, g).unwrap().mask.data;
             assert!(
                 mask(Geometry::DIS) == mask(Geometry::EXPANDED),
@@ -1313,7 +1315,7 @@ mod tests {
     fn each_lens_moves_by_its_flow_toward_the_other_lens() {
         // Constant flows (strip pixels): lens 0 uses R2L, lens 1 uses L2R, each times (1 - its flow weight).
         let size = 1000.0;
-        let model = x5_like(size).with_blend(size, false);
+        let model = x5_like(size).with_blend(size, Design::X5);
         let strips = Strips::new(&model, size, Geometry::DIS).unwrap();
         let constant = |v: f32| Plane {
             w: COLS,
@@ -1366,7 +1368,7 @@ mod tests {
         value: fn(usize) -> f32,
     ) -> (SeamFlow, Vec<(Vec3, usize)>) {
         let size = 1000.0;
-        let model = x5_like(size).with_blend(size, false);
+        let model = x5_like(size).with_blend(size, Design::X5);
         let strips = Strips::new(&model, size, geometry).unwrap();
         let plane = |f: &dyn Fn(usize) -> f32| Plane {
             w: COLS,
@@ -1499,7 +1501,8 @@ mod tests {
     #[cfg(feature = "seam-model")]
     fn masks_of_the_model(guard: bool) -> [Vec<u8>; 2] {
         let size = 3000.0;
-        let model = x5_like(size).with_blend(size, guard);
+        let model =
+            x5_like(size).with_blend(size, if guard { Design::X5Guard } else { Design::X5 });
         let strips = Strips::new(&model, size, Geometry::EXPANDED).unwrap();
         model_masks(
             &model,
@@ -1535,7 +1538,7 @@ mod tests {
         // The network of the test: flow_f = (0.01 x strip 0, 0.5 x mask 1), flow_b = (-0.02 x strip 1, 0.25 x
         // mask 0). Lens 0 is 40 and lens 1 is 200. In u, the larger flow wins: 0.02 x 200 = 4 cells = 15 pixels.
         let size = 1000;
-        let model = x5_like(size as f64).with_blend(size as f64, true);
+        let model = x5_like(size as f64).with_blend(size as f64, Design::X5Guard);
         let strips = Strips::new(&model, size as f64, Geometry::EXPANDED).unwrap();
         let net = crate::seam_model::tests::fixture_model();
         let flows = strips
@@ -1566,7 +1569,7 @@ mod tests {
         // flow_f = -0.05 x strip 0 = -10 cells for lens 0 at 200. flow_b = -0.02 x 40 = -0.8: the symmetry rule
         // makes it 10. Near the nadir, the limit is 0.25 x 0.45 x (the width that the two masks share).
         let size = 1000;
-        let model = x5_like(size as f64).with_blend(size as f64, true);
+        let model = x5_like(size as f64).with_blend(size as f64, Design::X5Guard);
         let strips = Strips::new(&model, size as f64, Geometry::EXPANDED).unwrap();
         let net = crate::seam_model::SeamModel::from_bytes(include_bytes!(
             "../../../tests/fixtures/seam-model/negative-flow.onnx"
@@ -1614,7 +1617,7 @@ mod tests {
     #[test]
     fn the_lens_maps_are_the_grid_table_with_the_strip_map_at_the_flowed_band_pixels() {
         let size = 1000.0;
-        let model = x5_like(size).with_blend(size, false);
+        let model = x5_like(size).with_blend(size, Design::X5);
         let strips = Strips::new(&model, size, Geometry::DIS).unwrap();
         let constant = |v: f32| Plane {
             w: COLS,
