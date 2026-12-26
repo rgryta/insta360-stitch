@@ -1,3 +1,8 @@
-# The Windows files contain the C runtime. Without this, they need VCRUNTIME140.dll, which is not a part of Windows.
+# The Windows files contain the part of the C runtime that is not in Windows (VCRUNTIME140.dll). The other part is in
+# Windows 10 and later (ucrtbase.dll): with a copy of it in the file, a video took approximately 10% more time.
 [target.'cfg(all(windows, target_env = "msvc"))']
-rustflags = ["-C", "target-feature=+crt-static"]
+rustflags = [
+    "-C", "target-feature=+crt-static",
+    "-C", "link-arg=/NODEFAULTLIB:libucrt.lib",
+    "-C", "link-arg=/DEFAULTLIB:ucrt.lib",
+]
