@@ -169,7 +169,7 @@ struct VideoOptions {
     studio_encode: Option<StudioEncoder>,
     /// The ffmpeg video encoder, for example libx264, libx265, hevc_nvenc, hevc_vaapi or hevc_qsv. A hardware
     /// encoder is much faster at 8K, for example hevc_nvenc on an NVIDIA GPU (approximately 2 times faster).
-    /// Give it the quality options of docs/hardware-encoding.md, else ffmpeg uses its low default bitrate
+    /// Give it the quality options of docs/hardware-encoding.md, else ffmpeg uses its low default bitrate.
     /// The default is libx264, and libx265 with `--ten-bit`
     #[arg(long)]
     encoder: Option<String>,
@@ -5061,8 +5061,8 @@ mod tests {
                     let out = decoder_command(&options, &probe, size, None, &input, range)
                         .output()
                         .unwrap();
-                    let samples: Vec<i32> = (out.stdout.chunks_exact(2))
-                        .map(|b| u16::from_le_bytes([b[0], b[1]]).into())
+                    let samples: Vec<i32> = (out.stdout.as_chunks::<2>().0.iter())
+                        .map(|&b| u16::from_le_bytes(b).into())
                         .collect();
                     assert_eq!(samples.len(), 3 * size * size);
                     let (y, colour) = samples.split_at(2 * size * size);

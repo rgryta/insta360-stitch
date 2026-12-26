@@ -233,7 +233,7 @@ frames, the CLI shows a warning, and the frame times come from the frame rate. S
 
 ### Encoder and decoder
 
-The encoder is libx264 by default. `--crf` (0 to 51, default 20) and `--preset` (default `medium`) set its quality
+The encoder is libx264 by default (libx265 with [`--ten-bit`](#10-bit-video)). `--crf` (0 to 51, default 20) and `--preset` (default `medium`) set its quality
 and speed. They have an effect only with libx264 and libx265. Use `--encoder` and `--encoder-arg` for a
 different encoder, for example a hardware encoder. `--hwaccel` sets the hardware decoder of
 ffmpeg, for example `auto`, `vaapi`, `qsv`, `cuda` or `d3d11va`. `--decoder-threads` sets the threads of
@@ -257,6 +257,25 @@ device and the upload of the frames to the GPU. The defaults stay the CPU decode
 libx264, because not all computers have a working hardware decoder or encoder.
 
 For commands with Intel VAAPI and NVIDIA NVENC, see [Hardware encoding](hardware-encoding.md).
+
+### 10-bit video
+
+`--ten-bit` makes a video with 10 bits for each sample in place of 8. All steps of the CLI then use 10 bits: the decode,
+the stitch, the colour fusion, the denoise and the encode. Only the search for the seam flow and for the movement of the
+denoise blocks uses 8 bits. Use the option for a 10-bit recording (the Insta360 X6 records 10 bits), when you want to
+change the colours later: a smooth area such as the sky then has approximately 3 times as many levels. By default, the
+video has 8 bits, as the Insta360 Studio export with its default settings. The option does not make an HDR video: the
+colours stay BT.709.
+
+- The encoder is then libx265 (HEVC Main 10), because many players cannot play H.264 with 10 bits. `--studio-encode`,
+  `--studio-encode=hevc_nvenc`, `--encoder hevc_nvenc` and `--encoder av1_nvenc` also work. `h264_nvenc` of the tested
+  NVIDIA GPU cannot encode 10 bits: the CLI then ends with an error. We did not test the VAAPI and QSV encoders.
+  The VAAPI command of [Hardware encoding](hardware-encoding.md) has `format=nv12`, which is 8 bits: use `format=p010`.
+- It is slower and uses more memory. On a desktop with an RTX 4070 Ti, 30 frames of 8K took 8.5 s in place of 5.0 s
+  (`--hwaccel cuda --encoder hevc_nvenc`), and the CLI used approximately 1.35 GB in place of 0.7 GB.
+- The output has the same colours and geometry as the 8-bit output: in two frames of an X6 video, the mean
+  difference was 0.3 to 0.4 level of 8 bits. Near the seam, some small areas can be different by more, because the seam
+  flow changes with very small changes of its input.
 
 ### Studio-like encode
 

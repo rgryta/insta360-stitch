@@ -593,8 +593,8 @@ mod tests {
                     assert!(frames.finish_gpu(&gpu).unwrap().is_none());
                     let samples = |bytes: &[u8]| -> Vec<u16> {
                         match ten_bits {
-                            true => (bytes.chunks_exact(2))
-                                .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                            true => (bytes.as_chunks::<2>().0.iter())
+                                .map(|&b| u16::from_le_bytes(b))
                                 .collect(),
                             false => bytes.iter().map(|&b| b.into()).collect(),
                         }
