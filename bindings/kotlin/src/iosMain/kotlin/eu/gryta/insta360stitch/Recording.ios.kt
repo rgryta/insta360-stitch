@@ -79,7 +79,7 @@ actual class Recording private constructor(recording: CPointer<I360Recording>) :
 
     @Throws(Exception::class)
     actual suspend fun videoStitcher(lensSize: Int, options: VideoStitcherOptions): VideoStitcher =
-        withContext(Dispatchers.IO) {
+        createOnIo {
             val video = handle.use { recording ->
                 checked { error ->
                     val native = alloc<I360VideoOptions>()
@@ -104,7 +104,7 @@ actual class Recording private constructor(recording: CPointer<I360Recording>) :
     actual companion object {
         @Throws(Exception::class)
         actual suspend fun open(parts: List<RecordingPart>, fps: Double, options: RecordingOptions): Recording =
-            withContext(Dispatchers.IO) {
+            createOnIo {
                 val recording = checked { error ->
                     // One more element: a list without parts then gives no null pointer.
                     val files = allocArray<I360RecordingPart>(parts.size + 1)
