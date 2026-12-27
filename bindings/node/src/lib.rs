@@ -1097,10 +1097,12 @@ impl Task for OpenRecording {
     }
 
     fn resolve(&mut self, mut env: Env, recording: Self::Output) -> Result<Self::JsValue> {
+        // It can collect garbage for 100 ms, thus it comes before the check.
+        env.adjust_external_memory(recording.bytes)?;
         // An error in a Worker that ended, see `Native::new`: the rotations can have 90 MB for each hour. Nothing slow
         // comes after it: the Worker can end in that time.
-        output_buffer(env, Vec::new())?;
-        env.adjust_external_memory(recording.bytes)?;
+        output_buffer(env, Vec::new())
+            .inspect_err(|_| drop(env.adjust_external_memory(-recording.bytes)))?;
         Ok(recording)
     }
 }

@@ -383,13 +383,21 @@ test('close frees the video stitcher, not during a call, and a later call is an 
 });
 
 // The garbage collector starts by the memory that it knows, and the size of a class of napi-rs is not in it.
-test('the garbage collector knows the size of a recording', async () => {
-  const recordings = [];
-  for (let i = 0; i < 30; i++) {
-    recordings.push(new WeakRef(await Recording.open([{ path: videoFixture('synthetic_video.insv'), frameCount: 100_000 }], 10)));
-  }
-  const left = recordings.filter((recording) => recording.deref()).length;
-  assert.ok(left < 20, `${left} of 30 recordings are left`);
+test('the garbage collector knows the size of a recording', () => {
+  const module = Object.keys(require.cache).find((path) => path.endsWith('.node'));
+  const script = `
+    const { Recording } = require(process.argv[1]);
+    const parts = [{ path: process.argv[2], frameCount: 100_000 }];
+    (async () => {
+      const recordings = [];
+      for (let i = 0; i < 30; i++) recordings.push(new WeakRef(await Recording.open(parts, 10)));
+      console.log(recordings.filter((recording) => recording.deref()).length);
+    })();`;
+  // A small heap: with the default one, V8 15 starts only at about 1 GB of external memory.
+  const args = ['--max-old-space-size=64', '-e', script, module, videoFixture('synthetic_video.insv')];
+  const { stdout, stderr } = spawnSync(process.execPath, args, { encoding: 'utf8' });
+  const left = Number(stdout.trim() || NaN);
+  assert.ok(left < 20, `${left} of 30 recordings are left ${stderr}`);
 });
 
 test('joins the parts of a recording, and refuses wrong files and options', async () => {
@@ -616,43 +624,54 @@ test('a worker does not keep the frames after the first worker ends', () => {
   assert.ok(Number(stdout.trim() || NaN) <= 2, `${stdout.trim()} frames are left ${stderr}`);
 });
 
-test('a worker that ends at the end of Recording.open does not keep the recording', () => {
-  const module = Object.keys(require.cache).find((path) => path.endsWith('.node'));
-  const script = `
-    const { Worker, isMainThread, workerData } = require('node:worker_threads');
-    if (isMainThread) (async () => {
-      const [, script, module, path] = process.argv;
-      require(module);
-      const run = () => new Promise((done) => {
-        const turns = new Int32Array(new SharedArrayBuffer(4));
-        const worker = new Worker(script, { eval: true, workerData: { module, path, turns } });
-        let [ended, last, since] = [false, 0, 0];
-        worker.on('exit', () => { ended = true; done(); });
-        // A stop of the event loop is the end of the call, which makes the object: the worker ends in that time.
-        const watch = () => {
-          const turn = Atomics.load(turns, 0);
-          if (turn !== last) [last, since] = [turn, performance.now()];
-          else if (turn > 0 && performance.now() - since > 10) return worker.terminate();
-          if (!ended) setImmediate(watch);
-        };
-        watch();
-      });
-      await run();
-      const before = process.memoryUsage().rss;
-      for (let i = 0; i < 6; i++) await run();
-      console.log(Math.round((process.memoryUsage().rss - before) / 2 ** 20));
-    })(); else {
-      const { module, path, turns } = workerData;
-      const { Recording } = require(module);
-      const turn = () => { Atomics.add(turns, 0, 1); setImmediate(turn); };
-      turn();
-      Recording.open([{ path, frameCount: 1_000_000 }], 30).then(() => process.exit());
-    }`;
-  const { stdout, stderr } = spawnSync(process.execPath, ['-e', script, script, module, videoFixture('synthetic_video.insv')], { encoding: 'utf8' });
-  const megabytes = Number(stdout.trim() || NaN);
-  // One recording has about 115 MB.
-  assert.ok(megabytes < 200, `${megabytes} MB are left after 6 workers ${stderr}`);
-});
+// With many JS objects, the garbage collection that the size of the recording starts is a stop of the event loop too.
+for (const objects of [0, 1_200_000]) {
+  test(`a worker with ${objects} objects that ends at the end of Recording.open does not keep the recording`, () => {
+    const module = Object.keys(require.cache).find((path) => path.endsWith('.node'));
+    const script = `
+      const { Worker, isMainThread, workerData } = require('node:worker_threads');
+      if (isMainThread) (async () => {
+        const [, script, module, path, objects] = process.argv;
+        require(module);
+        const run = () => new Promise((done) => {
+          const turns = new Int32Array(new SharedArrayBuffer(4));
+          const worker = new Worker(script, {
+            eval: true, workerData: { module, path, objects, turns }, resourceLimits: { maxOldGenerationSizeMb: 200 },
+          });
+          let [ended, last, since] = [false, 0, 0];
+          worker.on('exit', () => { ended = true; done(); });
+          // A stop of the event loop is the end of the call, which makes the object: the worker ends in that time.
+          const watch = () => {
+            const turn = Atomics.load(turns, 0);
+            if (turn !== last) [last, since] = [turn, performance.now()];
+            else if (turn > 0 && performance.now() - since > 10) return worker.terminate();
+            if (!ended) setImmediate(watch);
+          };
+          watch();
+        });
+        await run();
+        const before = process.memoryUsage().rss;
+        for (let i = 0; i < 6; i++) await run();
+        console.log(Math.round((process.memoryUsage().rss - before) / 2 ** 20));
+      })(); else {
+        const { module, path, objects, turns } = workerData;
+        const { Recording } = require(module);
+        globalThis.objects = Array.from({ length: objects }, (_, i) => ({ i, list: [i] }));
+        const turn = () => { Atomics.add(turns, 0, 1); setImmediate(turn); };
+        turn();
+        Recording.open([{ path, frameCount: 1_000_000 }], 30).then(() => process.exit());
+      }`;
+    const args = ['-e', script, script, module, videoFixture('synthetic_video.insv'), String(objects)];
+    const { stdout, stderr } = spawnSync(process.execPath, args, {
+      encoding: 'utf8',
+      // As in the test of the output below.
+      env: { ...process.env, MALLOC_ARENA_MAX: '1' },
+    });
+    const megabytes = Number(stdout.trim() || NaN);
+    // One recording has about 115 MB.
+    assert.ok(megabytes < 200, `${megabytes} MB are left after 6 workers ${stderr}`);
+  });
+}
 
 test('a worker that ends during a call does not keep the output', () => {
   const module = Object.keys(require.cache).find((path) => path.endsWith('.node'));
