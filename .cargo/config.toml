@@ -6,3 +6,8 @@ rustflags = [
     "-C", "link-arg=/NODEFAULTLIB:libucrt.lib",
     "-C", "link-arg=/DEFAULTLIB:ucrt.lib",
 ]
+
+# For the tests: a debug build has large stack frames, and a rayon thread that waits takes other work on the same stack.
+# With the usual 2 MB, the library tests can stop with a stack overflow. 8 MB is also what rustc uses for itself.
+[env]
+RUST_MIN_STACK = "8388608"
