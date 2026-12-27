@@ -326,7 +326,7 @@ jobs:
         with:
           name: licenses
       # maturin puts the LICENSE* and NOTICE files next to pyproject.toml into the wheel.
-      - run: cp LICENSE-* NOTICE bindings/python/
+      - run: cp LICENSE-MIT LICENSE-APACHE LICENSE-THIRD-PARTY.txt NOTICE bindings/python/
         shell: bash
       - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
@@ -357,7 +357,7 @@ jobs:
         with:
           name: licenses
       # maturin puts the LICENSE* and NOTICE files next to pyproject.toml into the wheel.
-      - run: cp LICENSE-* NOTICE bindings/python/
+      - run: cp LICENSE-MIT LICENSE-APACHE LICENSE-THIRD-PARTY.txt NOTICE bindings/python/
         shell: bash
       - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
@@ -392,7 +392,7 @@ jobs:
         with:
           name: licenses
       # maturin puts the LICENSE* and NOTICE files next to pyproject.toml into the wheel.
-      - run: cp LICENSE-* NOTICE bindings/python/
+      - run: cp LICENSE-MIT LICENSE-APACHE LICENSE-THIRD-PARTY.txt NOTICE bindings/python/
         shell: bash
       - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:

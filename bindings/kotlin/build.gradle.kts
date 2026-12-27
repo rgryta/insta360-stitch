@@ -59,7 +59,7 @@ val generateVersion = tasks.register("generateVersion") {
 // jar, of the classes.jar of the AAR and of each sources jar. The own folder: Android removes META-INF/NOTICE, and the
 // names do not collide with the files of other libraries in an app.
 val licenseResources = tasks.register<Sync>("licenseResources") {
-    from(repoRoot) { include("LICENSE-*", "NOTICE") }
+    from(repoRoot) { include("LICENSE-MIT", "LICENSE-APACHE", "LICENSE-THIRD-PARTY.txt", "NOTICE") }
     into(layout.buildDirectory.dir("generated/licenses/META-INF/insta360-stitch"))
 }
 tasks.withType<AbstractCopyTask>().matching { it.name.endsWith("SourcesJar") || it.name == "sourcesJar" }.configureEach {
