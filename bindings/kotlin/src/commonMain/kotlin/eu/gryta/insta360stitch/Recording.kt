@@ -158,7 +158,7 @@ expect class VideoStitcher : AutoCloseable {
 
     /**
      * Adds the next frame. Gives the next stitched frame when one is ready, else null: the first one comes with the
-     * third frame, or one frame later on the GPU.
+     * fourth frame (without the seam flow, with the first), or one frame later on the GPU.
      * @throws IllegalArgumentException if [frame] does not have [inputFrameBytes] bytes, or after the last frame.
      */
     suspend fun push(frame: ByteArray): ByteArray?

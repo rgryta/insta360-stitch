@@ -75,12 +75,14 @@ the user. The packages for Node.js, Python, Kotlin and Java have it too.
 
 `VideoStitcher` stitches the frames of a video with the seam flow and the colour fusion, on the GPU when there is one.
 Give it a `FrameStitcher` and the rotations of a `Recording`. `push(frame)` takes the decoded frames in order and gives
-the stitched frames in the same order: the first one comes with the third frame, or one frame later on the GPU. After the
-last frame, call `finish()` until it gives `None`. For a jump, `frame(n, picture)` gives frame n at once, and `seek(n)`
-starts the sequence again at frame n. A frame of a jump can be a little different at the seam, because its seam flow
-does not use the frames near it. On the processor, the sequence is the same to the byte as the video of the CLI without
-the denoise. Push the stitched frames into a `Denoiser` for the denoise. The packages for Node.js, Python, Kotlin and
-Java have it too. The iOS library stitches on the processor.
+the stitched frames in the same order: the first one comes with the fourth frame, or one frame later on the GPU. This is
+because the stitch of a frame runs at the same time as the seam flow of a later frame. Without the seam flow, the first
+one comes with the first frame, or one frame later on the GPU. After the last frame, call `finish()` until it gives
+`None`. For a jump, `frame(n, picture)` gives frame n at once, and `seek(n)` starts the sequence again at frame n. A
+frame of a jump can be a little different at the seam, because its seam flow does not use the frames near it. On the
+processor, the sequence is the same to the byte as the video of the CLI without the denoise. Push the stitched frames
+into a `Denoiser` for the denoise. The packages for Node.js, Python, Kotlin and Java have it too. The iOS library
+stitches on the processor.
 
 `video_key_samples` gives the numbers of the key frames of a video track. A decoder gives such a frame faster than the
 other frames: use it for a fast picture while a user moves along the timeline.
@@ -148,7 +150,7 @@ const parts = [{ path: 'VID_20260101_100000_00_001.insv', frameCount: 300 }]; //
 const recording = await Recording.open(parts, 30000 / 1001);
 const video = await recording.videoStitcher(3840, { width: 3840 }); // The size of the lens streams in the file
 for await (const frame of framesOf(decoder.stdout, video.inputFrameBytes)) {
-  const stitched = await video.push(frame); // A Buffer, or null for the first 2 frames (3 on the GPU)
+  const stitched = await video.push(frame); // A Buffer, or null for the first 3 frames (4 on the GPU)
   if (stitched) encode(stitched);
 }
 for (let last; (last = await video.finish()); ) encode(last);
@@ -314,7 +316,7 @@ parts = [("VID_20260101_100000_00_001.insv", 300)]  # The path and the number of
 recording = Recording(parts, 30000 / 1001)
 video = VideoStitcher(recording, 3840, width=3840)  # The size of the lens streams in the file
 while frame := decoder.stdout.read(video.input_frame_bytes):
-    stitched = video.push(frame)  # None for the first 2 frames (3 on the GPU)
+    stitched = video.push(frame)  # None for the first 3 frames (4 on the GPU)
     if stitched:
         encode(stitched)
 while last := video.finish():
@@ -494,7 +496,7 @@ Recording.open(parts, 30000 / 1001.0).use { recording ->
         val frame = ByteArray(video.inputFrameBytes)
         repeat(recording.count) {
             input.readFully(frame) // A DataInputStream with the output of ffmpeg
-            video.push(frame)?.let(::encode) // null for the first 2 frames (3 on the GPU)
+            video.push(frame)?.let(::encode) // null for the first 3 frames (4 on the GPU)
         }
         while (true) encode(video.finish() ?: break)
     }
@@ -653,7 +655,7 @@ try (Recording recording = Recording.open(parts, 30000 / 1001.0);
     byte[] frame = new byte[video.getInputFrameBytes()];
     for (int n = 0; n < recording.getCount(); n++) {
         input.readFully(frame); // A DataInputStream with the output of ffmpeg
-        byte[] stitched = video.push(frame); // null for the first 2 frames (3 on the GPU)
+        byte[] stitched = video.push(frame); // null for the first 3 frames (4 on the GPU)
         if (stitched != null) encode(stitched);
     }
     for (byte[] last = video.finish(); last != null; last = video.finish()) encode(last);
