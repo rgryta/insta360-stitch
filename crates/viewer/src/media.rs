@@ -215,8 +215,8 @@ pub struct Track {
 
 /// What a decoder gives.
 pub struct Decode {
-    /// One for each file, in order.
-    pub commands: Vec<Command>,
+    /// One for each file, in order, with the number of its first frame.
+    pub commands: Vec<(Command, usize)>,
     /// The number of the first frame.
     pub first: usize,
     pub frame_bytes: usize,
@@ -349,17 +349,13 @@ impl Track {
             ten_bit: false,
         };
         let (mut commands, lens) = (Vec::new(), self.lens_size());
+        let mut n = first;
         for (part, range) in self.ranges(first, count) {
             let probe = &part.probe;
             let band = band_offset(&source.stitcher.trailer, probe.lens_size, probe.lens_height)?;
-            commands.push(decoder_command(
-                &options,
-                probe,
-                lens,
-                band,
-                &part.input,
-                range,
-            ));
+            let command = decoder_command(&options, probe, lens, band, &part.input, range);
+            commands.push((command, n));
+            n += range.count;
         }
         Ok(Decode {
             commands,

@@ -262,17 +262,18 @@ impl Shared {
         let decode = track.decode(track.frame_at(time), usize::MAX)?;
         let (first, step) = (decode.first, track.time_of(1));
         self.show(|shown| shown.error = None);
-        let (mut n, mut skipped) = (first, 0);
+        let (mut next, mut skipped) = (first, 0);
         let clock = Clock::default();
         let _sound = Sound::start(track.sound(first), clock.clone(), self.muted.clone());
-        let play = self.frames(decode, |frame| {
+        let message = self.frames(decode, |n, frame| {
+            next = n + 1;
             let time = track.time_of(n);
             let due = track.time_of(n - first);
             let late = clock.now().map_or(0.0, |now| now - due);
             // The PC is too slow: the time stays correct, and the picture jumps. But a picture shows now and then, and the
             // last one always.
             if late > step && skipped < 5 && n < track.last() {
-                (n, skipped) = (n + 1, skipped + 1);
+                skipped += 1;
                 return Ok(true);
             }
             if late > 1.0 {
@@ -280,7 +281,7 @@ impl Shared {
                 clock.set(due);
             }
             let picture = track.stitch(n, &frame)?;
-            (n, skipped) = (n + 1, 0);
+            skipped = 0;
             let early = clock.now().map_or(0.0, |now| due - now);
             let go_on = self.wait(Duration::from_secs_f64(early.max(0.0)));
             self.show_picture(picture, Some(time));
@@ -288,14 +289,20 @@ impl Shared {
                 clock.set(0.0);
             }
             Ok(go_on)
-        });
-        play.map(drop)
+        })?;
+        if self.queue.lock().unwrap().stop {
+            return Ok(());
+        }
+        if next <= track.last() {
+            return Err(format!("The play cannot go on from here. {message}").into());
+        }
+        Ok(())
     }
 
     /// The first frame of a decoder. `None`: the window asked for something else.
     fn one_frame(&self, decode: Decode) -> Result<Option<Vec<u8>>> {
         let mut first = None;
-        let message = self.frames(decode, |frame| {
+        let message = self.frames(decode, |_, frame| {
             first = Some(frame);
             Ok(false)
         })?;
@@ -308,15 +315,16 @@ impl Shared {
         }
     }
 
-    /// Runs the decoders. `each` gets the frames in order, until it gives `false`, or the window asks for something else.
-    /// Gives the last message of ffmpeg.
+    /// Runs the decoders. `each` gets the frames in order with their numbers, until it gives `false`, or the window asks
+    /// for something else. Gives the last message of ffmpeg.
     fn frames(
         &self,
         decode: Decode,
-        mut each: impl FnMut(Vec<u8>) -> Result<bool>,
+        mut each: impl FnMut(usize, Vec<u8>) -> Result<bool>,
     ) -> Result<String> {
         let mut message = String::new();
-        for mut command in decode.commands {
+        // A damaged file can give fewer frames than its tables say. The next file still starts at its number.
+        for (mut command, mut n) in decode.commands {
             command.stdout(Stdio::piped()).stderr(Stdio::piped());
             let mut decoder = command
                 .spawn()
@@ -337,7 +345,8 @@ impl Shared {
                 if output.read_exact(&mut frame).is_err() {
                     break;
                 }
-                go_on = each(frame);
+                go_on = each(n, frame);
+                n += 1;
             }
             // Another program can have started the real ffmpeg. The kill does not stop it, but the closed pipe does.
             drop(output);
@@ -646,6 +655,56 @@ mod tests {
     }
 
     #[test]
+    fn after_a_damaged_end_the_next_file_plays_at_its_time() {
+        let Some((_one, folder, input)) = recording("damaged-part", false) else {
+            return;
+        };
+        make(&folder.join("VID_20260101_120000_00_002.insv"), 60, 4, &[]);
+        damage(&input, 40);
+        let player = Player::start(8192, || {});
+        open(&player, input);
+        assert_eq!((picture(&player).1, picture(&player).1), (0, 0));
+        player.ask(Want::Play {
+            time: 1.0,
+            original: true,
+        });
+        let mut last = picture(&player);
+        while last.2 < 119.0 / 30.0 {
+            let n = (last.2 * 30.0).round() as usize;
+            // ffmpeg can repeat the last good frame one time.
+            assert!(last.1 == n % 60 || (39, 40) == (last.1, n), "{last:?}");
+            last = picture(&player);
+        }
+        assert_eq!(last.1, 59);
+        drop(player);
+        std::fs::remove_dir_all(folder).ok();
+    }
+
+    #[test]
+    fn a_play_that_stops_at_damage_gives_the_message_of_ffmpeg() {
+        let Some((_one, folder, input)) = recording("damaged", false) else {
+            return;
+        };
+        // More than half a second, then only the last frames.
+        for first in [30, 52] {
+            damage(&input, first);
+            let player = Player::start(8192, || {});
+            open(&player, input.clone());
+            assert_eq!((picture(&player).1, picture(&player).1), (0, 0));
+            player.ask(Want::Play {
+                time: 0.8,
+                original: true,
+            });
+            let error = error_of(&player);
+            assert!(error.contains("Invalid data"), "{error}");
+            // ffmpeg can repeat the last good frame one time.
+            assert!(player.shown().time <= first as f64 / 30.0);
+            make(&input, 60, 2, &[]);
+        }
+        std::fs::remove_dir_all(folder).ok();
+    }
+
+    #[test]
     fn a_jump_without_a_picture_from_the_hardware_decoder_uses_the_software_decoder() {
         let Some((_one, folder, input)) = recording("software", false) else {
             return;
@@ -683,14 +742,14 @@ mod tests {
             .args(["ffmpeg", "-v", "error", "-nostdin", "-f", "lavfi", "-i"])
             .args(["color=size=256x256", "-f", "rawvideo", "pipe:1"]);
         let decode = Decode {
-            commands: vec![command],
+            commands: vec![(command, 0)],
             first: 0,
             frame_bytes: 256 * 256 * 3 / 2,
         };
         let player = Player::start(8192, || {});
         let shared = player.0.clone();
         let (send, done) = std::sync::mpsc::channel();
-        std::thread::spawn(move || send.send(shared.frames(decode, |_| Ok(false)).is_ok()));
+        std::thread::spawn(move || send.send(shared.frames(decode, |_, _| Ok(false)).is_ok()));
         assert_eq!(done.recv_timeout(Duration::from_secs(20)), Ok(true));
     }
 
