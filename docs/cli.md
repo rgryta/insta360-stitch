@@ -186,7 +186,7 @@ because it has no metadata. It also refuses a file of the recording as the outpu
 
 The two files must have the same length. If the difference is half a second or more, the CLI gives an error: one file is of
 another recording, or it is not complete. For an incomplete file, the error gives the `--end` time that makes a video of the
-part that both files have.
+part that both files have. The viewer shows that part, with a note.
 
 ### Long recordings in more parts
 

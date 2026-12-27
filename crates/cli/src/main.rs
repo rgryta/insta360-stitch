@@ -1765,6 +1765,20 @@ fn encoder_command(
     command
 }
 
+/// Refuses two lens files with a different length. A range that ends before the shorter file is good: thus, the user can
+/// keep that part of a recording with an incomplete file. `end`: the time of `--end`, for a recording of one part.
+fn check_lens_lengths(input: &Path, probe: &Probe, end: Option<f64>) -> Result<()> {
+    // One frame before the last common frame: the range is then shorter than the video, and the sound is cut too.
+    let last = probe.frame_count.saturating_sub(2) as f64 / probe.fps;
+    match different_lengths(input, probe) {
+        Some(why) if end.is_none_or(|end| end >= last + 0.001) => Err(format!(
+            "{why}. For a video of the part that both have, stitch this recording alone with --end {last:.3}"
+        )
+        .into()),
+        _ => Ok(()),
+    }
+}
+
 fn video(
     inputs: &[PathBuf],
     output: &Path,
@@ -1802,6 +1816,11 @@ fn video(
     let second_lens = options.second_lens.as_deref();
     let (parts, recording) =
         open_recording(&options.ffprobe, inputs, second_lens, &recording_options)?;
+    // The end is a time of the whole recording: it does not tell the end in one of more parts.
+    let end = options.end.filter(|_| parts.len() == 1);
+    for part in &parts {
+        check_lens_lengths(&part.input, &part.probe, end)?;
+    }
     let next = (inputs.last().and_then(|last| next_part_of(last))).filter(|next| next.exists());
     // Without an output file, the last file of the recording is in its place.
     let lenses = parts
@@ -3059,6 +3078,7 @@ mod tests {
                 rate: "24/1".into(),
                 fps: 24.0,
                 frame_count: 80,
+                stream_frames: [80, 81],
                 colour_args: [
                     "-colorspace",
                     "bt709",
@@ -3326,7 +3346,7 @@ mod tests {
 
     #[test]
     fn a_program_that_does_not_start_is_named_in_the_error() {
-        let error = probe("no-such-ffprobe-program", Path::new("in.insv"), None, None).unwrap_err();
+        let error = probe("no-such-ffprobe-program", Path::new("in.insv"), None).unwrap_err();
         assert!(
             error.to_string().contains("no-such-ffprobe-program"),
             "{error}"
