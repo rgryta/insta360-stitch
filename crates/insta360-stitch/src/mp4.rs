@@ -330,7 +330,7 @@ fn top_level<R: Read + Seek>(input: &mut R, last: Option<&[u8; 4]>) -> Result<Ve
 }
 
 /// More samples than 1 day at 120 fps are not a real recording.
-const MAX_SAMPLES: u64 = 120 * 86_400;
+pub(crate) const MAX_SAMPLES: u64 = 120 * 86_400;
 
 /// The decode time (s) of each sample of a video track of an MP4 file, from its `mdhd` and `stts` boxes. `track`: 0 is
 /// the first video track; a .insv file has one for each lens. A frame that the camera did not write shows as a longer

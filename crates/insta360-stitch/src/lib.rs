@@ -19,6 +19,7 @@
 
 mod align;
 mod blend;
+mod bullet_time;
 mod clock;
 mod defringe;
 mod denoise;
@@ -37,6 +38,7 @@ mod orientation;
 #[cfg(feature = "gpu")]
 mod photo_gpu;
 mod preview;
+mod recording;
 mod samples;
 #[cfg(feature = "seam-model")]
 mod seam_model;
@@ -72,6 +74,7 @@ pub use orientation::{
 #[cfg(feature = "gpu")]
 pub use photo_gpu::{GpuPhoto, GpuStitcher};
 pub use preview::preview_rgb;
+pub use recording::{frame_range, Recording, RecordingOptions, RecordingPart};
 #[cfg(feature = "seam-model")]
 pub use seam_model::SeamModel;
 pub use stitch::{

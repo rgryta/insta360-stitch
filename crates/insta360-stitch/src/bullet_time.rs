@@ -1,7 +1,9 @@
-//! The default cut of a Bullet Time clip, as Insta360 Studio makes it. Studio finds the longest part of the clip in
-//! which the camera turns around the stick. It keeps that part without its first 2 s and its last 1 s.
+//! The view and the default cut of a Bullet Time clip, as Insta360 Studio makes them. For the cut, Studio finds the
+//! longest part of the clip in which the camera turns around the stick. It keeps that part without its first 2 s and its
+//! last 1 s.
 
-use insta360_stitch::math::{apply, transpose, Mat3, Vec3};
+use crate::math::{apply, cross, dot, mul, norm, normalize, transpose, Mat3, Vec3};
+use crate::video::FrameRotation;
 
 /// The rate of the analysis (samples per second).
 const RATE: f64 = 50.0;
@@ -22,10 +24,14 @@ const MIN_TURN: f64 = 3.0;
 const TIMELINE_FPS: f64 = 30000.0 / 1001.0;
 
 /// The frames that Studio keeps by default for a Bullet Time clip: the first and the last frame (included), or `None`
-/// to keep all frames. `levels`: the level rotation of each frame (output -> camera, as `--stabilization lock`),
+/// to keep all frames. `levels`: the level rotation of each frame (output -> camera, as [`crate::Stabilization::Lock`]),
 /// `fps`: the frame rate of the clip, `gyro`: the times (s, from the first frame) of the first motion sample at or after
 /// the first frame and of the last motion sample.
-pub fn bullet_time_cut(levels: &[Mat3], fps: f64, gyro: (f64, f64)) -> Option<(usize, usize)> {
+pub(crate) fn bullet_time_cut(
+    levels: &[Mat3],
+    fps: f64,
+    gyro: (f64, f64),
+) -> Option<(usize, usize)> {
     // Without the level of the frames (the motion data gave none), there is no cut.
     if levels.is_empty() {
         return None;
@@ -263,6 +269,73 @@ fn eigenvalues(m: &[f64; 6]) -> [f64; 3] {
     values
 }
 
+/// The output direction -> camera rotation of the Bullet Time view when the world up is camera -z: the centre of the
+/// stitched frame (output -z) looks along the stick (camera -y), and its top (output +y) is camera -z. We fitted the
+/// Studio export of a Bullet Time clip: its view was 0.4 degrees from camera -y. Its top is the world up as seen
+/// along the stick (see `bullet_time_view`).
+const BULLET_TIME_VIEW: Mat3 = [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]];
+/// The Studio view follows a smoothed stick direction: a Gaussian with this sigma (seconds) fitted the direction of
+/// the Studio export (pitch error 0.40 -> 0.15 degrees, correlation 0.92; yaw error 0.69 -> 0.53 degrees).
+const BULLET_TIME_SMOOTHING_S: f64 = 0.11;
+
+/// The Bullet Time view of a frame with the level rotation `level` (output -> camera, as [`crate::Stabilization::Lock`]): it
+/// looks along `forward` (camera coordinates, approximately the stick: camera -y), and its top is the world up as
+/// seen along `forward`. Thus, the horizon does not turn in the image. In the Studio export of a Bullet Time clip,
+/// the roll of the image followed the tilt of the camera with a factor of 0.98 (correlation 0.90 on 181 frames). If
+/// the view is vertical, the top is camera -z.
+fn bullet_time_view(level: &Mat3, forward: &[f64; 3]) -> Mat3 {
+    let world_up = apply(level, &[0.0, 1.0, 0.0]);
+    let along = dot(&world_up, forward);
+    let up = std::array::from_fn(|i| world_up[i] - along * forward[i]);
+    if norm(&up) < 1e-6 {
+        return BULLET_TIME_VIEW;
+    }
+    let up = normalize(&up);
+    let right = cross(forward, &up);
+    std::array::from_fn(|i| [right[i], up[i], -forward[i]])
+}
+
+/// The view direction of each frame in camera coordinates: the stick direction (camera -y) in the world, smoothed
+/// with a Gaussian of `sigma` frames (the ends repeat).
+fn bullet_time_forwards(levels: &[Mat3], sigma: f64) -> Vec<[f64; 3]> {
+    let stick: Vec<[f64; 3]> = levels
+        .iter()
+        .map(|level| apply(&transpose(level), &[0.0, -1.0, 0.0]))
+        .collect();
+    let reach = (4.0 * sigma).ceil() as isize;
+    let last = stick.len() as isize - 1;
+    levels
+        .iter()
+        .enumerate()
+        .map(|(k, level)| {
+            let mut sum = [0.0; 3];
+            for d in -reach..=reach {
+                let w = (-0.5 * (d as f64 / sigma.max(1e-9)).powi(2)).exp();
+                let s = stick[(k as isize + d).clamp(0, last) as usize];
+                (0..3).for_each(|i| sum[i] += w * s[i]);
+            }
+            apply(level, &normalize(&sum))
+        })
+        .collect()
+}
+
+/// Turns the rotations of [`crate::Stabilization::Off`] into the Bullet Time view of each frame (`levels`: the rotations of
+/// [`crate::Stabilization::Lock`], `fps`: the frame rate of the clip). The rolling shutter rotations keep their change in the
+/// frame.
+pub(crate) fn bullet_time_rotations(rotations: &mut [FrameRotation], levels: &[Mat3], fps: f64) {
+    let forwards = bullet_time_forwards(levels, BULLET_TIME_SMOOTHING_S * fps);
+    for ((rotation, level), forward) in rotations.iter_mut().zip(levels).zip(&forwards) {
+        let view = bullet_time_view(level, forward);
+        let fix = mul(&transpose(&rotation.centre), &view);
+        rotation.centre = view;
+        for rows in &mut rotation.rows {
+            for row in rows.iter_mut() {
+                *row = mul(row, &fix);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,5 +427,79 @@ mod tests {
             (e[0] - 3.0).abs() < 1e-12 && (e[1] - 2.0).abs() < 1e-12 && (e[2] - 1.0).abs() < 1e-12,
             "{e:?}"
         );
+    }
+
+    #[test]
+    fn the_bullet_time_view_looks_along_the_stick_with_the_world_up_on_top() {
+        use crate::math::{apply, axis_rotation, IDENTITY};
+        let close = |x: &[f64], y: &[f64]| x.iter().zip(y).all(|(p, q)| (p - q).abs() < 1e-12);
+        // World up along camera -z: the fixed view.
+        let level_z = axis_rotation('x', -90.0);
+        assert!(close(&apply(&level_z, &[0.0, 1.0, 0.0]), &[0.0, 0.0, -1.0]));
+        assert!(close(
+            bullet_time_view(&level_z, &[0.0, -1.0, 0.0]).as_flattened(),
+            BULLET_TIME_VIEW.as_flattened()
+        ));
+        // A camera that rolls 10 degrees about the stick: the top of the view is the world up, not camera -z.
+        let level = mul(&axis_rotation('y', 10.0), &level_z);
+        let view = bullet_time_view(&level, &[0.0, -1.0, 0.0]);
+        let world_up = apply(&level, &[0.0, 1.0, 0.0]);
+        assert!(close(&apply(&view, &[0.0, 0.0, -1.0]), &[0.0, -1.0, 0.0]));
+        assert!(close(&apply(&view, &[0.0, 1.0, 0.0]), &world_up));
+        // A vertical stick has no world up in the image: camera -z is the top.
+        assert!(close(
+            bullet_time_view(&IDENTITY, &[0.0, -1.0, 0.0]).as_flattened(),
+            BULLET_TIME_VIEW.as_flattened()
+        ));
+        // The rolling rows keep their change in the frame: a row that turns by A in Off turns by A in the view.
+        let f = axis_rotation('x', 30.0);
+        let a = axis_rotation('z', 2.0);
+        let mut rotations = [FrameRotation {
+            centre: f,
+            rows: [vec![f, mul(&a, &f)], vec![]],
+        }];
+        bullet_time_rotations(&mut rotations, &[level], 120.0);
+        assert!(close(
+            rotations[0].centre.as_flattened(),
+            view.as_flattened()
+        ));
+        assert!(close(
+            rotations[0].rows[0][0].as_flattened(),
+            view.as_flattened()
+        ));
+        assert!(close(
+            rotations[0].rows[0][1].as_flattened(),
+            mul(&a, &view).as_flattened()
+        ));
+        assert!(rotations[0].rows[1].is_empty());
+    }
+
+    #[test]
+    fn the_bullet_time_view_follows_a_smoothed_stick() {
+        use crate::math::{apply, axis_rotation};
+        let level_z = axis_rotation('x', -90.0);
+        // The camera turns about the world up by +1 and -1 degree in turn: the smoothed view looks to the middle.
+        let levels: Vec<Mat3> = (0..41)
+            .map(|k| {
+                mul(
+                    &level_z,
+                    &axis_rotation('y', if k % 2 == 0 { 1.0 } else { -1.0 }),
+                )
+            })
+            .collect();
+        let forwards = bullet_time_forwards(&levels, 5.0);
+        let middle = apply(&transpose(&levels[20]), &forwards[20]);
+        let stick = apply(&transpose(&levels[20]), &[0.0, -1.0, 0.0]);
+        let level_stick = apply(&transpose(&level_z), &[0.0, -1.0, 0.0]);
+        let angle = |a: &[f64; 3], b: &[f64; 3]| dot(a, b).clamp(-1.0, 1.0).acos().to_degrees();
+        assert!((angle(&stick, &level_stick) - 1.0).abs() < 1e-9);
+        assert!(
+            angle(&middle, &level_stick) < 0.01,
+            "{}",
+            angle(&middle, &level_stick)
+        );
+        // A camera that does not turn keeps its stick direction, also at the ends.
+        let still = bullet_time_forwards(&[level_z; 3], 5.0);
+        assert!(still.iter().all(|f| angle(f, &[0.0, -1.0, 0.0]) < 1e-6));
     }
 }

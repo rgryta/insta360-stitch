@@ -1190,3 +1190,106 @@ fn a_file_that_does_not_continue_the_recording_is_refused() {
     joined.join_next_part(&without, 100, 25.0).unwrap();
     assert!(joined.exposures.is_none());
 }
+
+/// A recording part from a trailer without a video: the frame rate gives the times of its frames.
+fn recording_part(bytes: Vec<u8>, frame_count: usize) -> RecordingPart<std::io::Cursor<Vec<u8>>> {
+    RecordingPart {
+        name: format!("a part of {frame_count} frames"),
+        trailer: parse_trailer(&bytes).unwrap(),
+        file: std::io::Cursor::new(bytes),
+        second_lens: None,
+        frame_count,
+    }
+}
+
+#[test]
+fn a_recording_of_two_parts_gives_the_rotations_of_the_whole_recording() {
+    let all = RecordingOptions {
+        camera_trim: false,
+        ..Default::default()
+    };
+    let open = |parts: &mut [_], options: &RecordingOptions| Recording::open(parts, 25.0, options);
+    let whole = open(&mut [recording_part(part(0..20_000, 0..400, 0), 300)], &all).unwrap();
+    let mut parts = [
+        recording_part(part(0..11_003, 0..175, 0), 100),
+        recording_part(part(6501..20_000, 90..400, 100), 200),
+    ];
+    let joined = open(&mut parts, &all).unwrap();
+    assert_eq!((joined.frame_count, joined.first), (300, 0));
+    assert_eq!(joined.part_frames, [100, 200]);
+    assert!(joined.file_times && joined.to_end);
+    assert_eq!(joined.rotations.len(), 300);
+    assert!(joined.rotations == whole.rotations);
+    assert!(joined.notes.is_empty(), "{:?}", joined.notes);
+    // The trim of the camera: 3 s of the first part, 2 s of the last part.
+    let trimmed = open(&mut parts, &RecordingOptions::default()).unwrap();
+    assert_eq!((trimmed.first, trimmed.rotations.len()), (75, 176));
+    assert!(!trimmed.to_end);
+    assert!(trimmed.rotations[..] == whole.rotations[75..251]);
+    // A time replaces the trim at its end.
+    let from = RecordingOptions {
+        start: Some(4.0),
+        ..Default::default()
+    };
+    let from = open(&mut parts, &from).unwrap();
+    assert_eq!((from.first, from.rotations.len()), (100, 151));
+}
+
+#[test]
+fn a_recording_with_too_little_motion_data_has_a_note() {
+    let options = RecordingOptions {
+        camera_trim: false,
+        ..Default::default()
+    };
+    // One sample gives no orientation. Five samples give one, but they are not near the times of the frames.
+    for (samples, note) in [
+        (1, "The video is not stabilized"),
+        (5, "no samples at 100 of the 100 frames, the first is frame 0. The video is not stabilized there"),
+    ] {
+        let mut parts = [recording_part(part(0..samples, 0..175, 0), 100)];
+        let recording = Recording::open(&mut parts, 25.0, &options).unwrap();
+        let (first, notes) = (&recording.rotations[0], &recording.notes);
+        assert_eq!(recording.rotations.len(), 100);
+        assert!(recording.rotations.iter().all(|r| r.centre == first.centre));
+        assert!(notes.len() == 1 && notes[0].ends_with(note), "{notes:?}");
+    }
+}
+
+#[test]
+fn a_recording_refuses_wrong_arguments() {
+    let refused = |parts: &mut [_], fps: f64, options: RecordingOptions| match Recording::open(
+        parts, fps, &options,
+    ) {
+        Err(insta360_stitch::Error::InvalidArgument(reason)) => reason,
+        Err(other) => panic!("{other}"),
+        Ok(_) => panic!("no error"),
+    };
+    let part = |frames| recording_part(part(0..11_000, 0..175, 0), frames);
+    let usual = RecordingOptions::default;
+    refused(
+        &mut [] as &mut [RecordingPart<std::io::Cursor<Vec<u8>>>],
+        25.0,
+        usual(),
+    );
+    refused(&mut [part(0)], 25.0, usual());
+    refused(&mut [part(usize::MAX)], 25.0, usual());
+    for fps in [0.0, -25.0, f64::NAN, f64::INFINITY] {
+        refused(&mut [part(100)], fps, usual());
+    }
+    let late = RecordingOptions {
+        start: Some(50.0),
+        ..usual()
+    };
+    assert!(refused(&mut [part(100)], 25.0, late).starts_with("the time range has no frame"));
+    let view = RecordingOptions {
+        bullet_time_view: true,
+        ..usual()
+    };
+    assert!(refused(&mut [part(100)], 25.0, view).contains("Bullet Time"));
+    let error = refused(&mut [part(100), part(100)], 25.0, usual());
+    assert!(
+        error.starts_with("cannot join a part of 100 frames: ")
+            && error.contains("not the next part"),
+        "{error}"
+    );
+}

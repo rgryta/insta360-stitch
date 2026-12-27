@@ -8,7 +8,9 @@ use std::process::Stdio;
 
 use insta360_stitch::{read_trailer, OffsetState, Stitcher};
 
-use crate::{decoder_command, frame_range, probe, seam_model, FrameRange, Result, VideoOptions};
+use crate::{
+    decoder_command, probe, recording_error, seam_model, FrameRange, Result, VideoOptions,
+};
 
 #[derive(clap::Args)]
 pub struct DumpOptions {
@@ -142,7 +144,9 @@ pub fn seam_dump(
         .seam_dump_masks()
         .ok_or("the lens model of this file has no seam strips")?;
     let (every, limit) = (dump.every as usize, dump.limit as usize);
-    let (first, in_range) = frame_range(probe.fps, probe.frame_count, options.start, options.end)?;
+    let (first, in_range) =
+        insta360_stitch::frame_range(probe.fps, probe.frame_count, options.start, options.end)
+            .map_err(|e| recording_error(&e))?;
     // The decoder stops after the last frame that the dump can use.
     let range = FrameRange {
         first,
