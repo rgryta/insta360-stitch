@@ -6,9 +6,10 @@ import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from '
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
-const { Insta360File, Defringer, Denoiser, FFMPEG_FILTER, addSphericalMetadata, cameraUtcOffsetMinutes } = require(
+const { Insta360File, Defringer, Denoiser, FFMPEG_FILTER, Recording, addSphericalMetadata, cameraUtcOffsetMinutes } = require(
   // The release check sets this to an installed package. Then the tests check what a user gets from npm.
   process.env.INSTA360_STITCH_MODULE ?? '../index.js',
 );
@@ -155,10 +156,10 @@ const record = (id, payload) => {
 };
 const OFFSET =
   '2_2645.947_2700.400_2678.170_0.717_0.092_89.898_2646.118_8071.690_2674.010_-1.108_0.204_90.231_10752_5376_1137';
-const syntheticX5 = (extraMetadata = Buffer.alloc(0), name = 'IMG_1.insp', extraRecords = Buffer.alloc(0)) => {
+const syntheticX5 = (extraMetadata = Buffer.alloc(0), name = 'IMG_1.insp', extraRecords = Buffer.alloc(0), start = 1_000_000) => {
   const imu = Buffer.alloc(40);
   for (let i = 0; i < 2; i++) {
-    imu.writeBigUInt64LE(BigInt(1_000_000 + i * 1000), i * 20);
+    imu.writeBigUInt64LE(BigInt(start + i * 1000), i * 20);
     for (const [k, value] of [0, 0, -1024, 0, 0, 0].entries()) imu.writeUInt16LE(32_768 + value, i * 20 + 8 + k * 2);
   }
   const metadata = Buffer.concat([field(5, Buffer.from(OFFSET)), field(7, 20_260_821_105_307n), extraMetadata]);
@@ -283,6 +284,137 @@ test('the fringe filter changes only the colour, in 8 and in 10 bits', async () 
     await assert.rejects(defringer.apply(frame), /invalid argument: the fringe filter is closed/);
   }
   assert.throws(() => new Defringer(255, 128), /invalid argument/);
+});
+
+// Frame `n` of the video of `synthetic_video.yuv`, as `binding_frame` in the tests of the library makes it.
+const videoFrame = (size, n, tenBits = false) => {
+  const samples = Uint16Array.from({ length: 3 * size * size }, (_, k) =>
+    k < 2 * size * size ? 40 + (((k % size) * 7 + Math.floor(k / size) * 13 + n * 5) % 150) : 110 + (((k - 2 * size * size) * 3 + n) % 30),
+  );
+  return Buffer.from(tenBits ? samples.map((value) => value * 4 + 1).buffer : Uint8Array.from(samples));
+};
+const videoFixture = (name) => fileURLToPath(new URL(`../../../tests/fixtures/${name}`, import.meta.url));
+const openVideo = (options) => Recording.open([{ path: videoFixture('synthetic_video.insv'), frameCount: 3 }], 10, options);
+const stitchAll = async (video, frames) => {
+  const out = [];
+  for (const frame of frames) out.push(await video.push(frame));
+  for (let last; (last = await video.finish()); ) out.push(last);
+  return out.filter(Boolean);
+};
+// Processors can give a byte that is different by 1.
+const assertNear = (actual, expected) => {
+  assert.equal(actual.length, expected.length);
+  const apart = actual.filter((byte, i) => Math.abs(byte - expected[i]) > 1).length;
+  assert.ok(apart < 20, `${apart} bytes are different`);
+};
+
+test('stitches a video as the library, with the default and with the other options', async () => {
+  const recording = await openVideo();
+  assert.deepEqual([recording.frameCount, recording.partFrames, recording.first, recording.count], [3, [3], 0, 3]);
+  assert.deepEqual([recording.fileTimes, recording.toEnd, recording.bulletTimeCut], [true, true, null]);
+  assert.match(recording.notes.join(), /^the file does not have the time of all frames[^,]*,[^,]*$/);
+  const other = { width: 64, scaledLensSize: 32, smallCopy: true, tenBits: true, seamModel: 'builtin', seamMix: true };
+  const all = [];
+  for (const [size, options] of [[64, {}], [32, other]]) {
+    const creating = recording.videoStitcher(64, { ...options, gpu: 'off' });
+    assert.ok(creating instanceof Promise);
+    const video = await creating;
+    assert.deepEqual([video.gpu, video.gpuReason], [null, 'the GPU is off (gpu option)']);
+    assert.deepEqual([video.width, video.height], [2 * size, size]);
+    const frames = [0, 1, 2].map((n) => videoFrame(size, n, options.tenBits));
+    assert.equal(video.inputFrameBytes, frames[0].length);
+    const out = await stitchAll(video, frames);
+    assert.deepEqual(out.map((frame) => frame.length), [0, 1, 2].map(() => video.outputFrameBytes));
+    all.push(...out);
+    video.close();
+  }
+  assertNear(Buffer.concat(all), readFileSync(videoFixture('synthetic_video.yuv')));
+});
+
+test('each option of a video changes the frames', async () => {
+  const frame = videoFrame(64, 2);
+  const stitched = async (recordingOptions, options) => {
+    const recording = await openVideo(recordingOptions);
+    const video = await recording.videoStitcher(64, { gpu: 'off', ...options });
+    return video.frame(recording.count - 1, frame);
+  };
+  const usual = await stitched();
+  for (const [recordingOptions, options] of [
+    [{ stabilization: 'off' }],
+    [{ start: 0, end: 0.1 }],
+    [{}, { seamFlow: false }],
+    [{}, { colorFusion: false }],
+    [{}, { seamModel: 'builtin' }],
+    [{}, { smallCopy: true }],
+  ]) {
+    const out = await stitched(recordingOptions, options);
+    assert.ok(out.length === usual.length && !out.equals(usual), JSON.stringify([recordingOptions, options]));
+  }
+});
+
+test('a jump in a video gives one frame at once, and seek starts the sequence again', async () => {
+  const video = await (await openVideo()).videoStitcher(64, { gpu: 'off' });
+  const frames = [0, 1, 2].map((n) => videoFrame(64, n));
+  const all = await stitchAll(video, frames);
+  await assert.rejects(video.push(frames[0]), /invalid argument/);
+  await video.seek(0);
+  assert.equal(await video.push(frames[0]), null);
+  assert.equal((await video.frame(2, frames[2])).length, video.outputFrameBytes);
+  assert.deepEqual(await stitchAll(video, frames.slice(1)), all);
+  await assert.rejects(video.frame(3, frames[2]), /invalid argument: .*3 frames/);
+  await assert.rejects(video.push(Buffer.alloc(10)), /invalid argument/);
+});
+
+test('close frees the video stitcher, not during a call, and a later call is an error', async () => {
+  const video = await (await openVideo()).videoStitcher(64);
+  assert.notEqual(video.gpu === null, video.gpuReason === null, `${video.gpu} / ${video.gpuReason}`);
+  const running = video.push(videoFrame(64, 0));
+  assert.throws(() => video.close(), /invalid argument: the previous call of the video stitcher/);
+  assert.throws(() => video.seek(0), /previous call/);
+  assert.equal(await running, null);
+  video.close();
+  video.close(); // Does nothing.
+  await assert.rejects(video.push(videoFrame(64, 1)), /invalid argument: the video stitcher is closed/);
+  await assert.rejects(video.seek(0), /invalid argument: the video stitcher is closed/);
+});
+
+test('joins the parts of a recording, and refuses wrong files and options', async () => {
+  const part = (start) => ({ path: syntheticX5(field(24, start), 'VID_1.insv', undefined, start), frameCount: 3 });
+  const [first, second] = [part(1_000_000), part(1_300_000)];
+  const joined = await Recording.open([first, second], 10);
+  assert.deepEqual([joined.frameCount, joined.partFrames, joined.count], [6, [3, 3], 6]);
+  const range = await Recording.open([first, second], 10, { start: 0.2, end: 0.4 });
+  assert.deepEqual([range.first, range.toEnd], [2, false]);
+  await assert.rejects(Recording.open([first, part(9_000_000)], 10), /invalid argument: cannot join .*VID_1\.insv/);
+  await assert.rejects(Recording.open([{ ...first, secondLens: '/not/there.insv' }], 10), /i\/o error: .*there\.insv/);
+  await assert.rejects(Recording.open([{ path: '/not/there.insv', frameCount: 3 }], 10), /i\/o error: .*there\.insv/);
+  await assert.rejects(Recording.open([{ path: videoFixture('synthetic_video.yuv'), frameCount: 3 }], 10), /unsupported: .*synthetic_video/);
+  await assert.rejects(Recording.open([], 10), /invalid argument/);
+  await assert.rejects(openVideo({ stabilization: 'on' }), /invalid argument: stabilization/);
+  await assert.rejects(openVideo({ bulletTimeView: true }), /invalid argument: .*Bullet Time/);
+  await assert.rejects(joined.videoStitcher(64, { seamMix: true }), /invalid argument: .*seam model/);
+  await assert.rejects(joined.videoStitcher(64, { seamModel: '/not/there.onnx' }), /i\/o error: .*there\.onnx/);
+  await assert.rejects(joined.videoStitcher(64, { width: 126 }), /invalid argument/);
+  await assert.rejects(joined.videoStitcher(64, { gpu: 'on' }), /invalid argument/);
+});
+
+test('gives the row of the band streams of a Bullet Time recording', async () => {
+  // Field 27: the streams show the lower half of each lens.
+  const crop = field(27, Buffer.concat([5376, 5376, 5312, 2656, 0, 1328].map((value, i) => field(i + 1, value))));
+  const path = syntheticX5(Buffer.concat([crop, field(26, field(1, 1))]), 'VID_1.insv');
+  const recording = await Recording.open([{ path, frameCount: 3 }], 10);
+  assert.deepEqual([recording.bandOffset(2880, 1440), recording.bandOffset(2880, 2880)], [1440, null]);
+  const usual = await openVideo();
+  assert.throws(() => usual.bandOffset(64, 32), /unsupported/);
+});
+
+test('the denoiser takes frames with 10 bits', async () => {
+  const denoiser = new Denoiser(WIDTH, HEIGHT, 1, null, 'off', true);
+  assert.equal(denoiser.frameBytes, WIDTH * HEIGHT * 3);
+  const frame = Buffer.from(Uint16Array.from({ length: (WIDTH * HEIGHT * 3) / 2 }, () => 401).buffer);
+  assert.equal(await denoiser.push(frame), null);
+  assert.deepEqual(await denoiser.finish(), frame);
+  assert.equal((await Denoiser.create(WIDTH, HEIGHT, 1, null, 'off', true)).frameBytes, WIDTH * HEIGHT * 3);
 });
 
 test('gives the ISO that was set by hand, else null', async () => {

@@ -43,6 +43,62 @@ export interface VideoMaps {
   /** The blend weight of lens 0 (`gray`). */
   mask: Buffer
 }
+/** A file of a recording. The camera splits a long recording into more files. */
+export interface RecordingPart {
+  /** The .insv or .lrv file. When each lens has its own file (X3, ONE X2, ONE X): the `_00_` file. */
+  path: string
+  /** The number of frames of the video stream, for example `nb_frames` of ffprobe. For two streams, the smaller number. */
+  frameCount: number
+  /** The `_10_` file with lens 1, when each lens has its own file. */
+  secondLens?: string
+}
+/** The options of `Recording.open`. The default is that of Insta360 Studio. */
+export interface RecordingOptions {
+  /**
+   * `'lock'`: a level horizon and a fixed view direction. `'follow'`: a level horizon, and the view turns with the
+   * camera. `'off'`: the video turns and tilts with the camera. The default is `'follow'` for a TimeShift, else `'lock'`.
+   */
+  stabilization?: 'lock' | 'follow' | 'off'
+  /** Corrects the rolling shutter (the default is `true`). */
+  rollingShutter?: boolean
+  /** The time range in seconds. The first frame is at 0. */
+  start?: number
+  end?: number
+  /**
+   * Cuts an end without a time as Studio: the trim that the camera wrote, and the part of a Bullet Time clip where
+   * the camera turns (the default is `true`).
+   */
+  cameraTrim?: boolean
+  /**
+   * The rotations of the Bullet Time view: the centre of the picture looks along the stick. Only for a Bullet Time
+   * clip. Use it with `seamFlow: false`.
+   */
+  bulletTimeView?: boolean
+}
+/** The options of `Recording.videoStitcher`. The default is that of the CLI without denoise. */
+export interface VideoStitcherOptions {
+  /** The width of the output, a multiple of 4. The default is two times the size of the lens streams. */
+  width?: number
+  /** The size of the lens pictures, when you scale them before the stitch. */
+  scaledLensSize?: number
+  /** The file is a small copy of the camera (.lrv). */
+  smallCopy?: boolean
+  /** A sample has 10 bits in two bytes, the low byte first (`yuv420p10le`). */
+  tenBits?: boolean
+  /** Aligns the two lenses at the seam (the default is `true`). */
+  seamFlow?: boolean
+  /** Matches the colours of the two lenses at the seam (the default is `true`). */
+  colorFusion?: boolean
+  /**
+   * Makes the seam flow with a neural network: `'builtin'` is that of this library, another value is the path of an
+   * ONNX file. Without it, the seam flow is the DIS flow. It has no effect with `seamFlow: false`.
+   */
+  seamModel?: string
+  /** Mixes the flow of `seamModel` with the DIS flow. */
+  seamMix?: boolean
+  /** As in `Insta360File.open`. */
+  gpu?: 'auto' | 'off'
+}
 /**
  * Copies the MP4 file at `input` to `output` and adds the 360 video metadata (Spherical Video V1 and V2).
  * It also moves the `moov` box to the start, the same as ffmpeg `-movflags +faststart`.
@@ -155,7 +211,7 @@ export declare class Insta360File {
 }
 /**
  * The block denoise of a stitched video. Push the frames in order and take the filtered frames in the same order.
- * A frame is planar YUV 4:2:0 with 8 bit samples: `width x height` bytes of Y, then U, then V.
+ * A frame is planar YUV 4:2:0: `width x height` samples of Y, then U, then V.
  * The filtered frame n is ready when the frame n + 3 has been pushed, and the last 3 frames come out of `finish`.
  */
 export declare class Denoiser {
@@ -163,14 +219,15 @@ export declare class Denoiser {
    * A denoise for frames of `width` x `height` pixels (even, at least 64). `settings` (from
    * `Insta360File.denoiseSettings`) is the setting of Studio; without it, a fixed setting near Studio for a normal
    * 8K video. `strength` multiplies the knee and the limit; the default is 1. `gpu` is as in `Insta360File.open`.
+   * A sample has 8 bits, or with `tenBits` 10 bits in two bytes, the low byte first (`yuv420p10le`).
    */
-  constructor(width: number, height: number, strength?: number | undefined | null, settings?: DenoiseSettings | undefined | null, gpu?: 'auto' | 'off')
+  constructor(width: number, height: number, strength?: number | undefined | null, settings?: DenoiseSettings | undefined | null, gpu?: 'auto' | 'off', tenBits?: boolean | undefined | null)
   /**
    * The async form of the constructor. The start of the GPU can take seconds; it runs on the libuv thread pool,
    * thus it does not stop the event loop.
    */
-  static create(width: number, height: number, strength?: number | undefined | null, settings?: DenoiseSettings | undefined | null, gpu?: 'auto' | 'off'): Promise<Denoiser>
-  /** The number of bytes of a frame: `width * height * 3 / 2`. */
+  static create(width: number, height: number, strength?: number | undefined | null, settings?: DenoiseSettings | undefined | null, gpu?: 'auto' | 'off', tenBits?: boolean | undefined | null): Promise<Denoiser>
+  /** The number of bytes of a frame: `width * height * 3 / 2`, two times that for 10 bits. */
   get frameBytes(): number
   /** The name of the GPU that filters the frames, or null when the processor filters them. */
   get gpu(): string | null
@@ -220,5 +277,86 @@ export declare class Defringer {
    * Frees the memory of the filter without the garbage collector. A later `apply` is an error. A second `close` does
    * nothing.
    */
+  close(): void
+}
+/**
+ * The camera data of a video recording of one or more files: the frames that Insta360 Studio keeps, and the rotation
+ * of each one. Output frame n is at the time n / fps. A frame that the camera did not write repeats the frame before
+ * it, as the filter `fps` of ffmpeg does.
+ */
+export declare class Recording {
+  /** The number of output frames of the whole recording. */
+  readonly frameCount: number
+  /** The number of output frames of each file. */
+  readonly partFrames: Array<number>
+  /**
+   * Is `false` if the frame times in the files are not usable. Each frame of the files is then one output frame: do
+   * not use the filter `fps` of ffmpeg.
+   */
+  readonly fileTimes: boolean
+  /** The first output frame of the range. Give the video stitcher the `count` frames from this frame. */
+  readonly first: number
+  /** The number of frames of the range. */
+  readonly count: number
+  /** Is `true` if the range goes to the end of the recording, and no option or cut asked for its end. */
+  readonly toEnd: boolean
+  /** What is not as usual with this recording, for the user. */
+  readonly notes: Array<string>
+  /**
+   * Reads the frame times and the motion data of the files, on the libuv thread pool. `fps` is the frame rate of the
+   * video streams.
+   */
+  static open(parts: Array<RecordingPart>, fps: number, options?: RecordingOptions | undefined | null): Promise<Recording>
+  /** The first and the last frame of the cut of a Bullet Time clip, or null. */
+  get bulletTimeCut(): Array<number> | null
+  /**
+   * The row at which a lens stream of `lensWidth` x `lensHeight` goes in a square of `lensWidth` x `lensWidth`, or
+   * null for a square stream. Bullet Time has streams with half the height: pad each one with the filter `pad` of
+   * ffmpeg before the stitch.
+   */
+  bandOffset(lensWidth: number, lensHeight: number): number | null
+  /**
+   * Makes a stitcher for the frames of the range. `lensSize` is the size of the lens streams in the file. The start
+   * of the GPU can take seconds; it runs on the libuv thread pool.
+   */
+  videoStitcher(lensSize: number, options?: VideoStitcherOptions | undefined | null): Promise<VideoStitcher>
+}
+/**
+ * Stitches the frames of a video, from `Recording.videoStitcher`. Push the decoded frames in order and take the
+ * stitched frames in the same order. An input frame is planar YUV 4:2:0 in full range, with the two lens pictures
+ * stacked (lens 0 on top): the samples of Y, then U, then V. An output frame has the same form.
+ */
+export declare class VideoStitcher {
+  /** The size of an output frame. */
+  readonly width: number
+  readonly height: number
+  /** The number of bytes of an input frame. */
+  readonly inputFrameBytes: number
+  /** The number of bytes of an output frame. */
+  readonly outputFrameBytes: number
+  /** The name of the GPU that stitches the frames, or null when the processor stitches them. */
+  get gpu(): string | null
+  /** Why the processor stitches the frames, or null when a GPU stitches them. */
+  get gpuReason(): string | null
+  /**
+   * Adds the next frame. The promise gives the next stitched frame when one is ready, else null: the first one comes
+   * with the third frame, or one frame later on the GPU. Await each call before the next: a call during another call
+   * is an error. Do not change or transfer `frame` until the promise is done.
+   */
+  push(frame: Buffer): Promise<Buffer | null>
+  /**
+   * Gives the next stitched frame after the last frame has been pushed, or null when there is none.
+   * Call it until it gives null. Await each call before the next.
+   */
+  finish(): Promise<Buffer | null>
+  /**
+   * Stitches frame `n` of the range at once, for a jump. It does not change the sequence of `push`. The seam can be a
+   * little different, because the seam flow does not use the frames near it.
+   * Do not change or transfer `frame` until the promise is done.
+   */
+  frame(n: number, frame: Buffer): Promise<Buffer>
+  /** Starts the sequence again: the next `push` is frame `n` of the range. The frames that did not come out are lost. */
+  seek(n: number): Promise<void>
+  /** Frees the frames and the GPU memory without the garbage collector, as `Denoiser.close`. */
   close(): void
 }

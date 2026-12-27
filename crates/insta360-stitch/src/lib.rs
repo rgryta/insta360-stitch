@@ -91,7 +91,8 @@ pub use trailer::{
 #[cfg(feature = "gpu")]
 pub use video::GpuVideo;
 pub use video::{
-    FrameFlow, FrameFusion, FrameRotation, FrameStitcher, VideoStitcher, VideoStitcherOptions,
+    FrameFlow, FrameFusion, FrameOptions, FrameRotation, FrameStitcher, VideoStitcher,
+    VideoStitcherOptions,
 };
 #[cfg(feature = "seam-dump")]
 #[doc(hidden)]
@@ -525,6 +526,33 @@ impl Stitcher {
             lens_size,
             width.unwrap_or(lens_size.saturating_mul(2)),
         )
+    }
+
+    /// Makes the per-frame stitcher of [`Stitcher::frame_stitcher`] with `options`.
+    pub fn frame_stitcher_with(
+        &self,
+        lens_size: usize,
+        options: &FrameOptions,
+    ) -> Result<FrameStitcher> {
+        let mut frames = self.frame_stitcher(lens_size, options.width)?;
+        if options.small_copy {
+            frames = frames.with_small_copy_lenses();
+        }
+        if let Some(size) = options.scaled_lens_size {
+            frames = frames.with_scaled_lenses(size)?;
+        }
+        if options.ten_bits {
+            frames = frames.with_ten_bits();
+        }
+        #[cfg(feature = "seam-model")]
+        if let Some(model) = &options.seam_model {
+            frames = frames.with_seam_model(model.clone())?;
+        }
+        #[cfg(feature = "seam-model")]
+        if options.seam_mix {
+            frames = frames.with_seam_mix()?;
+        }
+        Ok(frames)
     }
 
     /// Gives the rotation of each frame of a video, see [`frame_orientations`] and [`frame_times_us`].

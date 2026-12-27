@@ -426,6 +426,7 @@ pub struct CreateDenoiser {
     strength: f32,
     settings: Option<core::DenoiseSettings>,
     gpu: Option<String>,
+    ten_bits: bool,
 }
 
 impl CreateDenoiser {
@@ -435,6 +436,7 @@ impl CreateDenoiser {
         strength: Option<f64>,
         settings: Option<DenoiseSettings>,
         gpu: Option<String>,
+        ten_bits: Option<bool>,
     ) -> CreateDenoiser {
         CreateDenoiser {
             size: (width as usize, height as usize),
@@ -444,6 +446,7 @@ impl CreateDenoiser {
                 limit: s.limit,
             }),
             gpu,
+            ten_bits: ten_bits.unwrap_or(false),
         }
     }
 }
@@ -456,8 +459,11 @@ impl Task for CreateDenoiser {
         let (width, height) = self.size;
         guarded(|| {
             let gpu = gpu_mode(self.gpu.as_deref())?;
-            core::Denoiser::with_gpu(width, height, self.strength, self.settings, gpu)
-                .map_err(to_js)
+            let make = match self.ten_bits {
+                true => core::Denoiser::with_ten_bits,
+                false => core::Denoiser::with_gpu,
+            };
+            make(width, height, self.strength, self.settings, gpu).map_err(to_js)
         })
     }
 
@@ -610,33 +616,8 @@ impl Task for BuildVideoMaps {
     }
 }
 
-/// The block denoise of a stitched video. Push the frames in order and take the filtered frames in the same order.
-/// A frame is planar YUV 4:2:0 with 8 bit samples: `width x height` bytes of Y, then U, then V.
-/// The filtered frame n is ready when the frame n + 3 has been pushed, and the last 3 frames come out of `finish`.
-#[napi]
-pub struct Denoiser {
-    /// `None` after `close`.
-    inner: Arc<Mutex<Option<core::Denoiser>>>,
-    /// Is `true` while a call runs. The calls must be one after the other, because the frames have an order.
-    busy: Arc<AtomicBool>,
-    frame_bytes: u32,
-    gpu: Option<String>,
-    gpu_reason: Option<String>,
-}
-
 /// Marks a filter as busy until the task is dropped (after `resolve` or an error).
 struct Busy(Arc<AtomicBool>);
-
-impl Busy {
-    fn acquire(flag: &Arc<AtomicBool>, filter: &str) -> Result<Busy> {
-        if flag.swap(true, Ordering::AcqRel) {
-            return Err(Error::from_reason(format!(
-                "invalid argument: the previous call of the {filter} has not finished; await each call"
-            )));
-        }
-        Ok(Busy(flag.clone()))
-    }
-}
 
 impl Drop for Busy {
     fn drop(&mut self) {
@@ -644,11 +625,135 @@ impl Drop for Busy {
     }
 }
 
+/// The object of the library in a class that takes frames.
+struct Native<T> {
+    /// `None` after `close`.
+    inner: Arc<Mutex<Option<T>>>,
+    /// Is `true` while a call runs. The calls must be one after the other, because the frames have an order.
+    busy: Arc<AtomicBool>,
+    /// For the errors.
+    name: &'static str,
+}
+
+impl<T: Send + 'static> Native<T> {
+    fn new(env: Env, name: &'static str, inner: T) -> Result<Self> {
+        // napi-rs never frees the object of a class when the environment (a Worker) ended during the call. This call
+        // fails in that environment, thus the object is freed here.
+        output_buffer(env, Vec::new())?;
+        Ok(Native {
+            inner: Arc::new(Mutex::new(Some(inner))),
+            busy: Arc::new(AtomicBool::new(false)),
+            name,
+        })
+    }
+
+    fn acquire(&self) -> Result<Busy> {
+        if self.busy.swap(true, Ordering::AcqRel) {
+            return Err(Error::from_reason(format!(
+                "invalid argument: the previous call of the {} has not finished; await each call",
+                self.name
+            )));
+        }
+        Ok(Busy(self.busy.clone()))
+    }
+
+    /// Runs `work` with the bytes of `frame` on the libuv thread pool.
+    fn step(
+        &self,
+        env: Env,
+        frame: Option<JsBuffer>,
+        mut work: impl FnMut(&mut T, &[u8]) -> core::Result<Option<Vec<u8>>> + Send + 'static,
+    ) -> Result<AsyncTask<Step>> {
+        // Before the input: an error must not leave a reference to the frame.
+        let busy = self.acquire()?;
+        let (inner, name) = (self.inner.clone(), self.name);
+        Ok(AsyncTask::new(Step {
+            frame: frame.map(|frame| Input::new(env, frame)).transpose()?,
+            work: Box::new(move |frame| {
+                let mut inner = inner.lock().map_err(|_| {
+                    Error::from_reason(format!("internal error: the {name} stopped after a panic"))
+                })?;
+                let inner = inner.as_mut().ok_or_else(|| {
+                    Error::from_reason(format!("invalid argument: the {name} is closed"))
+                })?;
+                work(inner, frame).map_err(to_js)
+            }),
+            _busy: busy,
+        }))
+    }
+
+    fn close(&self, env: Env) -> Result<()> {
+        let _busy = self.acquire()?;
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if inner.is_some() {
+            env.spawn(Free(inner))?;
+        }
+        Ok(())
+    }
+}
+
+/// Frees an object on the libuv thread pool: the release of a GPU can take 100 ms. The end of the process waits for
+/// this pool, but not for a thread of our own.
+struct Free<T>(Option<T>);
+
+impl<T: Send + 'static> Task for Free<T> {
+    type Output = ();
+    type JsValue = ();
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        self.0 = None;
+        Ok(())
+    }
+
+    fn resolve(&mut self, _env: Env, _output: Self::Output) -> Result<Self::JsValue> {
+        Ok(())
+    }
+}
+
+type Work = Box<dyn FnMut(&[u8]) -> Result<Option<Vec<u8>>> + Send>;
+
+/// One call of a class that takes frames. Without a frame, `work` gets no bytes.
+pub struct Step {
+    frame: Option<Input>,
+    work: Work,
+    _busy: Busy,
+}
+
+impl Task for Step {
+    type Output = Option<Vec<u8>>;
+    type JsValue = Option<JsBuffer>;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let frame = self.frame.as_ref().map_or(&[][..], Input::bytes);
+        guarded(|| (self.work)(frame))
+    }
+
+    fn resolve(&mut self, env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        output.map(|frame| output_buffer(env, frame)).transpose()
+    }
+
+    fn finally(&mut self, env: Env) -> Result<()> {
+        self.frame.as_mut().map_or(Ok(()), |frame| frame.free(env))
+    }
+}
+
+/// The block denoise of a stitched video. Push the frames in order and take the filtered frames in the same order.
+/// A frame is planar YUV 4:2:0: `width x height` samples of Y, then U, then V.
+/// The filtered frame n is ready when the frame n + 3 has been pushed, and the last 3 frames come out of `finish`.
+#[napi]
+pub struct Denoiser {
+    native: Native<core::Denoiser>,
+    frame_bytes: u32,
+    gpu: Option<String>,
+    gpu_reason: Option<String>,
+}
+
 #[napi]
 impl Denoiser {
     /// A denoise for frames of `width` x `height` pixels (even, at least 64). `settings` (from
     /// `Insta360File.denoiseSettings`) is the setting of Studio; without it, a fixed setting near Studio for a normal
     /// 8K video. `strength` multiplies the knee and the limit; the default is 1. `gpu` is as in `Insta360File.open`.
+    /// A sample has 8 bits, or with `tenBits` 10 bits in two bytes, the low byte first (`yuv420p10le`).
     #[napi(constructor)]
     pub fn new(
         env: Env,
@@ -657,8 +762,10 @@ impl Denoiser {
         strength: Option<f64>,
         settings: Option<DenoiseSettings>,
         #[napi(ts_arg_type = "'auto' | 'off'")] gpu: Option<String>,
+        ten_bits: Option<bool>,
     ) -> Result<Denoiser> {
-        let denoiser = CreateDenoiser::new(width, height, strength, settings, gpu).compute()?;
+        let denoiser =
+            CreateDenoiser::new(width, height, strength, settings, gpu, ten_bits).compute()?;
         Denoiser::of(env, denoiser)
     }
 
@@ -671,24 +778,23 @@ impl Denoiser {
         strength: Option<f64>,
         settings: Option<DenoiseSettings>,
         #[napi(ts_arg_type = "'auto' | 'off'")] gpu: Option<String>,
+        ten_bits: Option<bool>,
     ) -> AsyncTask<CreateDenoiser> {
-        AsyncTask::new(CreateDenoiser::new(width, height, strength, settings, gpu))
+        AsyncTask::new(CreateDenoiser::new(
+            width, height, strength, settings, gpu, ten_bits,
+        ))
     }
 
     fn of(env: Env, denoiser: core::Denoiser) -> Result<Denoiser> {
-        // napi-rs never frees the object of a class when the environment (a Worker) ended during the call. This call
-        // fails in that environment, thus the denoiser is freed here.
-        output_buffer(env, Vec::new())?;
         Ok(Denoiser {
             frame_bytes: denoiser.frame_bytes() as u32,
             gpu: denoiser.gpu().map(str::to_string),
             gpu_reason: denoiser.gpu_reason().map(str::to_string),
-            inner: Arc::new(Mutex::new(Some(denoiser))),
-            busy: Arc::new(AtomicBool::new(false)),
+            native: Native::new(env, "denoiser", denoiser)?,
         })
     }
 
-    /// The number of bytes of a frame: `width * height * 3 / 2`.
+    /// The number of bytes of a frame: `width * height * 3 / 2`, two times that for 10 bits.
     #[napi(getter)]
     pub fn frame_bytes(&self) -> u32 {
         self.frame_bytes
@@ -712,25 +818,18 @@ impl Denoiser {
     /// Await each call before the next: a call during another call is an error.
     /// Do not change or transfer `frame` until the promise is done: the denoiser reads it without a copy.
     #[napi(ts_return_type = "Promise<Buffer | null>")]
-    pub fn push(&self, env: Env, frame: JsBuffer) -> Result<AsyncTask<DenoiseStep>> {
-        // Before the input: an error must not leave a reference to the frame.
-        let busy = Busy::acquire(&self.busy, "denoiser")?;
-        Ok(AsyncTask::new(DenoiseStep {
-            denoiser: self.inner.clone(),
-            frame: Some(Input::new(env, frame)?),
-            _busy: busy,
-        }))
+    pub fn push(&self, env: Env, frame: JsBuffer) -> Result<AsyncTask<Step>> {
+        self.native.step(env, Some(frame), |denoiser, frame| {
+            denoiser.step(Some(frame))
+        })
     }
 
     /// Gives the next filtered frame after the last frame has been pushed, or null when there is none.
     /// Call it until it gives null. Await each call before the next.
     #[napi(ts_return_type = "Promise<Buffer | null>")]
-    pub fn finish(&self) -> Result<AsyncTask<DenoiseStep>> {
-        Ok(AsyncTask::new(DenoiseStep {
-            denoiser: self.inner.clone(),
-            frame: None,
-            _busy: Busy::acquire(&self.busy, "denoiser")?,
-        }))
+    pub fn finish(&self, env: Env) -> Result<AsyncTask<Step>> {
+        self.native
+            .step(env, None, |denoiser, _| denoiser.step(None))
     }
 
     /// Frees the frames and the GPU memory (hundreds of MB for an 8K video) without the garbage collector: it does not
@@ -738,63 +837,7 @@ impl Denoiser {
     /// return. A later `push` or `finish` is an error. A second `close` does nothing.
     #[napi]
     pub fn close(&self, env: Env) -> Result<()> {
-        let _busy = Busy::acquire(&self.busy, "denoiser")?;
-        let denoiser = self.inner.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if denoiser.is_some() {
-            env.spawn(FreeDenoiser(denoiser))?;
-        }
-        Ok(())
-    }
-}
-
-/// Frees a denoiser on the libuv thread pool: the release of a GPU can take 100 ms. The end of the process waits for
-/// this pool, but not for a thread of our own.
-struct FreeDenoiser(Option<core::Denoiser>);
-
-impl Task for FreeDenoiser {
-    type Output = ();
-    type JsValue = ();
-
-    fn compute(&mut self) -> Result<Self::Output> {
-        self.0 = None;
-        Ok(())
-    }
-
-    fn resolve(&mut self, _env: Env, _output: Self::Output) -> Result<Self::JsValue> {
-        Ok(())
-    }
-}
-
-pub struct DenoiseStep {
-    denoiser: Arc<Mutex<Option<core::Denoiser>>>,
-    /// The frame to push, or `None` for `finish`.
-    frame: Option<Input>,
-    _busy: Busy,
-}
-
-impl Task for DenoiseStep {
-    type Output = Option<Vec<u8>>;
-    type JsValue = Option<JsBuffer>;
-
-    fn compute(&mut self) -> Result<Self::Output> {
-        guarded(|| {
-            let mut denoiser = self.denoiser.lock().map_err(|_| {
-                Error::from_reason("internal error: the denoiser stopped after a panic")
-            })?;
-            denoiser
-                .as_mut()
-                .ok_or_else(|| Error::from_reason("invalid argument: the denoiser is closed"))?
-                .step(self.frame.as_ref().map(Input::bytes))
-                .map_err(to_js)
-        })
-    }
-
-    fn resolve(&mut self, env: Env, output: Self::Output) -> Result<Self::JsValue> {
-        output.map(|frame| output_buffer(env, frame)).transpose()
-    }
-
-    fn finally(&mut self, env: Env) -> Result<()> {
-        self.frame.as_mut().map_or(Ok(()), |frame| frame.free(env))
+        self.native.close(env)
     }
 }
 
@@ -802,10 +845,7 @@ impl Task for DenoiseStep {
 /// A frame is planar YUV 4:2:0: `width x height` samples of Y, then U, then V.
 #[napi]
 pub struct Defringer {
-    /// `None` after `close`.
-    inner: Arc<Mutex<Option<core::Defringer>>>,
-    /// See `Denoiser`.
-    busy: Arc<AtomicBool>,
+    native: Native<core::Defringer>,
     frame_bytes: u32,
 }
 
@@ -814,7 +854,7 @@ impl Defringer {
     /// A filter for frames of `width` x `height` pixels (even). A sample has 8 bits, or with `tenBits` 10 bits in two
     /// bytes, the low byte first (`yuv420p10le`).
     #[napi(constructor)]
-    pub fn new(width: u32, height: u32, ten_bits: Option<bool>) -> Result<Defringer> {
+    pub fn new(env: Env, width: u32, height: u32, ten_bits: Option<bool>) -> Result<Defringer> {
         guarded(|| {
             let filter = core::Defringer::new(width as usize, height as usize).map_err(to_js)?;
             let filter = if ten_bits == Some(true) {
@@ -824,8 +864,7 @@ impl Defringer {
             };
             Ok(Defringer {
                 frame_bytes: filter.frame_bytes() as u32,
-                inner: Arc::new(Mutex::new(Some(filter))),
-                busy: Arc::new(AtomicBool::new(false)),
+                native: Native::new(env, "fringe filter", filter)?,
             })
         })
     }
@@ -840,56 +879,340 @@ impl Defringer {
     /// Await each call before the next: a call during another call is an error.
     /// Do not change or transfer `frame` until the promise is done.
     #[napi(ts_return_type = "Promise<Buffer>")]
-    pub fn apply(&self, env: Env, frame: JsBuffer) -> Result<AsyncTask<DefringeStep>> {
-        // Before the input: an error must not leave a reference to the frame.
-        let busy = Busy::acquire(&self.busy, "fringe filter")?;
-        Ok(AsyncTask::new(DefringeStep {
-            filter: self.inner.clone(),
-            frame: Input::new(env, frame)?,
-            _busy: busy,
-        }))
+    pub fn apply(&self, env: Env, frame: JsBuffer) -> Result<AsyncTask<Step>> {
+        self.native.step(env, Some(frame), |filter, frame| {
+            let mut frame = frame.to_vec();
+            filter.apply(&mut frame)?;
+            Ok(Some(frame))
+        })
     }
 
     /// Frees the memory of the filter without the garbage collector. A later `apply` is an error. A second `close` does
     /// nothing.
     #[napi]
-    pub fn close(&self) -> Result<()> {
-        let _busy = Busy::acquire(&self.busy, "fringe filter")?;
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).take();
-        Ok(())
+    pub fn close(&self, env: Env) -> Result<()> {
+        self.native.close(env)
     }
 }
 
-pub struct DefringeStep {
-    filter: Arc<Mutex<Option<core::Defringer>>>,
-    frame: Input,
-    _busy: Busy,
+/// A file of a recording. The camera splits a long recording into more files.
+#[napi(object)]
+#[derive(Clone)]
+pub struct RecordingPart {
+    /// The .insv or .lrv file. When each lens has its own file (X3, ONE X2, ONE X): the `_00_` file.
+    pub path: String,
+    /// The number of frames of the video stream, for example `nb_frames` of ffprobe. For two streams, the smaller number.
+    pub frame_count: u32,
+    /// The `_10_` file with lens 1, when each lens has its own file.
+    pub second_lens: Option<String>,
 }
 
-impl Task for DefringeStep {
-    type Output = Vec<u8>;
-    type JsValue = JsBuffer;
+/// The options of `Recording.open`. The default is that of Insta360 Studio.
+#[napi(object)]
+#[derive(Default)]
+pub struct RecordingOptions {
+    /// `'lock'`: a level horizon and a fixed view direction. `'follow'`: a level horizon, and the view turns with the
+    /// camera. `'off'`: the video turns and tilts with the camera. The default is `'follow'` for a TimeShift, else `'lock'`.
+    #[napi(ts_type = "'lock' | 'follow' | 'off'")]
+    pub stabilization: Option<String>,
+    /// Corrects the rolling shutter (the default is `true`).
+    pub rolling_shutter: Option<bool>,
+    /// The time range in seconds. The first frame is at 0.
+    pub start: Option<f64>,
+    pub end: Option<f64>,
+    /// Cuts an end without a time as Studio: the trim that the camera wrote, and the part of a Bullet Time clip where
+    /// the camera turns (the default is `true`).
+    pub camera_trim: Option<bool>,
+    /// The rotations of the Bullet Time view: the centre of the picture looks along the stick. Only for a Bullet Time
+    /// clip. Use it with `seamFlow: false`.
+    pub bullet_time_view: Option<bool>,
+}
 
-    fn compute(&mut self) -> Result<Self::Output> {
-        guarded(|| {
-            let mut filter = self.filter.lock().map_err(|_| {
-                Error::from_reason("internal error: the fringe filter stopped after a panic")
-            })?;
-            let filter = filter.as_mut().ok_or_else(|| {
-                Error::from_reason("invalid argument: the fringe filter is closed")
-            })?;
-            let mut frame = self.frame.bytes().to_vec();
-            filter.apply(&mut frame).map_err(to_js)?;
-            Ok(frame)
+/// The options of `Recording.videoStitcher`. The default is that of the CLI without denoise.
+#[napi(object)]
+#[derive(Default)]
+pub struct VideoStitcherOptions {
+    /// The width of the output, a multiple of 4. The default is two times the size of the lens streams.
+    pub width: Option<u32>,
+    /// The size of the lens pictures, when you scale them before the stitch.
+    pub scaled_lens_size: Option<u32>,
+    /// The file is a small copy of the camera (.lrv).
+    pub small_copy: Option<bool>,
+    /// A sample has 10 bits in two bytes, the low byte first (`yuv420p10le`).
+    pub ten_bits: Option<bool>,
+    /// Aligns the two lenses at the seam (the default is `true`).
+    pub seam_flow: Option<bool>,
+    /// Matches the colours of the two lenses at the seam (the default is `true`).
+    pub color_fusion: Option<bool>,
+    /// Makes the seam flow with a neural network: `'builtin'` is that of this library, another value is the path of an
+    /// ONNX file. Without it, the seam flow is the DIS flow. It has no effect with `seamFlow: false`.
+    pub seam_model: Option<String>,
+    /// Mixes the flow of `seamModel` with the DIS flow.
+    pub seam_mix: Option<bool>,
+    /// As in `Insta360File.open`.
+    #[napi(ts_type = "'auto' | 'off'")]
+    pub gpu: Option<String>,
+}
+
+/// The camera data of a video recording of one or more files: the frames that Insta360 Studio keeps, and the rotation
+/// of each one. Output frame n is at the time n / fps. A frame that the camera did not write repeats the frame before
+/// it, as the filter `fps` of ffmpeg does.
+#[napi]
+pub struct Recording {
+    stitcher: Arc<core::Stitcher>,
+    rotations: Arc<[core::FrameRotation]>,
+    /// The number of output frames of the whole recording.
+    #[napi(readonly)]
+    pub frame_count: u32,
+    /// The number of output frames of each file.
+    #[napi(readonly)]
+    pub part_frames: Vec<u32>,
+    /// Is `false` if the frame times in the files are not usable. Each frame of the files is then one output frame: do
+    /// not use the filter `fps` of ffmpeg.
+    #[napi(readonly)]
+    pub file_times: bool,
+    /// The first output frame of the range. Give the video stitcher the `count` frames from this frame.
+    #[napi(readonly)]
+    pub first: u32,
+    /// The number of frames of the range.
+    #[napi(readonly)]
+    pub count: u32,
+    /// Is `true` if the range goes to the end of the recording, and no option or cut asked for its end.
+    #[napi(readonly)]
+    pub to_end: bool,
+    bullet_time_cut: Option<(u32, u32)>,
+    /// What is not as usual with this recording, for the user.
+    #[napi(readonly)]
+    pub notes: Vec<String>,
+}
+
+#[napi]
+impl Recording {
+    /// Reads the frame times and the motion data of the files, on the libuv thread pool. `fps` is the frame rate of the
+    /// video streams.
+    #[napi(ts_return_type = "Promise<Recording>")]
+    pub fn open(
+        parts: Vec<RecordingPart>,
+        fps: f64,
+        options: Option<RecordingOptions>,
+    ) -> AsyncTask<OpenRecording> {
+        AsyncTask::new(OpenRecording {
+            parts,
+            fps,
+            options: options.unwrap_or_default(),
         })
     }
 
-    fn resolve(&mut self, env: Env, output: Self::Output) -> Result<Self::JsValue> {
-        output_buffer(env, output)
+    /// The first and the last frame of the cut of a Bullet Time clip, or null.
+    #[napi(getter)]
+    pub fn bullet_time_cut(&self) -> Option<Vec<u32>> {
+        self.bullet_time_cut.map(|(first, last)| vec![first, last])
     }
 
-    fn finally(&mut self, env: Env) -> Result<()> {
-        self.frame.free(env)
+    /// The row at which a lens stream of `lensWidth` x `lensHeight` goes in a square of `lensWidth` x `lensWidth`, or
+    /// null for a square stream. Bullet Time has streams with half the height: pad each one with the filter `pad` of
+    /// ffmpeg before the stitch.
+    #[napi]
+    pub fn band_offset(&self, lens_width: u32, lens_height: u32) -> Result<Option<u32>> {
+        let trailer = &self.stitcher.trailer;
+        core::band_offset(trailer, lens_width as usize, lens_height as usize)
+            .map(|row| row.map(|row| row as u32))
+            .map_err(to_js)
+    }
+
+    /// Makes a stitcher for the frames of the range. `lensSize` is the size of the lens streams in the file. The start
+    /// of the GPU can take seconds; it runs on the libuv thread pool.
+    #[napi(ts_return_type = "Promise<VideoStitcher>")]
+    pub fn video_stitcher(
+        &self,
+        lens_size: u32,
+        options: Option<VideoStitcherOptions>,
+    ) -> AsyncTask<CreateVideoStitcher> {
+        AsyncTask::new(CreateVideoStitcher {
+            stitcher: self.stitcher.clone(),
+            rotations: self.rotations.clone(),
+            lens_size,
+            options: options.unwrap_or_default(),
+        })
+    }
+}
+
+pub struct OpenRecording {
+    parts: Vec<RecordingPart>,
+    fps: f64,
+    options: RecordingOptions,
+}
+
+impl Task for OpenRecording {
+    type Output = core::Recording;
+    type JsValue = Recording;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        guarded(|| {
+            let given = &self.options;
+            let mode = given.stabilization.as_deref().map(str::parse).transpose();
+            let options = core::RecordingOptions {
+                stabilization: mode.map_err(to_js)?,
+                rolling_shutter: given.rolling_shutter.unwrap_or(true),
+                start: given.start,
+                end: given.end,
+                camera_trim: given.camera_trim.unwrap_or(true),
+                bullet_time_view: given.bullet_time_view.unwrap_or(false),
+            };
+            let open = |part: &RecordingPart| {
+                let second_lens = part.second_lens.as_ref();
+                core::RecordingPart::open(&part.path, second_lens, part.frame_count as usize)
+            };
+            let parts: core::Result<Vec<_>> = self.parts.iter().map(open).collect();
+            core::Recording::open(&mut parts.map_err(to_js)?, self.fps, &options).map_err(to_js)
+        })
+    }
+
+    fn resolve(&mut self, env: Env, recording: Self::Output) -> Result<Self::JsValue> {
+        // An error in a Worker that ended, see `Native::new`: the rotations can have 90 MB for each hour.
+        output_buffer(env, Vec::new())?;
+        let count = |frames: usize| frames as u32;
+        Ok(Recording {
+            frame_count: count(recording.frame_count),
+            part_frames: recording.part_frames.into_iter().map(count).collect(),
+            file_times: recording.file_times,
+            first: count(recording.first),
+            count: count(recording.rotations.len()),
+            to_end: recording.to_end,
+            bullet_time_cut: (recording.bullet_time_cut)
+                .map(|(first, last)| (count(first), count(last))),
+            notes: recording.notes,
+            stitcher: Arc::new(recording.stitcher),
+            rotations: recording.rotations.into(),
+        })
+    }
+}
+
+pub struct CreateVideoStitcher {
+    stitcher: Arc<core::Stitcher>,
+    rotations: Arc<[core::FrameRotation]>,
+    lens_size: u32,
+    options: VideoStitcherOptions,
+}
+
+impl Task for CreateVideoStitcher {
+    type Output = core::VideoStitcher;
+    type JsValue = VideoStitcher;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        guarded(|| {
+            let given = &self.options;
+            let options = core::VideoStitcherOptions {
+                seam_flow: given.seam_flow.unwrap_or(true),
+                color_fusion: given.color_fusion.unwrap_or(true),
+                gpu: gpu_mode(given.gpu.as_deref())?,
+            };
+            let seam_model = given.seam_model.as_ref().map(core::SeamModel::named);
+            let frames = core::FrameOptions {
+                width: given.width.map(|width| width as usize),
+                scaled_lens_size: given.scaled_lens_size.map(|size| size as usize),
+                small_copy: given.small_copy.unwrap_or(false),
+                ten_bits: given.ten_bits.unwrap_or(false),
+                seam_model: seam_model.transpose().map_err(to_js)?,
+                seam_mix: given.seam_mix.unwrap_or(false),
+            };
+            let frames = self
+                .stitcher
+                .frame_stitcher_with(self.lens_size as usize, &frames)
+                .map_err(to_js)?;
+            let rotations = self.rotations.clone();
+            Ok(core::VideoStitcher::new(frames, rotations, &options))
+        })
+    }
+
+    fn resolve(&mut self, env: Env, video: Self::Output) -> Result<Self::JsValue> {
+        let frames = video.frames();
+        Ok(VideoStitcher {
+            width: frames.width() as u32,
+            height: frames.height() as u32,
+            input_frame_bytes: frames.input_frame_bytes() as u32,
+            output_frame_bytes: frames.output_frame_bytes() as u32,
+            gpu: video.gpu().map(str::to_string),
+            gpu_reason: video.gpu_reason().map(str::to_string),
+            native: Native::new(env, "video stitcher", video)?,
+        })
+    }
+}
+
+/// Stitches the frames of a video, from `Recording.videoStitcher`. Push the decoded frames in order and take the
+/// stitched frames in the same order. An input frame is planar YUV 4:2:0 in full range, with the two lens pictures
+/// stacked (lens 0 on top): the samples of Y, then U, then V. An output frame has the same form.
+#[napi]
+pub struct VideoStitcher {
+    native: Native<core::VideoStitcher>,
+    /// The size of an output frame.
+    #[napi(readonly)]
+    pub width: u32,
+    #[napi(readonly)]
+    pub height: u32,
+    /// The number of bytes of an input frame.
+    #[napi(readonly)]
+    pub input_frame_bytes: u32,
+    /// The number of bytes of an output frame.
+    #[napi(readonly)]
+    pub output_frame_bytes: u32,
+    gpu: Option<String>,
+    gpu_reason: Option<String>,
+}
+
+#[napi]
+impl VideoStitcher {
+    /// The name of the GPU that stitches the frames, or null when the processor stitches them.
+    #[napi(getter)]
+    pub fn gpu(&self) -> Option<String> {
+        self.gpu.clone()
+    }
+
+    /// Why the processor stitches the frames, or null when a GPU stitches them.
+    #[napi(getter)]
+    pub fn gpu_reason(&self) -> Option<String> {
+        self.gpu_reason.clone()
+    }
+
+    /// Adds the next frame. The promise gives the next stitched frame when one is ready, else null: the first one comes
+    /// with the third frame, or one frame later on the GPU. Await each call before the next: a call during another call
+    /// is an error. Do not change or transfer `frame` until the promise is done.
+    #[napi(ts_return_type = "Promise<Buffer | null>")]
+    pub fn push(&self, env: Env, frame: JsBuffer) -> Result<AsyncTask<Step>> {
+        self.native
+            .step(env, Some(frame), |video, frame| video.push(frame.to_vec()))
+    }
+
+    /// Gives the next stitched frame after the last frame has been pushed, or null when there is none.
+    /// Call it until it gives null. Await each call before the next.
+    #[napi(ts_return_type = "Promise<Buffer | null>")]
+    pub fn finish(&self, env: Env) -> Result<AsyncTask<Step>> {
+        self.native.step(env, None, |video, _| video.finish())
+    }
+
+    /// Stitches frame `n` of the range at once, for a jump. It does not change the sequence of `push`. The seam can be a
+    /// little different, because the seam flow does not use the frames near it.
+    /// Do not change or transfer `frame` until the promise is done.
+    #[napi(ts_return_type = "Promise<Buffer>")]
+    pub fn frame(&self, env: Env, n: u32, frame: JsBuffer) -> Result<AsyncTask<Step>> {
+        self.native.step(env, Some(frame), move |video, frame| {
+            video.frame(n as usize, frame).map(Some)
+        })
+    }
+
+    /// Starts the sequence again: the next `push` is frame `n` of the range. The frames that did not come out are lost.
+    #[napi(ts_return_type = "Promise<void>")]
+    pub fn seek(&self, env: Env, n: u32) -> Result<AsyncTask<Step>> {
+        self.native.step(env, None, move |video, _| {
+            video.seek(n as usize);
+            Ok(None)
+        })
+    }
+
+    /// Frees the frames and the GPU memory without the garbage collector, as `Denoiser.close`.
+    #[napi]
+    pub fn close(&self, env: Env) -> Result<()> {
+        self.native.close(env)
     }
 }
 

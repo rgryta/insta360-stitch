@@ -1,8 +1,9 @@
 """Makes synthetic_x5.insp: a 64x32 JPEG with an X5 trailer (calibration, IMU and a 2x2 preview).
 It also makes synthetic_pure_video.insp: the same file with ExtraMetadata field 26 (sub media type 20, PUREVIDEO),
 synthetic_iso400.insp: the same file with ExtraMetadata field 109 (its field 3 is the ISO that was set by hand: 400),
-and synthetic_marks.insp: the same file as a TimeShift recording with two highlight marks, a GPS track and the flag for
-the fringe filter.
+synthetic_marks.insp: the same file as a TimeShift recording with two highlight marks, a GPS track and the flag for
+the fringe filter, and synthetic_video.insv: the same file with the motion data of a camera that turns, for 0.3 s from its
+first frame at 1 s. The test `the_frames_of_the_bindings_are_those_of_the_library` makes synthetic_video.yuv from it.
 
 It contains no image or motion data from a camera. The calibration string is from a real X5. Run it with: uv run --no-project --with pillow python make_synthetic_x5.py
 """
@@ -49,7 +50,7 @@ def gps(time, latitude, longitude, altitude):
     return struct.pack("<QHcdcdcddd", time, 0, b"A", latitude, b"S", longitude, b"E", 0, 0, altitude)
 
 
-def write(name, extra_metadata=b"", extra_records=b""):
+def write(name, extra_metadata=b"", extra_records=b"", imu=imu):
     metadata = field(5, OFFSET) + field(7, 20260821105307) + extra_metadata
     trailer = bytearray(extra_records + record(0x200, preview) + record(0x300, imu) + record(0x101, metadata) + bytes(72))
     struct.pack_into("<I", trailer, len(trailer) - 78 + 38, len(trailer))
@@ -69,4 +70,10 @@ write(
     field(26, field(1, 9)) + field(24, 1_000_000) + field(36, 1_787_280_787_000) + field(156, 2),
     record(0xA00, struct.pack("<BIqq", 1, 2, 1_500_000, 4_033_333))
     + record(0x700, b"".join(gps(1_787_280_785 + i, 33.5 + i / 1024, 151.25, 12.5 + i) for i in range(5))),
+)
+turning = [(32768, 32768, 32768 - 1024, 32768 + 5 * i, 32768, 32768 + 20 * i) for i in range(300)]
+write(
+    "synthetic_video.insv",
+    field(24, 1_000_000),
+    imu=b"".join(struct.pack("<Q6H", 1_000_000 + i * 1000, *sample) for i, sample in enumerate(turning)),
 )

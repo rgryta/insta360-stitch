@@ -5,7 +5,7 @@
 use std::io::BufReader;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use ::insta360_stitch as core;
 use pyo3::buffer::PyBuffer;
@@ -552,40 +552,85 @@ impl Insta360File {
 /// after the other.
 struct Busy(Arc<AtomicBool>);
 
-impl Busy {
-    fn acquire(flag: &Arc<AtomicBool>, filter: &str) -> PyResult<Busy> {
-        if flag.swap(true, Ordering::AcqRel) {
-            return Err(PyValueError::new_err(format!(
-                "the previous call of the {filter} has not finished; await each call"
-            )));
-        }
-        Ok(Busy(flag.clone()))
-    }
-}
-
 impl Drop for Busy {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
     }
 }
 
-/// Pushes `frame` (or finishes, for `None`). Gives the filtered frame if one is ready.
-fn denoise_step(
-    denoiser: &Mutex<core::Denoiser>,
-    frame: Option<&[u8]>,
-) -> core::Result<Option<Vec<u8>>> {
-    let mut denoiser = denoiser.lock().map_err(|_| {
-        core::Error::InvalidArgument("the denoiser stopped after an internal error".into())
-    })?;
-    denoiser.step(frame)
+/// The object of the library in a class that takes frames.
+struct Native<T> {
+    inner: Arc<Mutex<T>>,
+    busy: Arc<AtomicBool>,
+    /// For the errors.
+    name: &'static str,
+}
+
+impl<T: Send + 'static> Native<T> {
+    fn new(name: &'static str, inner: T) -> Self {
+        Native {
+            inner: Arc::new(Mutex::new(inner)),
+            busy: Arc::new(AtomicBool::new(false)),
+            name,
+        }
+    }
+
+    fn acquire(&self) -> PyResult<Busy> {
+        if self.busy.swap(true, Ordering::AcqRel) {
+            return Err(PyValueError::new_err(format!(
+                "the previous call of the {} has not finished; await each call",
+                self.name
+            )));
+        }
+        Ok(Busy(self.busy.clone()))
+    }
+
+    /// Runs `work` with the bytes of `frame` (no bytes without a frame), without the GIL.
+    fn step<'py>(
+        &self,
+        py: Python<'py>,
+        frame: Option<PyBuffer<u8>>,
+        work: impl FnOnce(&mut T, &[u8]) -> core::Result<Option<Vec<u8>>> + Send,
+    ) -> PyResult<Option<Bound<'py, PyBytes>>> {
+        frame.iter().try_for_each(check_contiguous)?;
+        let _busy = self.acquire()?;
+        let frame = frame.as_ref().map_or(&[][..], bytes_of);
+        let out = py.detach(|| guarded(|| work(&mut *locked(&self.inner, self.name)?, frame)))?;
+        Ok(out.map(|out| PyBytes::new(py, &out)))
+    }
+
+    /// The async form of `step`.
+    async fn step_async(
+        &self,
+        frame: Option<PyBuffer<u8>>,
+        work: impl FnOnce(&mut T, &[u8]) -> core::Result<Option<Vec<u8>>> + Send + 'static,
+    ) -> PyResult<Option<Py<PyBytes>>> {
+        frame.iter().try_for_each(check_contiguous)?;
+        let busy = self.acquire()?;
+        let (inner, name) = (Arc::clone(&self.inner), self.name);
+        let out = on_worker(move || {
+            let _busy = busy;
+            let bytes = frame.as_ref().map_or(&[][..], bytes_of);
+            work(&mut *locked(&inner, name)?, bytes)
+        })
+        .await?;
+        Ok(Python::attach(|py| {
+            out.map(|out| PyBytes::new(py, &out).unbind())
+        }))
+    }
+}
+
+fn locked<'a, T>(inner: &'a Mutex<T>, name: &str) -> core::Result<MutexGuard<'a, T>> {
+    inner.lock().map_err(|_| {
+        core::Error::InvalidArgument(format!("the {name} stopped after an internal error"))
+    })
 }
 
 /// The block denoise of a stitched video. Push the frames in order and take the filtered frames in the same order.
-/// A frame is planar YUV 4:2:0 with 8 bit samples: ``width x height`` bytes of Y, then U, then V.
+/// A frame is planar YUV 4:2:0: ``width x height`` samples of Y, then U, then V.
 #[pyclass(frozen, module = "insta360_stitch")]
 struct Denoiser {
-    inner: Arc<Mutex<core::Denoiser>>,
-    busy: Arc<AtomicBool>,
+    native: Native<core::Denoiser>,
     frame_bytes: usize,
     gpu: Option<String>,
     gpu_reason: Option<String>,
@@ -595,9 +640,11 @@ struct Denoiser {
 impl Denoiser {
     /// A denoise for frames of ``width`` x ``height`` pixels (even, at least 64). ``strength`` multiplies the knee and
     /// the limit of the filter. ``settings`` (from ``Insta360File.denoise_settings``) is the setting of Studio;
-    /// without it, a fixed setting near Studio for a normal 8K video.
+    /// without it, a fixed setting near Studio for a normal 8K video. A sample has 8 bits, or with ``ten_bits`` 10 bits
+    /// in two bytes, the low byte first (``yuv420p10le``).
     #[new]
-    #[pyo3(signature = (width, height, strength = 1.0, settings = None, *, gpu = "auto"))]
+    #[pyo3(signature = (width, height, strength = 1.0, settings = None, *, gpu = "auto", ten_bits = false))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         width: usize,
@@ -605,23 +652,25 @@ impl Denoiser {
         strength: f32,
         settings: Option<(f32, i32)>,
         gpu: &str,
+        ten_bits: bool,
     ) -> PyResult<Self> {
         let settings = settings.map(|(knee, limit)| core::DenoiseSettings { knee, limit });
         let gpu = gpu_mode(gpu)?;
+        let make = match ten_bits {
+            true => core::Denoiser::with_ten_bits,
+            false => core::Denoiser::with_gpu,
+        };
         // The start of the GPU can take seconds: other threads run meanwhile.
-        let denoiser = py.detach(|| {
-            guarded(|| core::Denoiser::with_gpu(width, height, strength, settings, gpu))
-        })?;
+        let denoiser = py.detach(|| guarded(|| make(width, height, strength, settings, gpu)))?;
         Ok(Denoiser {
             frame_bytes: denoiser.frame_bytes(),
             gpu: denoiser.gpu().map(str::to_string),
             gpu_reason: denoiser.gpu_reason().map(str::to_string),
-            inner: Arc::new(Mutex::new(denoiser)),
-            busy: Arc::new(AtomicBool::new(false)),
+            native: Native::new("denoiser", denoiser),
         })
     }
 
-    /// The number of bytes of a frame: ``width * height * 3 // 2``.
+    /// The number of bytes of a frame: ``width * height * 3 // 2``, two times that for 10 bits.
     #[getter]
     fn frame_bytes(&self) -> usize {
         self.frame_bytes
@@ -646,69 +695,47 @@ impl Denoiser {
         py: Python<'py>,
         frame: PyBuffer<u8>,
     ) -> PyResult<Option<Bound<'py, PyBytes>>> {
-        check_contiguous(&frame)?;
-        let _busy = Busy::acquire(&self.busy, "denoiser")?;
-        let frame = bytes_of(&frame);
-        let out = py.detach(|| guarded(|| denoise_step(&self.inner, Some(frame))))?;
-        Ok(out.map(|out| PyBytes::new(py, &out)))
+        self.native.step(py, Some(frame), |denoiser, frame| {
+            denoiser.step(Some(frame))
+        })
     }
 
     /// The async form of ``push``. The event loop does not wait while the frame is filtered. At the end, the copy of
     /// the frame into Python stops it (approximately 17 ms for a frame of 7680 x 3840).
     /// Await each call before the next: a call during another call raises ``ValueError``.
     async fn push_async(&self, frame: PyBuffer<u8>) -> PyResult<Option<Py<PyBytes>>> {
-        check_contiguous(&frame)?;
-        let busy = Busy::acquire(&self.busy, "denoiser")?;
-        let inner = Arc::clone(&self.inner);
-        let out = on_worker(move || {
-            let _busy = busy;
-            denoise_step(&inner, Some(bytes_of(&frame)))
-        })
-        .await?;
-        Ok(Python::attach(|py| {
-            out.map(|out| PyBytes::new(py, &out).unbind())
-        }))
+        self.native
+            .step_async(Some(frame), |denoiser, frame| denoiser.step(Some(frame)))
+            .await
     }
 
     /// Gives the next filtered frame after the last frame has been pushed, or ``None`` when there is none.
     /// Call it until it gives ``None``. It releases the GIL.
     fn finish<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyBytes>>> {
-        let _busy = Busy::acquire(&self.busy, "denoiser")?;
-        let out = py.detach(|| guarded(|| denoise_step(&self.inner, None)))?;
-        Ok(out.map(|out| PyBytes::new(py, &out)))
+        self.native
+            .step(py, None, |denoiser, _| denoiser.step(None))
     }
 
     /// The async form of ``finish``. See ``push_async`` for the copy at the end.
     async fn finish_async(&self) -> PyResult<Option<Py<PyBytes>>> {
-        let busy = Busy::acquire(&self.busy, "denoiser")?;
-        let inner = Arc::clone(&self.inner);
-        let out = on_worker(move || {
-            let _busy = busy;
-            denoise_step(&inner, None)
-        })
-        .await?;
-        Ok(Python::attach(|py| {
-            out.map(|out| PyBytes::new(py, &out).unbind())
-        }))
+        self.native
+            .step_async(None, |denoiser, _| denoiser.step(None))
+            .await
     }
 }
 
 /// Filters a copy of `frame`.
-fn defringed(filter: &Mutex<core::Defringer>, frame: &[u8]) -> core::Result<Vec<u8>> {
-    let mut filter = filter.lock().map_err(|_| {
-        core::Error::InvalidArgument("the fringe filter stopped after an internal error".into())
-    })?;
+fn defringed(filter: &mut core::Defringer, frame: &[u8]) -> core::Result<Option<Vec<u8>>> {
     let mut frame = frame.to_vec();
     filter.apply(&mut frame)?;
-    Ok(frame)
+    Ok(Some(frame))
 }
 
 /// The filter for the purple fringes of a stitched video. Give it the frames in order, after the denoise.
 /// A frame is planar YUV 4:2:0: ``width x height`` samples of Y, then U, then V.
 #[pyclass(frozen, module = "insta360_stitch")]
 struct Defringer {
-    inner: Arc<Mutex<core::Defringer>>,
-    busy: Arc<AtomicBool>,
+    native: Native<core::Defringer>,
     frame_bytes: usize,
 }
 
@@ -727,8 +754,7 @@ impl Defringer {
         };
         Ok(Defringer {
             frame_bytes: filter.frame_bytes(),
-            inner: Arc::new(Mutex::new(filter)),
-            busy: Arc::new(AtomicBool::new(false)),
+            native: Native::new("fringe filter", filter),
         })
     }
 
@@ -739,26 +765,300 @@ impl Defringer {
     }
 
     /// Gives the next frame without its purple fringes. Only the colour (U and V) changes. It releases the GIL.
-    fn apply<'py>(&self, py: Python<'py>, frame: PyBuffer<u8>) -> PyResult<Bound<'py, PyBytes>> {
-        check_contiguous(&frame)?;
-        let _busy = Busy::acquire(&self.busy, "fringe filter")?;
-        let frame = bytes_of(&frame);
-        let out = py.detach(|| guarded(|| defringed(&self.inner, frame)))?;
-        Ok(PyBytes::new(py, &out))
+    fn apply<'py>(
+        &self,
+        py: Python<'py>,
+        frame: PyBuffer<u8>,
+    ) -> PyResult<Option<Bound<'py, PyBytes>>> {
+        self.native.step(py, Some(frame), defringed)
     }
 
     /// The async form of ``apply``. See ``Denoiser.push_async`` for the copy at the end.
     /// Await each call before the next: a call during another call raises ``ValueError``.
-    async fn apply_async(&self, frame: PyBuffer<u8>) -> PyResult<Py<PyBytes>> {
-        check_contiguous(&frame)?;
-        let busy = Busy::acquire(&self.busy, "fringe filter")?;
-        let inner = Arc::clone(&self.inner);
-        let out = on_worker(move || {
-            let _busy = busy;
-            defringed(&inner, bytes_of(&frame))
+    async fn apply_async(&self, frame: PyBuffer<u8>) -> PyResult<Option<Py<PyBytes>>> {
+        self.native.step_async(Some(frame), defringed).await
+    }
+}
+
+/// A file of a recording: its path and its number of frames, and the file with lens 1 when each lens has its own file.
+#[derive(FromPyObject)]
+enum Part {
+    One((PathBuf, usize)),
+    Two((PathBuf, usize, PathBuf)),
+}
+
+/// The camera data of a video recording of one or more files: the frames that Insta360 Studio keeps, and the rotation
+/// of each one.
+#[pyclass(frozen, module = "insta360_stitch")]
+struct Recording {
+    stitcher: Arc<core::Stitcher>,
+    rotations: Arc<[core::FrameRotation]>,
+    /// The number of output frames of the whole recording.
+    #[pyo3(get)]
+    frame_count: usize,
+    /// The number of output frames of each file.
+    #[pyo3(get)]
+    part_frames: Vec<usize>,
+    /// Is ``False`` if the frame times in the files are not usable. Each frame of the files is then one output frame.
+    #[pyo3(get)]
+    file_times: bool,
+    /// The first output frame of the range.
+    #[pyo3(get)]
+    first: usize,
+    /// The number of frames of the range.
+    #[pyo3(get)]
+    count: usize,
+    /// Is ``True`` if the range goes to the end of the recording, and no option or cut asked for its end.
+    #[pyo3(get)]
+    to_end: bool,
+    /// The first and the last frame of the cut of a Bullet Time clip, or ``None``.
+    #[pyo3(get)]
+    bullet_time_cut: Option<(usize, usize)>,
+    /// What is not as usual with this recording, for the user.
+    #[pyo3(get)]
+    notes: Vec<String>,
+}
+
+impl Recording {
+    fn read(parts: Vec<Part>, fps: f64, options: &core::RecordingOptions) -> core::Result<Self> {
+        let open = |part| match part {
+            Part::One((path, frames)) => core::RecordingPart::open(path, None::<PathBuf>, frames),
+            Part::Two((path, frames, second_lens)) => {
+                core::RecordingPart::open(path, Some(second_lens), frames)
+            }
+        };
+        let mut parts = parts
+            .into_iter()
+            .map(open)
+            .collect::<core::Result<Vec<_>>>()?;
+        let recording = core::Recording::open(&mut parts, fps, options)?;
+        Ok(Recording {
+            frame_count: recording.frame_count,
+            part_frames: recording.part_frames,
+            file_times: recording.file_times,
+            first: recording.first,
+            count: recording.rotations.len(),
+            to_end: recording.to_end,
+            bullet_time_cut: recording.bullet_time_cut,
+            notes: recording.notes,
+            stitcher: Arc::new(recording.stitcher),
+            rotations: recording.rotations.into(),
         })
-        .await?;
-        Ok(Python::attach(|py| PyBytes::new(py, &out).unbind()))
+    }
+}
+
+fn recording_options(
+    stabilization: Option<&str>,
+    rolling_shutter: bool,
+    start: Option<f64>,
+    end: Option<f64>,
+    camera_trim: bool,
+    bullet_time_view: bool,
+) -> PyResult<core::RecordingOptions> {
+    Ok(core::RecordingOptions {
+        stabilization: stabilization.map(str::parse).transpose().map_err(to_py)?,
+        rolling_shutter,
+        start,
+        end,
+        camera_trim,
+        bullet_time_view,
+    })
+}
+
+#[pymethods]
+impl Recording {
+    /// Reads the frame times and the motion data of the files. ``fps`` is the frame rate of the video streams. It
+    /// releases the GIL.
+    #[new]
+    #[pyo3(signature = (parts, fps, *, stabilization = None, rolling_shutter = true, start = None, end = None, camera_trim = true, bullet_time_view = false))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        py: Python<'_>,
+        parts: Vec<Part>,
+        fps: f64,
+        stabilization: Option<&str>,
+        rolling_shutter: bool,
+        start: Option<f64>,
+        end: Option<f64>,
+        camera_trim: bool,
+        bullet_time_view: bool,
+    ) -> PyResult<Self> {
+        let options = recording_options(
+            stabilization,
+            rolling_shutter,
+            start,
+            end,
+            camera_trim,
+            bullet_time_view,
+        )?;
+        py.detach(|| guarded(|| Recording::read(parts, fps, &options)))
+    }
+
+    /// The async form of the constructor. The event loop does not wait while the files are read.
+    #[staticmethod]
+    #[pyo3(signature = (parts, fps, *, stabilization = None, rolling_shutter = true, start = None, end = None, camera_trim = true, bullet_time_view = false))]
+    #[allow(clippy::too_many_arguments)]
+    async fn open_async(
+        parts: Vec<Part>,
+        fps: f64,
+        stabilization: Option<String>,
+        rolling_shutter: bool,
+        start: Option<f64>,
+        end: Option<f64>,
+        camera_trim: bool,
+        bullet_time_view: bool,
+    ) -> PyResult<Recording> {
+        let options = recording_options(
+            stabilization.as_deref(),
+            rolling_shutter,
+            start,
+            end,
+            camera_trim,
+            bullet_time_view,
+        )?;
+        on_worker(move || Recording::read(parts, fps, &options)).await
+    }
+
+    /// The row at which a lens stream of ``lens_width`` x ``lens_height`` goes in a square of ``lens_width`` x
+    /// ``lens_width``, or ``None`` for a square stream.
+    fn band_offset(&self, lens_width: usize, lens_height: usize) -> PyResult<Option<usize>> {
+        core::band_offset(&self.stitcher.trailer, lens_width, lens_height).map_err(to_py)
+    }
+}
+
+/// Stitches the frames of a video. Push the decoded frames in order and take the stitched frames in the same order.
+#[pyclass(frozen, module = "insta360_stitch")]
+struct VideoStitcher {
+    native: Native<core::VideoStitcher>,
+    /// The size of an output frame.
+    #[pyo3(get)]
+    width: usize,
+    #[pyo3(get)]
+    height: usize,
+    /// The number of bytes of an input frame.
+    #[pyo3(get)]
+    input_frame_bytes: usize,
+    /// The number of bytes of an output frame.
+    #[pyo3(get)]
+    output_frame_bytes: usize,
+    /// The name of the GPU that stitches the frames, or ``None`` when the processor stitches them.
+    #[pyo3(get)]
+    gpu: Option<String>,
+    /// Why the processor stitches the frames, or ``None`` when a GPU stitches them.
+    #[pyo3(get)]
+    gpu_reason: Option<String>,
+}
+
+#[pymethods]
+impl VideoStitcher {
+    /// A stitcher for the frames of the range of ``recording``. ``lens_size`` is the size of the lens streams in the
+    /// file. The start of the GPU can take seconds; it releases the GIL.
+    #[new]
+    #[pyo3(signature = (recording, lens_size, *, width = None, scaled_lens_size = None, small_copy = false, ten_bits = false, seam_flow = true, color_fusion = true, seam_model = None, seam_mix = false, gpu = "auto"))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        py: Python<'_>,
+        recording: &Recording,
+        lens_size: usize,
+        width: Option<usize>,
+        scaled_lens_size: Option<usize>,
+        small_copy: bool,
+        ten_bits: bool,
+        seam_flow: bool,
+        color_fusion: bool,
+        seam_model: Option<PathBuf>,
+        seam_mix: bool,
+        gpu: &str,
+    ) -> PyResult<Self> {
+        let options = core::VideoStitcherOptions {
+            seam_flow,
+            color_fusion,
+            gpu: gpu_mode(gpu)?,
+        };
+        let video = py.detach(|| {
+            guarded(|| {
+                let frames = core::FrameOptions {
+                    width,
+                    scaled_lens_size,
+                    small_copy,
+                    ten_bits,
+                    seam_model: seam_model.map(core::SeamModel::named).transpose()?,
+                    seam_mix,
+                };
+                let frames = recording.stitcher.frame_stitcher_with(lens_size, &frames)?;
+                let rotations = Arc::clone(&recording.rotations);
+                Ok(core::VideoStitcher::new(frames, rotations, &options))
+            })
+        })?;
+        let frames = video.frames();
+        Ok(VideoStitcher {
+            width: frames.width(),
+            height: frames.height(),
+            input_frame_bytes: frames.input_frame_bytes(),
+            output_frame_bytes: frames.output_frame_bytes(),
+            gpu: video.gpu().map(str::to_string),
+            gpu_reason: video.gpu_reason().map(str::to_string),
+            native: Native::new("video stitcher", video),
+        })
+    }
+
+    /// Adds the next frame. It gives the next stitched frame when one is ready, else ``None``. It releases the GIL.
+    fn push<'py>(
+        &self,
+        py: Python<'py>,
+        frame: PyBuffer<u8>,
+    ) -> PyResult<Option<Bound<'py, PyBytes>>> {
+        self.native
+            .step(py, Some(frame), |video, frame| video.push(frame.to_vec()))
+    }
+
+    /// The async form of ``push``. See ``Denoiser.push_async`` for the copy at the end.
+    async fn push_async(&self, frame: PyBuffer<u8>) -> PyResult<Option<Py<PyBytes>>> {
+        self.native
+            .step_async(Some(frame), |video, frame| video.push(frame.to_vec()))
+            .await
+    }
+
+    /// Gives the next stitched frame after the last frame has been pushed, or ``None`` when there is none.
+    fn finish<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyBytes>>> {
+        self.native.step(py, None, |video, _| video.finish())
+    }
+
+    /// The async form of ``finish``.
+    async fn finish_async(&self) -> PyResult<Option<Py<PyBytes>>> {
+        self.native
+            .step_async(None, |video, _| video.finish())
+            .await
+    }
+
+    /// Stitches frame ``n`` of the range at once, for a jump. It does not change the sequence of ``push``.
+    fn frame<'py>(
+        &self,
+        py: Python<'py>,
+        n: usize,
+        frame: PyBuffer<u8>,
+    ) -> PyResult<Option<Bound<'py, PyBytes>>> {
+        self.native.step(py, Some(frame), |video, frame| {
+            video.frame(n, frame).map(Some)
+        })
+    }
+
+    /// The async form of ``frame``.
+    async fn frame_async(&self, n: usize, frame: PyBuffer<u8>) -> PyResult<Option<Py<PyBytes>>> {
+        self.native
+            .step_async(Some(frame), move |video, frame| {
+                video.frame(n, frame).map(Some)
+            })
+            .await
+    }
+
+    /// Starts the sequence again: the next ``push`` is frame ``n`` of the range.
+    fn seek(&self, py: Python<'_>, n: usize) -> PyResult<()> {
+        let seek = |video: &mut core::VideoStitcher, _: &[u8]| {
+            video.seek(n);
+            Ok(None)
+        };
+        self.native.step(py, None, seek).map(drop)
     }
 }
 
@@ -791,6 +1091,8 @@ fn python_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Insta360File>()?;
     m.add_class::<Denoiser>()?;
     m.add_class::<Defringer>()?;
+    m.add_class::<Recording>()?;
+    m.add_class::<VideoStitcher>()?;
     m.add_function(wrap_pyfunction!(camera_utc_offset_minutes, m)?)?;
     m.add_function(wrap_pyfunction!(add_spherical_metadata, m)?)?;
     m.add_function(wrap_pyfunction!(add_spherical_metadata_async, m)?)?;

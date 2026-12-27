@@ -16,7 +16,9 @@ from insta360_stitch import (
     Defringer,
     Denoiser,
     Insta360File,
+    Recording,
     UnsupportedError,
+    VideoStitcher,
     add_spherical_metadata,
     add_spherical_metadata_async,
     camera_utc_offset_minutes,
@@ -99,19 +101,25 @@ OLDER_CAMERAS = {
 }
 
 
-@pytest.mark.parametrize(
-    ("name", "lens_type"),
-    [("Insta360 X4", 71), ("Insta360 X4 Air", 131), ("Insta360 X6", 193), *((name, None) for name in OLDER_CAMERAS)],
-)
-def test_stitches_a_photo_of_each_camera(tmp_path, synthetic_x5, name, lens_type):
+def write_camera(tmp_path, name, lens_type):
     metadata, offset, imu = field(2, name.encode()), OLDER_CAMERAS.get(name), None
     if lens_type:  # A camera with the v6 calibration.
         offset = OFFSET.replace("_1137", f"_{1024 + lens_type}")
         metadata += field(111, OFFSET_V6.replace("_113_", f"_{lens_type}_").encode())
     if name in ("Insta360 ONE X2", "Insta360 One2"):  # The time in ms, the acceleration in g and the rotation.
         imu = b"".join(struct.pack("<Q6d", 7000 + i * 4, 0, 0, 1, 0, 0, 0) for i in range(2))
-    path = write_synthetic_x5(tmp_path / "IMG_2.insp", metadata, offset=offset, imu=imu)
-    file = Insta360File(path, gpu="off")
+    return write_synthetic_x5(tmp_path / "IMG_2.insp", metadata, offset=offset, imu=imu)
+
+
+each_camera = pytest.mark.parametrize(
+    ("name", "lens_type"),
+    [("Insta360 X4", 71), ("Insta360 X4 Air", 131), ("Insta360 X6", 193), *((name, None) for name in OLDER_CAMERAS)],
+)
+
+
+@each_camera
+def test_stitches_a_photo_of_each_camera(tmp_path, synthetic_x5, name, lens_type):
+    file = Insta360File(write_camera(tmp_path, name, lens_type), gpu="off")
     assert file.unsupported_reason is None
     photo = bytes(i * 7 % 151 for i in range(128 * 64 * 3))
     stitched = file.stitch_photo(photo, 128, 64)
@@ -593,3 +601,152 @@ def test_a_denoiser_that_two_threads_push_to_refuses_the_second_call_and_loses_n
     while (f := denoiser.finish()) is not None:
         out.append(f)
     assert out == [frame] * len(done)
+
+
+VIDEO = Path(__file__).parents[3] / "tests" / "fixtures" / "synthetic_video.insv"
+
+
+def video_frame(size, n, ten_bits=False):
+    """Frame ``n`` of the video of ``synthetic_video.yuv``, as ``binding_frame`` in the tests of the library makes it."""
+    luma = [40 + (k % size * 7 + k // size * 13 + n * 5) % 150 for k in range(2 * size * size)]
+    samples = luma + [110 + (k * 3 + n) % 30 for k in range(size * size)]
+    return struct.pack(f"<{len(samples)}H", *(v * 4 + 1 for v in samples)) if ten_bits else bytes(samples)
+
+
+def stitch_all(video, frames):
+    out = [f for f in map(video.push, frames) if f]
+    while (f := video.finish()) is not None:
+        out.append(f)
+    return out
+
+
+def test_stitches_a_video_as_the_library_with_the_default_and_with_the_other_options():
+    recording = Recording([(VIDEO, 3)], 10)
+    assert (recording.frame_count, recording.part_frames, recording.first, recording.count) == (3, [3], 0, 3)
+    assert (recording.file_times, recording.to_end, recording.bullet_time_cut) == (True, True, None)
+    assert [note.split(",")[0] for note in recording.notes] == ["the file does not have the time of all frames"]
+    other = dict(width=64, scaled_lens_size=32, small_copy=True, ten_bits=True, seam_model="builtin", seam_mix=True)
+    stitched = []
+    for size, options in ((64, {}), (32, other)):
+        video = VideoStitcher(recording, 64, gpu="off", **options)
+        assert (video.gpu, video.gpu_reason) == (None, "the GPU is off (gpu option)")
+        assert (video.width, video.height) == (2 * size, size)
+        frames = [video_frame(size, n, "ten_bits" in options) for n in range(3)]
+        assert video.input_frame_bytes == len(frames[0])
+        out = stitch_all(video, frames)
+        assert [len(f) for f in out] == [video.output_frame_bytes] * 3
+        stitched += out
+    stitched, expected = b"".join(stitched), VIDEO.with_suffix(".yuv").read_bytes()
+    assert len(stitched) == len(expected)
+    # Processors can give a byte that is different by 1.
+    assert sum(abs(a - b) > 1 for a, b in zip(stitched, expected)) < 20
+
+
+def test_each_option_of_a_video_changes_the_frames():
+    frame = video_frame(64, 2)
+
+    def stitched(recording_options={}, **options):
+        recording = Recording([(VIDEO, 3)], 10, **recording_options)
+        return VideoStitcher(recording, 64, gpu="off", **options).frame(recording.count - 1, frame)
+
+    usual = stitched()
+    for recording_options, options in (
+        ({"stabilization": "off"}, {}),
+        ({"start": 0, "end": 0.1}, {}),
+        ({}, {"seam_flow": False}),
+        ({}, {"color_fusion": False}),
+        ({}, {"seam_model": "builtin"}),
+        ({}, {"small_copy": True}),
+    ):
+        out = stitched(recording_options, **options)
+        assert len(out) == len(usual) and out != usual, (recording_options, options)
+
+
+@each_camera
+def test_stitches_a_video_of_each_camera(tmp_path, name, lens_type):
+    path = write_camera(tmp_path, name, lens_type)
+    # The older cameras have a file for each lens.
+    recording = Recording([(path, 1) if lens_type else (path, 1, path)], 30)
+    frame = VideoStitcher(recording, 64, gpu="off").frame(0, video_frame(64, 0))
+    usual = VideoStitcher(Recording([(VIDEO, 1)], 30), 64, gpu="off").frame(0, video_frame(64, 0))
+    # The lenses of the camera, not those of the X5.
+    assert max(frame) > 100 and frame != usual
+
+
+def test_the_video_async_forms_give_the_same_frames_also_after_a_jump_and_a_seek():
+    frames = [video_frame(64, n) for n in range(3)]
+    usual = VideoStitcher(Recording([(VIDEO, 3)], 10), 64, gpu="off")
+    expected, jump = stitch_all(usual, frames), usual.frame(2, frames[2])
+
+    async def main():
+        recording = await Recording.open_async([(str(VIDEO), 3)], 10)
+        video = VideoStitcher(recording, 64, gpu="off")
+        for _ in range(2):
+            assert await video.push_async(frames[0]) is None
+            assert await video.frame_async(2, frames[2]) == jump
+            out = [f for f in [await video.push_async(x) for x in frames[1:]] if f]
+            while (f := await video.finish_async()) is not None:
+                out.append(f)
+            assert out == expected
+            with pytest.raises(ValueError):
+                await video.push_async(frames[0])
+            video.seek(0)
+        results = await asyncio.gather(*map(video.push_async, frames[:2]), return_exceptions=True)
+        assert sum("previous call of the video stitcher" in str(r) for r in results) == 1
+
+    asyncio.run(main())
+
+
+def test_a_recording_joins_its_parts_and_refuses_wrong_files_and_options(tmp_path):
+    def part(start):
+        sample = (32768, 32768, 32768 - 1024, 32768, 32768, 32768)
+        imu = b"".join(struct.pack("<Q6H", start + i * 1000, *sample) for i in range(2))
+        return write_synthetic_x5(tmp_path / f"VID_{start}.insv", field(24, start), imu=imu), 3
+
+    first, second = part(1_000_000), part(1_300_000)
+    joined = Recording([first, second], 10)
+    assert (joined.frame_count, joined.part_frames, joined.count) == (6, [3, 3], 6)
+    cut = Recording([first, second], 10, start=0.2, end=0.4)
+    assert (cut.first, cut.to_end) == (2, False)
+    with pytest.raises(ValueError, match="cannot join .*VID_9000000"):
+        Recording([first, part(9_000_000)], 10)
+    for parts in ([(*first, "/not/there.insv")], [("/not/there.insv", 3)]):
+        with pytest.raises(FileNotFoundError, match="there.insv"):
+            Recording(parts, 10)
+    with pytest.raises(UnsupportedError, match="synthetic_video.yuv"):
+        Recording([(VIDEO.with_suffix(".yuv"), 3)], 10)
+    for parts, options in (([], {}), ([first], {"stabilization": "on"}), ([first], {"bullet_time_view": True})):
+        with pytest.raises(ValueError):
+            Recording(parts, 10, **options)
+    for options in ({"seam_mix": True}, {"width": 126}, {"gpu": "on"}):
+        with pytest.raises(ValueError):
+            VideoStitcher(joined, 64, **options)
+    with pytest.raises(FileNotFoundError, match="there.onnx"):
+        VideoStitcher(joined, 64, seam_model="/not/there.onnx")
+    video = VideoStitcher(joined, 64)
+    # A GPU name or the reason for the processor, never both.
+    assert (video.gpu is None) != (video.gpu_reason is None)
+    with pytest.raises(ValueError, match="bytes"):
+        video.push(bytes(10))
+    with pytest.raises(ValueError, match="6 frames"):
+        video.frame(6, video_frame(64, 0))
+    with pytest.raises(ValueError, match="contiguous"):
+        video.push(memoryview(video_frame(64, 0))[::2])
+
+
+def test_gives_the_row_of_the_band_streams_of_a_bullet_time_recording(tmp_path):
+    # Field 27: the streams show the lower half of each lens.
+    crop = b"".join(field(i + 1, v) for i, v in enumerate((5376, 5376, 5312, 2656, 0, 1328)))
+    path = write_synthetic_x5(tmp_path / "VID_1.insv", field(27, crop) + field(26, field(1, 1)))
+    recording = Recording([(path, 3)], 10)
+    assert (recording.band_offset(2880, 1440), recording.band_offset(2880, 2880)) == (1440, None)
+    with pytest.raises(UnsupportedError):
+        Recording([(VIDEO, 3)], 10).band_offset(64, 32)
+
+
+def test_the_denoiser_takes_frames_with_10_bits():
+    denoiser = Denoiser(W, H, gpu="off", ten_bits=True)
+    frame = struct.pack("<H", 401) * (W * H * 3 // 2)
+    assert denoiser.frame_bytes == len(frame)
+    assert denoiser.push(frame) is None
+    assert denoiser.finish() == frame

@@ -6,10 +6,10 @@ use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use insta360_stitch::{read_trailer, OffsetState, Stitcher};
+use insta360_stitch::{read_trailer, FrameOptions, OffsetState, Stitcher};
 
 use crate::{
-    decoder_command, probe, recording_error, seam_model, FrameRange, Result, VideoOptions,
+    decoder_command, probe, recording_error, seam_model_of, FrameRange, Result, VideoOptions,
 };
 
 #[derive(clap::Args)]
@@ -113,11 +113,11 @@ pub fn seam_dump(
             return Err(format!("{} exists", folder.display()).into());
         }
     }
-    let net = options
-        .seam_model
-        .as_deref()
-        .map(seam_model::open)
-        .transpose()?;
+    let frame_options = FrameOptions {
+        seam_model: seam_model_of(options.seam_model.as_deref())?,
+        seam_mix: options.seam_mix,
+        ..Default::default()
+    };
     let trailer = read_trailer(&mut BufReader::new(File::open(input)?))?;
     let probe = probe(&options.ffprobe, input, options.second_lens.as_deref())?;
     if probe.lens_height != probe.lens_size || probe.side_by_side {
@@ -135,11 +135,7 @@ pub fn seam_dump(
     }
     // The rule of the library for the lens guard (`LensModel::new`).
     let guard = trailer.offset_v6.is_some() && trailer.offset_state == OffsetState::ProtectS;
-    let frames = Stitcher::new(trailer).frame_stitcher(probe.lens_size, None)?;
-    let frames = match net {
-        Some(net) => seam_model::add(frames, net, options.seam_mix)?,
-        None => frames,
-    };
+    let frames = Stitcher::new(trailer).frame_stitcher_with(probe.lens_size, &frame_options)?;
     let masks = frames
         .seam_dump_masks()
         .ok_or("the lens model of this file has no seam strips")?;

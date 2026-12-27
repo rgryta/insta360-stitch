@@ -1,12 +1,12 @@
 # Library
 
 The core does not decode images, encode images or run ffmpeg. It reads the trailer from a
-seekable source and stitches decoded pixels. For a stabilized video, `FrameStitcher` stitches
-each decoded frame with its own rotation (Rust and the CLI only for now). The core also makes
+seekable source and stitches decoded pixels. For a stabilized video, `Recording` and `VideoStitcher` stitch
+each decoded frame with its own rotation (Rust, Node.js and Python for now, see [Video](#video)). The core also makes
 remap planes that you give to your own ffmpeg, for a video without stabilization. The planes have no seam flow, no
 colour fusion and no rolling shutter correction, thus an object near the camera can show two times at the seam. They are
-only for square lens streams: a Bullet Time file gives "unsupported", also when it is stitchable. The Node.js and
-Python packages have only the remap planes for now. The `Denoiser` filters the noise of stitched
+only for square lens streams: a Bullet Time file gives "unsupported", also when it is stitchable. The Kotlin and
+Java packages have only the remap planes for now. The `Denoiser` filters the noise of stitched
 video frames. It is in all packages, but not in the iOS library. Thus, the core stays small, and your
 application keeps its image pipeline and its transcode settings. The `Denoiser` runs on the GPU when there is
 one, with the same bytes as on the processor. In Rust, this needs the feature `gpu` (see [Rust](#rust)). The packages
@@ -49,8 +49,8 @@ The feature `seam-model` is off by default. It adds `SeamModel`: a neural networ
 flow; an error of the network is an error of `frame_flow`. As for the DIS flow, give the mean of the flows of the
 frames t - 2 to t + 2 (`FrameFlow::mean`) to the stitch of frame t. `with_seam_mix()`, after `with_seam_model`,
 mixes the network flow with the DIS flow (see [Seam model](seam-model.md#mix-with-the-dis-flow)). The feature uses tract, as `wind-filter`, and
-has the same limits: the CLI uses it for `--seam-model`, the packages for Node.js, Python, Kotlin and Java do not
-have it, and Windows on ARM needs clang.
+has the same limits: Windows on ARM needs clang. The CLI uses it for `--seam-model`. The packages for Node.js and Python
+have it, those for Kotlin and Java do not have it for now. `SeamModel::named(name)` takes `builtin` or a path, as the CLI.
 
 `Defringer` removes the purple fringes from the frames of a stitched video, in place: `Defringer::new(width, height)`,
 then `apply(frame)` for each frame in order, after the denoise. `Trailer::studio_defringes` tells whether the camera asks
@@ -58,20 +58,21 @@ for it. For frames with 10 bits, call `with_ten_bits`. All packages have it, als
 
 The main entry points: `read_trailer` reads the trailer from a seekable source, and `Stitcher::new` makes the stitcher.
 Then use `Stitcher::photo`, `photo_into` or `photo_bands` for a photo, `Stitcher::frame_stitcher` for a stabilized
-video, and `Stitcher::video_maps` for the remap planes. For these two, give the size of the lens streams in the file. If
+video, and `Stitcher::video_maps` for the remap planes. `Stitcher::frame_stitcher_with` takes all the options of a
+`FrameStitcher` at one time (`FrameOptions`). For these functions, give the size of the lens streams in the file. If
 you scale the streams down before a stabilized stitch, also call `FrameStitcher::with_scaled_lenses` with the new size.
 For the lenses of a small copy (`.lrv`), first call `FrameStitcher::with_small_copy_lenses`.
 For frames with 10 bits, call `FrameStitcher::with_ten_bits` (before `gpu_video`) and make the denoise with
 `Denoiser::with_ten_bits`. A frame then has 2 bytes for each sample, the low byte first (`yuv420p10le` of ffmpeg), with
-full range. The packages for Node.js, Python, Kotlin and Java have only 8-bit frames.
+full range. The packages for Node.js and Python have it too, those for Kotlin and Java have only 8-bit frames for now.
 
 `Recording::open` prepares the camera data of a full video recording, as the CLI does. Give it the files of the
-recording (`RecordingPart`), the frame rate and the options (`RecordingOptions`). The parts of a split recording become
+recording (`RecordingPart::open`), the frame rate and the options (`RecordingOptions`). The parts of a split recording become
 one recording. The result has the `stitcher`, the range of output frames that Insta360 Studio keeps (`first`), and the
 rotation of each frame of that range (`rotations`). Output frame n is at the time n / fps. When the camera did not write
 a frame, show the frame before it again: the filter `fps` of ffmpeg does this. If `file_times` is `false`, the
 frame times of the files are not usable: use each frame of the files as one output frame. `notes` has the messages for
-the user. The packages for Node.js, Python, Kotlin and Java do not have it.
+the user. The packages for Node.js and Python have it too, those for Kotlin and Java do not have it for now.
 
 `VideoStitcher` stitches the frames of a video with the seam flow and the colour fusion, on the GPU when there is one.
 Give it a `FrameStitcher` and the rotations of a `Recording`. `push(frame)` takes the decoded frames in order and gives
@@ -79,8 +80,8 @@ the stitched frames in the same order: the first one comes with the third frame,
 last frame, call `finish()` until it gives `None`. For a jump, `frame(n, picture)` gives frame n at once, and `seek(n)`
 starts the sequence again at frame n. A frame of a jump can be a little different at the seam, because its seam flow
 does not use the frames near it. On the processor, the sequence is the same to the byte as the video of the CLI without
-the denoise. Push the stitched frames into a `Denoiser` for the denoise. The packages for Node.js, Python, Kotlin and
-Java do not have it.
+the denoise. Push the stitched frames into a `Denoiser` for the denoise. The packages for Node.js and Python have it too,
+those for Kotlin and Java do not have it for now.
 
 `video_key_samples` gives the numbers of the key frames of a video track. A decoder gives such a frame faster than the
 other frames: use it for a fast picture while a user moves along the timeline.
@@ -127,8 +128,8 @@ start. `addSphericalMetadata` refuses a fragmented MP4 file (`-movflags frag_key
 4 GB with 32-bit data offsets. It writes a
 temporary file next to the output and renames it. Thus, after an error, the output did not change.
 
-Do not change or transfer the input buffer of `stitchPhoto`, `stitchPhotoBand` or `Denoiser.push` until the promise is
-done: they read the buffer without a copy.
+Do not change or transfer the input buffer of `stitchPhoto`, `stitchPhotoBand`, `Denoiser.push` or a `VideoStitcher`
+until the promise is done: they read the buffer without a copy.
 
 Each stitch uses one thread of the libuv thread pool until it is complete. The pool has 4 threads.
 To make it larger, set `UV_THREADPOOL_SIZE`.
@@ -136,6 +137,51 @@ To make it larger, set `UV_THREADPOOL_SIZE`.
 The package needs Node.js 18 or later. Other members of `Insta360File`: `localTime`, `offsetState`, `isPureVideo` and
 `iso`. `videoMaps` has an optional third argument, the output width (a multiple of 4, at most 16384). The module also
 has `cameraUtcOffsetMinutes(localTime, utcUnixSeconds)`. A `Denoiser` has `frameBytes`, the size of one frame.
+
+### Stabilized video
+
+See [Video](#video) for the input frames and the ffmpeg command.
+
+```js
+import { Recording } from '@cradgear/insta360-stitch';
+
+const parts = [{ path: 'VID_20260101_100000_00_001.insv', frameCount: 300 }]; // One for each file of the recording
+const recording = await Recording.open(parts, 30000 / 1001);
+const video = await recording.videoStitcher(3840, { width: 3840 }); // The size of the lens streams in the file
+for await (const frame of framesOf(decoder.stdout, video.inputFrameBytes)) {
+  const stitched = await video.push(frame); // A Buffer, or null for the first 2 frames (3 on the GPU)
+  if (stitched) encode(stitched);
+}
+for (let last; (last = await video.finish()); ) encode(last);
+video.close();
+
+// Cuts the output of ffmpeg into frames.
+async function* framesOf(stream, size) {
+  let frame = Buffer.allocUnsafe(size);
+  let used = 0;
+  for await (const chunk of stream) {
+    for (let at = 0; at < chunk.length; ) {
+      const copied = chunk.copy(frame, used, at);
+      at += copied;
+      used += copied;
+      if (used === size) {
+        yield frame;
+        frame = Buffer.allocUnsafe(size);
+        used = 0;
+      }
+    }
+  }
+}
+```
+
+`recording.first` and `recording.count` are the range of frames that Insta360 Studio keeps: decode only these frames.
+The third argument of `Recording.open` has the options `stabilization` (`'lock'`, `'follow'` or `'off'`),
+`rollingShutter`, `start`, `end`, `cameraTrim` and `bulletTimeView`. The options of `videoStitcher` are `width`,
+`scaledLensSize`, `smallCopy`, `tenBits`, `seamFlow`, `colorFusion`, `seamModel`, `seamMix` and `gpu`.
+
+For a jump, `await video.frame(n, frame)` gives frame n of the range at once, and `await video.seek(n)` starts the
+sequence again at frame n. `video.gpu` and `video.gpuReason` tell which one stitches the frames. As for the `Denoiser`,
+await each call before the next call, and call `close()` at the end.
 
 ### The data of a recording
 
@@ -177,7 +223,8 @@ defringer.close();
 ### Denoise
 
 `Denoiser` is the block denoise of the CLI (on by default there): a temporal filter of stitched frames. A frame is planar
-YUV 4:2:0 with 8 bit samples (`width * height * 3 / 2` bytes: Y, then U, then V). Push the frames in order. The
+YUV 4:2:0 with 8 bit samples (`width * height * 3 / 2` bytes: Y, then U, then V). For frames with 10 bits
+(`yuv420p10le`), set the sixth argument to `true`. Push the frames in order. The
 filtered frame n comes out when you push the frame n + 3, and `finish` gives the last 3.
 
 ```js
@@ -257,6 +304,33 @@ Other members of `Insta360File`: `preview()` and `preview_size` (the small previ
 streams in the file: do not scale the streams before the filter. The module also has
 `camera_utc_offset_minutes(local_time, utc_unix_seconds)`. A `Denoiser` has `frame_bytes`, the size of one frame.
 
+### Stabilized video
+
+See [Video](#video) for the input frames and the ffmpeg command.
+
+```python
+from insta360_stitch import Recording, VideoStitcher
+
+parts = [("VID_20260101_100000_00_001.insv", 300)]  # The path and the number of frames of each file of the recording
+recording = Recording(parts, 30000 / 1001)
+video = VideoStitcher(recording, 3840, width=3840)  # The size of the lens streams in the file
+while frame := decoder.stdout.read(video.input_frame_bytes):
+    stitched = video.push(frame)  # None for the first 2 frames (3 on the GPU)
+    if stitched:
+        encode(stitched)
+while last := video.finish():
+    encode(last)
+```
+
+`recording.first` and `recording.count` are the range of frames that Insta360 Studio keeps: decode only these frames.
+The options of `Recording` are `stabilization` (`"lock"`, `"follow"` or `"off"`), `rolling_shutter`, `start`, `end`,
+`camera_trim` and `bullet_time_view`. The options of `VideoStitcher` are `width`, `scaled_lens_size`, `small_copy`,
+`ten_bits`, `seam_flow`, `color_fusion`, `seam_model`, `seam_mix` and `gpu`.
+
+For a jump, `video.frame(n, frame)` gives frame n of the range at once, and `video.seek(n)` starts the sequence again at
+frame n. `video.gpu` and `video.gpu_reason` tell which one stitches the frames. The async forms are
+`Recording.open_async`, `push_async`, `finish_async` and `frame_async`.
+
 ### The data of a recording
 
 ```python
@@ -297,7 +371,8 @@ for frame in frames:
 ### Denoise
 
 `Denoiser` is the block denoise of the CLI (on by default there): a temporal filter of stitched frames. A frame is planar
-YUV 4:2:0 with 8 bit samples (`width * height * 3 // 2` bytes: Y, then U, then V). Push the frames in order. The
+YUV 4:2:0 with 8 bit samples (`width * height * 3 // 2` bytes: Y, then U, then V). For frames with 10 bits
+(`yuv420p10le`), use `ten_bits=True`. Push the frames in order. The
 filtered frame n comes out when you push the frame n + 3, and `finish` gives the last 3.
 
 ```python
@@ -548,6 +623,46 @@ Java lets only one class loader load a library file. If more than one class load
 applications in one server, plugins), each one after the first loads its own copy from the temporary folder. The files
 stay there, and the next start uses them again. With `insta360stitch.library` there is no second copy: put the jar in a
 class loader that the applications share.
+
+## Video
+
+`Recording` and `VideoStitcher` (Rust, [Node.js](#stabilized-video) and [Python](#stabilized-video-1)) stitch a video with the
+stabilization, the seam flow and the colour fusion, as the CLI. You decode the frames and encode the result.
+
+An input frame is planar YUV 4:2:0 (`yuv420p`, or `yuv420p10le` for 10 bits) in full range, with the two lens pictures
+stacked, lens 0 on top. Output frame n of the recording is at the time n / fps. This command gives these frames for a
+recording of one file from an X4, an X5 or an X4 Air, with the frame rate `30000/1001` and the range of the recording (`FIRST`, and
+`END` = `first` + `count`):
+
+```sh
+ffmpeg -v error -i VID_20260101_100000_00_001.insv -filter_complex "
+  [0:v:1]setpts=PTS-STARTPTS,fps=30000/1001:start_time=0[lens0];
+  [0:v:0]setpts=PTS-STARTPTS,fps=30000/1001:start_time=0[lens1];
+  [lens0][lens1]vstack=inputs=2,trim=start_frame=FIRST:end_frame=END,format=yuvj420p[v]" \
+  -map "[v]" -fps_mode passthrough -f rawvideo -pix_fmt yuvj420p pipe:1
+```
+
+Get the size, the frame rate and the number of frames of the lens streams from ffprobe (`width`, `r_frame_rate` and
+`nb_frames`). Other files:
+
+- **More than one file.** The camera splits a long recording. Give all the files to one `Recording`, and decode them one
+  after the other: `part_frames` (Node.js: `partFrames`) has the number of output frames of each file.
+- **One file for each lens** (X3, ONE X2, ONE X). Give the `_10_` file as the second lens. In ffmpeg, lens 0 is `0:v:0`
+  of the `_00_` file and lens 1 is `0:v:0` of the `_10_` file.
+- **A small copy (.lrv).** It has one stream with the two lenses side by side, lens 0 on the left: use the filter `crop`
+  in place of the two streams, and set the option for a small copy.
+- **A source that is not in full range** (X6). Change the range to full in ffmpeg (`scale=in_range=tv:out_range=pc`).
+- **Bullet Time.** The streams have half the height: `band_offset` (Node.js: `bandOffset`) gives the row for the filter
+  `pad`, which makes them square.
+- **A narrow output.** Scale the lens pictures to half the output width with the area filter, and give their size as the
+  scaled lens size. The stitch is then faster and does not alias.
+- **Wrong frame times.** If `file_times` (Node.js: `fileTimes`) is false, do not use the filter `fps`: each frame of the
+  files is one output frame.
+
+The seam model is a neural network for the seam flow (see [Seam model](seam-model.md)): `builtin` is the network of this
+library, another value is the path of an ONNX file. The seam mix mixes its flow with the DIS flow.
+
+For the denoise and the purple fringes, push the stitched frames into a `Denoiser` and then a `Defringer`.
 
 ## Bands and memory
 

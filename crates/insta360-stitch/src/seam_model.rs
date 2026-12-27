@@ -19,7 +19,7 @@ use tract_core::internal::{ensure, TractErrorContext as Context};
 use tract_onnx::pb;
 use tract_onnx::prelude::*;
 
-use crate::error::{invalid, Result};
+use crate::error::{at_path, invalid, Result};
 
 /// The size of the strips and the masks that the network gets (columns, rows).
 pub(crate) const AI_W: usize = 64;
@@ -66,7 +66,17 @@ impl SeamModel {
     /// Reads and checks the ONNX file at `path`. The file must have all its data in it, the four inputs and the
     /// two outputs of the contract by name, and their sizes.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        Self::from_bytes(&std::fs::read(path)?)
+        let path = path.as_ref();
+        Self::from_bytes(&std::fs::read(path).map_err(at_path("read", path))?)
+    }
+
+    /// The network of this project for the name `builtin` ([`SeamModel::builtin`]), else the ONNX file at the path `name`
+    /// ([`SeamModel::open`]).
+    pub fn named(name: impl AsRef<Path>) -> Result<Self> {
+        match name.as_ref() == Path::new("builtin") {
+            true => Ok(Self::builtin()),
+            false => Self::open(name),
+        }
     }
 
     /// The network of this project (0.8 MB, in the library). It was trained only on clips of an X5 of the project
