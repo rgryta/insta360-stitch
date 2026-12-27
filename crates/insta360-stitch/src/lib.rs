@@ -79,9 +79,9 @@ pub use stitch::{
     PhotoSeam, VideoMaps, FFMPEG_FILTER, MAX_VIDEO_WIDTH,
 };
 pub use trailer::{
-    frame_times_us, lens_frame_times_us, parse_trailer, read_imu, read_preview, read_trailer,
-    trailer_length, uses_exposure_table, uses_recorded_frame_times, Attitude, Exposure, GpsFix,
-    Imu, Preview, Trailer, TAIL_LENGTH,
+    frame_times_us, lens_frame_times_us, parse_trailer, read_imu, read_imu_of_parts, read_preview,
+    read_trailer, trailer_length, uses_exposure_table, uses_recorded_frame_times, Attitude,
+    Exposure, GpsFix, Imu, Preview, Trailer, TAIL_LENGTH,
 };
 #[cfg(feature = "gpu")]
 pub use video::GpuVideo;

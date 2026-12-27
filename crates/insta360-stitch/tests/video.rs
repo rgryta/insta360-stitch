@@ -1113,3 +1113,80 @@ fn rolling_rotations_span_the_sweep_around_the_frame_time() {
         .is_empty()
     );
 }
+
+/// The camera data of a part of a recording: the motion samples `samples` (one each ms from 1 s, with a gyroscope bias
+/// of 8 raw units), the entries `entries` of `exposure_table` and the first frame.
+fn part(samples: std::ops::Range<usize>, entries: std::ops::Range<usize>, first: u64) -> Vec<u8> {
+    let start = 1_000_000 + samples.start as u64 * 1000;
+    let mut imu = imu_samples(samples.len(), 1000, [0, 0, -1024], start);
+    for sample in imu.chunks_mut(20) {
+        sample[18..20].copy_from_slice(&32776u16.to_le_bytes());
+    }
+    let table =
+        |shift| exposure_table(500, shift, |_| 0.01)[entries.start * 16..entries.end * 16].to_vec();
+    trailer(&[
+        record(0x300, &imu),
+        record(0x400, &table(0)),
+        record(0xc00, &table(11)),
+        metadata(&[
+            field_bytes(5, OFFSET.as_bytes()),
+            field_varint(24, 5_000_000 + first * 40_000),
+            field_varint(154, if first == 0 { 3000 } else { 0 }),
+            field_varint(155, if first == 0 { 0 } else { 2000 }),
+        ]),
+    ])
+}
+
+#[test]
+fn the_camera_data_of_two_parts_is_that_of_one_recording() {
+    let whole = part(0..20_000, 0..400, 0);
+    let (a, b) = (part(0..11_003, 0..175, 0), part(6501..20_000, 90..400, 100));
+    let mut joined = parse_trailer(&a).unwrap();
+    let next = parse_trailer(&b).unwrap();
+    let imu = read_imu_of_parts(&mut [
+        (std::io::Cursor::new(&a), &joined),
+        (std::io::Cursor::new(&b), &next),
+    ])
+    .unwrap();
+    joined.join_next_part(&next, 100, 25.0).unwrap();
+    let want = parse_trailer(&whole).unwrap();
+    assert_eq!(joined.exposures, want.exposures);
+    assert_eq!(joined.exposures_lens1, want.exposures_lens1);
+    assert_eq!(joined.first_frame_us, want.first_frame_us);
+    assert_eq!(joined.trim_ms, [3000, 2000]);
+    // The bias of the still camera also continues: the second part does not start its search again.
+    let want = read_imu(&mut std::io::Cursor::new(&whole), &want).unwrap();
+    assert_eq!(imu.ts, want.ts);
+    assert_eq!(imu.raw, want.raw);
+}
+
+#[test]
+fn a_file_that_does_not_continue_the_recording_is_refused() {
+    let first = parse_trailer(&part(0..11_000, 0..175, 0)).unwrap();
+    let next = parse_trailer(&part(6501..20_000, 90..400, 100)).unwrap();
+    let refused = |first: &Trailer, next: &Trailer, frames: usize| {
+        let error = first.clone().join_next_part(next, frames, 25.0);
+        error.unwrap_err().to_string()
+    };
+    // The same file, the wrong order, and a recording that starts 2 s after the end.
+    for (a, b, frames) in [
+        (&first, &first, 100),
+        (&next, &first, 300),
+        (&first, &next, 50),
+    ] {
+        let error = refused(a, b, frames);
+        assert!(error.contains("not the next part"), "{error}");
+    }
+    let mut other = next.clone();
+    other.camera = Some("Insta360 X4".to_string());
+    assert!(refused(&first, &other, 100).contains("other camera"));
+    let mut lapse = next.clone();
+    lapse.frame_times = Some(vec![9_000_000.0]);
+    assert!(refused(&first, &lapse, 100).contains("TimeShift"));
+    // One file without an exposure table: the frame rate gives the times of all frames.
+    let mut without = next;
+    without.exposures = None;
+    let mut joined = first;
+    joined.join_next_part(&without, 100, 25.0).unwrap();
+    assert!(joined.exposures.is_none());
+}
