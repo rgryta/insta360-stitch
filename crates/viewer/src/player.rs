@@ -245,7 +245,12 @@ impl Shared {
         let track = &mut video.sharp;
         let n = track.frame_at(time);
         let decode = track.decode(n, 1)?;
-        if let Some(frame) = self.one_frame(decode)? {
+        let frame = match self.one_frame(decode) {
+            // On a Mac, a hardware decoder can lose its frames, and ffmpeg then ends without an error.
+            Err(_) if track.hwaccel.is_some() => self.one_frame(track.decode_software(n)?)?,
+            frame => frame?,
+        };
+        if let Some(frame) = frame {
             self.show_picture(track.stitch(n, &frame)?, Some(track.time_of(n)));
         }
         Ok(())
@@ -318,7 +323,7 @@ impl Shared {
                 .map_err(|e| format!("cannot start ffmpeg: {e}"))?;
             let mut output = decoder.stdout.take().expect("the output is a pipe");
             let messages = BufReader::new(decoder.stderr.take().expect("it is a pipe"));
-            let last = std::thread::spawn(move || messages.lines().map_while(|l| l.ok()).last());
+            let last = std::thread::spawn(move || last_message(messages));
             {
                 let mut queue = self.queue.lock().unwrap();
                 queue.decoder = Some(decoder);
@@ -350,10 +355,19 @@ impl Shared {
     }
 }
 
+/// The last message of ffmpeg. For equal messages, ffmpeg writes the message one time, and then only their number.
+fn last_message(messages: impl BufRead) -> Option<String> {
+    let lines = messages.lines().map_while(|line| line.ok());
+    lines
+        .filter(|line| !line.trim_start().starts_with("Last message repeated"))
+        .last()
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
     use std::process::Command;
+    use std::sync::PoisonError;
     use std::time::Instant;
 
     use super::*;
@@ -422,7 +436,13 @@ mod tests {
     }
 
     /// Makes a recording of 60 frames, and its small copy if `small`.
-    fn recording(name: &str, small: bool) -> Option<(PathBuf, PathBuf)> {
+    ///
+    /// The first value stops the other tests with a player: when some hardware decoders run at the same time on a Mac,
+    /// some of them lose frames.
+    fn recording(name: &str, small: bool) -> Option<(MutexGuard<'static, ()>, PathBuf, PathBuf)> {
+        static ONE: Mutex<()> = Mutex::new(());
+        // A test that fails does not stop the others.
+        let one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
         if !has_ffmpeg() {
             return None;
         }
@@ -433,7 +453,7 @@ mod tests {
         if small {
             make(&small_copy_of(&input), 60, 2, &[]);
         }
-        Some((folder, input))
+        Some((one, folder, input))
     }
 
     /// Waits for the next picture: its width, the frame that it shows, and the time of the window.
@@ -483,7 +503,7 @@ mod tests {
 
     #[test]
     fn a_drag_gives_the_small_copy_and_then_the_sharp_picture_of_the_same_frame() {
-        let Some((folder, input)) = recording("small", true) else {
+        let Some((_one, folder, input)) = recording("small", true) else {
             return;
         };
         let player = Player::start(8192, || {});
@@ -514,7 +534,7 @@ mod tests {
 
     #[test]
     fn a_drag_without_a_small_copy_gives_the_key_frame_before_and_then_the_frame() {
-        let Some((folder, input)) = recording("key", false) else {
+        let Some((_one, folder, input)) = recording("key", false) else {
             return;
         };
         let player = Player::start(8192, || {});
@@ -533,7 +553,7 @@ mod tests {
 
     #[test]
     fn only_the_newest_position_counts() {
-        let Some((folder, input)) = recording("newest", true) else {
+        let Some((_one, folder, input)) = recording("newest", true) else {
             return;
         };
         let player = Player::start(8192, || {});
@@ -556,7 +576,7 @@ mod tests {
 
     #[test]
     fn the_play_keeps_the_time_of_the_video_and_stops_at_its_end() {
-        let Some((folder, input)) = recording("play", true) else {
+        let Some((_one, folder, input)) = recording("play", true) else {
             return;
         };
         let player = Player::start(8192, || {});
@@ -600,7 +620,7 @@ mod tests {
 
     #[test]
     fn a_file_opens_alone_when_the_next_one_cannot_be_joined() {
-        let Some((folder, input)) = recording("alone", false) else {
+        let Some((_one, folder, input)) = recording("alone", false) else {
             return;
         };
         let next = folder.join("VID_20260101_120000_00_002.insv");
@@ -623,6 +643,28 @@ mod tests {
         make(&next, 60, 4, &time_shift);
         alone("a TimeShift");
         std::fs::remove_dir_all(folder).ok();
+    }
+
+    #[test]
+    fn a_jump_without_a_picture_from_the_hardware_decoder_uses_the_software_decoder() {
+        let Some((_one, folder, input)) = recording("software", false) else {
+            return;
+        };
+        let player = Player::start(8192, || {});
+        let mut video = Video::open(&input).unwrap();
+        // ffmpeg stops without a picture.
+        video.sharp.hwaccel = Some("not-there");
+        player.0.jump(&mut video, 0.5, false).unwrap();
+        assert_eq!(picture(&player), (512, 15, 0.5));
+        std::fs::remove_dir_all(folder).ok();
+    }
+
+    #[test]
+    fn the_message_of_ffmpeg_is_not_the_number_of_equal_messages() {
+        let last = |text: &str| last_message(text.as_bytes());
+        let text = "a\nthe reason\n    Last message repeated 9 times\n";
+        assert_eq!(last(text).as_deref(), Some("the reason"));
+        assert_eq!(last(""), None);
     }
 
     /// Some packages of ffmpeg for Windows have a small program that starts the real ffmpeg. A kill stops only that one.

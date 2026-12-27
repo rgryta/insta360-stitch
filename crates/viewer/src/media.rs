@@ -207,6 +207,8 @@ pub struct Track {
     source: Rc<Source>,
     width: usize,
     seam_flow: bool,
+    /// The value of `-hwaccel` for ffmpeg.
+    pub hwaccel: Option<&'static str>,
     /// It starts with the first picture: it can use much memory of the GPU.
     stitcher: Option<VideoStitcher>,
 }
@@ -222,10 +224,16 @@ pub struct Decode {
 
 impl Track {
     fn new(source: Rc<Source>, width: usize, seam_flow: bool) -> Self {
+        // The start of a hardware decoder takes longer than the decode of a small copy (measured: 0.4 s, not 0.16 s).
+        let hwaccel = match source.parts[0].probe.is_small_copy() {
+            true => None,
+            false => Some("auto"),
+        };
         Track {
             source,
             width,
             seam_flow,
+            hwaccel,
             stitcher: None,
         }
     }
@@ -272,12 +280,12 @@ impl Track {
 
     /// Decodes `count` frames from frame `first`, or to the end.
     pub fn decode(&mut self, first: usize, count: usize) -> Result<Decode> {
-        // The start of a hardware decoder takes longer than the decode of a small copy (measured: 0.4 s, not 0.16 s).
-        let hwaccel = match self.source.parts[0].probe.is_small_copy() {
-            true => None,
-            false => Some("auto"),
-        };
-        self.decode_with(first, count, hwaccel, &[])
+        self.decode_with(first, count, self.hwaccel, &[])
+    }
+
+    /// Decodes only frame `n`, without the hardware decoder.
+    pub fn decode_software(&mut self, n: usize) -> Result<Decode> {
+        self.decode_with(n, 1, None, &[])
     }
 
     /// Decodes only the last key frame at or before frame `n`: this is much faster than frame `n` itself. Without known
