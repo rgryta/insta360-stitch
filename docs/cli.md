@@ -6,6 +6,7 @@ insta360-stitch info VID_20260101_100000_00_001.insv      # Shows the trailer da
 insta360-stitch photo IMG_20260101_100000_00_002.insp out.jpg
 insta360-stitch preview VID_20260101_100000_00_001.insv poster.jpg   # Writes the small preview from the camera
 insta360-stitch video VID_20260101_100000_00_001.insv out.mp4 --preset veryfast
+insta360-stitch video VID_20260101_110000_00_001.insv VID_20260101_110000_00_002.insv out.mp4   # A split recording
 ```
 
 Use `insta360-stitch <command> --help` for all the options of a command. `--threads` is an option
@@ -182,6 +183,28 @@ The X3, the ONE X2 and the ONE X write one file for each lens: `VID_..._00_001.i
 `VID_..._10_001.insv` has lens 1. Give the `_00_` file: the CLI uses the `_10_` file that is next to it. If that file has a
 different name or folder, give its path with `--second-lens <FILE>`. The CLI refuses the `_10_` file as the input,
 because it has no metadata.
+
+### Long recordings in more parts
+
+The camera splits a long recording into more files. At 8K, the X5 starts a new file after 30 minutes. The names have the
+same date and time, and only the last number changes: `VID_..._00_001.insv`, `VID_..._00_002.insv`. Give all the files, in
+this order, before the output. The CLI makes one video of them:
+
+- The motion data and the exposure times of the files become one set. Thus, the view does not jump at the join, and the
+  seam flow, the colour fusion and the denoise continue over it.
+- The audio continues without a gap or a click. In our recording, the camera writes the sound packet after packet into the
+  next file.
+- `--start` and `--end` are times in the full recording. The camera trim applies to the start of the first file and to
+  the end of the last file.
+- The metadata of the video (for example `creation_time`) is that of the first file.
+
+The CLI refuses a file that does not continue the file before it: a different camera, picture size or frame rate, or a first
+frame that is more than 1 s from the end of the file before. A TimeShift, a timelapse and a Bullet Time clip of more
+than one file are not supported, because we have no such recording. If you give only a part, the video has only that part,
+and the CLI shows the name of the next one. We tested this on one X5 recording with two files.
+
+For the X3 and the older cameras, give only the `_00_` file of each part. The CLI finds each `_10_` file by its name;
+`--second-lens` is only for a recording of one part. We have no split recording of these cameras.
 
 ### Stabilization
 

@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 
-use crate::error::{unsupported, Error, Result};
+use crate::error::{invalid, unsupported, Error, Result};
 use crate::math::Vec3;
 use crate::metadata::{HdrMode, HdrProcessType, MctfProcessType, OffsetState, SubMediaType};
 use crate::orientation::{time_fits, StillBias};
@@ -92,6 +92,8 @@ const MAX_FIRST_FRAME_DELAY_US: f64 = 60e6;
 /// samples. A file whose times do not increase stops here and does not fill the memory with the full IMU record.
 const MAX_IMU_WINDOW_SAMPLES: usize =
     ((MAX_FIRST_FRAME_DELAY_US + IMU_WINDOW_US) / 1e6) as usize * 2000;
+/// The largest time (s) between the end of a file and the first frame of its next part. It is 0 in our recording.
+const MAX_PART_GAP_S: f64 = 1.0;
 /// The largest side of the preview. The X5 previews are 2560 pixels wide or less.
 const MAX_PREVIEW_SIDE: u32 = 8192;
 
@@ -333,6 +335,67 @@ impl Trailer {
         self.sub_media_type == Some(SubMediaType::VideoTimeShift)
     }
 
+    /// Adds the camera data of the next file of the same recording: the camera starts a new file when a long recording
+    /// gets too large. Then the frame times and the rotations of the two files come from one table and one attitude.
+    /// `frame_count` and `fps`: the frames before the next file, and their rate. For the motion data, use
+    /// [`read_imu_of_parts`]. The two files have some of the same exposures: only one of each stays. The trim at the end
+    /// is that of the next file. All other fields (GPS, flicker, highlights, preview) stay those of the first file.
+    ///
+    /// Gives an error, and changes nothing, if `next` is from an other camera, or if its first frame is not at the end of
+    /// this recording (within 1 s). A TimeShift, a timelapse and a Bullet Time clip are not supported.
+    pub fn join_next_part(&mut self, next: &Trailer, frame_count: usize, fps: f64) -> Result<()> {
+        let other_clock = |t: &Trailer| {
+            t.frame_times.is_some()
+                || t.attitude.is_some()
+                || t.is_time_shift()
+                || t.is_bullet_time()
+        };
+        if other_clock(self) || other_clock(next) {
+            return unsupported(
+                "a TimeShift, a timelapse or a Bullet Time clip of more than one file is not supported",
+            );
+        }
+        if self.camera != next.camera || self.offset != next.offset {
+            return invalid("the file is from an other camera");
+        }
+        let (Some(first), Some(next_first)) = (self.first_frame_us, next.first_frame_us) else {
+            return unsupported("a file has no time of its first frame, thus it cannot be joined");
+        };
+        // The table has the real times: the frame rate of a slow-motion video is not that of the camera.
+        let step = 1e6 / fps;
+        let end = match &self.exposures {
+            Some(table) => first_exposure(table, Some(first), frame_count)
+                .map(|at| table[at + frame_count - 1].timestamp_us + step),
+            None => None,
+        }
+        .unwrap_or(first + frame_count as f64 * step);
+        let late = (next_first - end) / 1e6;
+        if late.is_nan() || late.abs() > MAX_PART_GAP_S {
+            return invalid(format!(
+                "the file is not the next part of the recording: its first frame is {:.1} s {} the end of the file before",
+                late.abs(),
+                if late < 0.0 { "before" } else { "after" }
+            ));
+        }
+        for (table, next) in [
+            (&mut self.exposures, &next.exposures),
+            (&mut self.exposures_lens1, &next.exposures_lens1),
+        ] {
+            // 1 ms: the times of lens 1 can be some microseconds before those of lens 0.
+            let before = |e: &Exposure| e.timestamp_us < next_first - 1000.0;
+            *table = match (table.take(), next) {
+                (Some(mut table), Some(next)) => {
+                    table.truncate(table.partition_point(before));
+                    table.extend_from_slice(&next[next.partition_point(before)..]);
+                    Some(table)
+                }
+                _ => None,
+            };
+        }
+        self.trim_ms[1] = next.trim_ms[1];
+        Ok(())
+    }
+
     /// `Some` for the ONE X and the ONE X2: their motion samples are in ms, g and rad/s, not raw, and the times of the
     /// frames are in ms. The value is the sign of each sensor axis for the axes of the later cameras (Insta360
     /// `AlignAxes`; the gravity of the sample files agrees).
@@ -561,17 +624,31 @@ fn index_records<R: Read + Seek>(
 /// Use the same source that you used to read `trailer`.
 /// For a file that has the attitude of the camera and no IMU record (a timelapse), it gives an empty stream.
 pub fn read_imu<R: Read + Seek>(reader: &mut R, trailer: &Trailer) -> Result<Imu> {
-    let Some((at, len)) = trailer.imu_location else {
-        if trailer.attitude.is_some() {
-            return Ok(Imu::default());
+    read_imu_of_parts(&mut [(reader, trailer)])
+}
+
+/// Reads the full IMU stream of a recording of more than one file, as [`read_imu`] does for one file. `parts`: each file
+/// and its own trailer, in the order of the recording. The motion data of a file continues after its last frame, and that
+/// of the next file starts before its first frame: a sample with a time that is already there is not used.
+pub fn read_imu_of_parts<R: Read + Seek>(parts: &mut [(R, &Trailer)]) -> Result<Imu> {
+    let mut records = Vec::with_capacity(parts.len());
+    for (_, trailer) in parts.iter() {
+        let Some((at, len)) = trailer.imu_location else {
+            if trailer.attitude.is_some() {
+                return Ok(Imu::default());
+            }
+            return unsupported("no IMU record in trailer");
+        };
+        let signs = trailer.common_motion();
+        let total = sample_count(len, signs);
+        if total == 0 {
+            return unsupported("no IMU record in trailer");
         }
-        return unsupported("no IMU record in trailer");
-    };
-    let signs = trailer.common_motion();
-    let total = sample_count(len, signs);
-    if total == 0 {
-        return unsupported("no IMU record in trailer");
+        records.push((at, total, signs));
     }
+    let Some(&(at, total, signs)) = records.first() else {
+        return Ok(Imu::default());
+    };
     let mut imu = Imu {
         gyro_bias_removed: true,
         ..Imu::default()
@@ -580,6 +657,7 @@ pub fn read_imu<R: Read + Seek>(reader: &mut R, trailer: &Trailer) -> Result<Imu
     let mut still = StillBias::new();
     let (mut warm_up, mut index, mut last_ts) = (0, 0, f64::NEG_INFINITY);
     while index < total && warm_up < StillBias::WARM_UP {
+        let (reader, trailer) = &mut parts[0];
         for (sample, next) in &read_imu_chunk(reader, at, index, total, signs)? {
             if warm_up < StillBias::WARM_UP && usable_sample(sample, *next, &mut last_ts) {
                 still.process(&gyro_rate(sample, trailer.gyro_range));
@@ -588,61 +666,63 @@ pub fn read_imu<R: Read + Seek>(reader: &mut R, trailer: &Trailer) -> Result<Imu
         }
         index += IMU_READ_CHUNK;
     }
-    let raw_per_rad = 32768.0 / trailer.gyro_range.to_radians();
     let (mut first, mut last_ts) = (true, f64::NEG_INFINITY);
     let mut group: usize = 0; // samples in each average, from the sample rate of the first chunk
     let (mut group_ts, mut raw_sum, mut in_group) = (0f64, [0f64; 6], 0usize);
     let mut remainder = [0f64; 6];
-    let mut index = 0;
-    while index < total {
-        let samples = read_imu_chunk(reader, at, index, total, signs)?;
-        if group == 0 {
-            // A wrong time at an end of the chunk would give a wrong rate.
-            let (mut start, mut last, mut count) = (None, f64::NEG_INFINITY, 0usize);
+    for ((reader, trailer), (at, total, signs)) in parts.iter_mut().zip(records) {
+        let raw_per_rad = 32768.0 / trailer.gyro_range.to_radians();
+        let mut index = 0;
+        while index < total {
+            let samples = read_imu_chunk(reader, at, index, total, signs)?;
+            if group == 0 {
+                // A wrong time at an end of the chunk would give a wrong rate.
+                let (mut start, mut last, mut count) = (None, f64::NEG_INFINITY, 0usize);
+                for (sample, next) in &samples {
+                    if time_fits(sample_time(sample), *next, &mut last) {
+                        start.get_or_insert(last);
+                        count += 1;
+                    }
+                }
+                let span = last - start.unwrap_or(last);
+                let rate = count.saturating_sub(1) as f64 / (span / 1e6);
+                group = if rate.is_finite() && rate > IMU_FULL_MAX_RATE_HZ {
+                    // The tolerance keeps exactly 1000 Hz at groups of 4, not 5.
+                    (rate / IMU_FULL_MAX_RATE_HZ - 1e-3).ceil() as usize
+                } else {
+                    1
+                };
+            }
             for (sample, next) in &samples {
-                if time_fits(sample_time(sample), *next, &mut last) {
-                    start.get_or_insert(last);
-                    count += 1;
+                // As Insta360 (`PrecomputeStabilization::ConverToInsGyroData`), the stream does not get a sample at
+                // the end of a range or with an earlier time.
+                if !usable_sample(sample, *next, &mut last_ts) {
+                    continue;
+                }
+                group_ts = sample_time(sample);
+                // Each sample after the first loses the bias of the statistic after that sample.
+                let mut bias = [0.0; 3];
+                if !first {
+                    still.process(&gyro_rate(sample, trailer.gyro_range));
+                    bias = still.bias();
+                }
+                first = false;
+                for (k, sum) in raw_sum.iter_mut().enumerate() {
+                    let correction = if k < 3 {
+                        0.0
+                    } else {
+                        bias[k - 3] * raw_per_rad
+                    };
+                    *sum += f64::from(u16_at(sample, 8 + k * 2)) - correction;
+                }
+                in_group += 1;
+                if in_group == group {
+                    push_average(&mut imu, group_ts, &raw_sum, in_group, &mut remainder);
+                    (raw_sum, in_group) = ([0.0; 6], 0);
                 }
             }
-            let span = last - start.unwrap_or(last);
-            let rate = count.saturating_sub(1) as f64 / (span / 1e6);
-            group = if rate.is_finite() && rate > IMU_FULL_MAX_RATE_HZ {
-                // The tolerance keeps exactly 1000 Hz at groups of 4, not 5.
-                (rate / IMU_FULL_MAX_RATE_HZ - 1e-3).ceil() as usize
-            } else {
-                1
-            };
+            index += IMU_READ_CHUNK;
         }
-        for (sample, next) in &samples {
-            // As Insta360 (`PrecomputeStabilization::ConverToInsGyroData`), the stream does not get a sample at
-            // the end of a range or with an earlier time.
-            if !usable_sample(sample, *next, &mut last_ts) {
-                continue;
-            }
-            group_ts = sample_time(sample);
-            // Each sample after the first loses the bias of the statistic after that sample.
-            let mut bias = [0.0; 3];
-            if !first {
-                still.process(&gyro_rate(sample, trailer.gyro_range));
-                bias = still.bias();
-            }
-            first = false;
-            for (k, sum) in raw_sum.iter_mut().enumerate() {
-                let correction = if k < 3 {
-                    0.0
-                } else {
-                    bias[k - 3] * raw_per_rad
-                };
-                *sum += f64::from(u16_at(sample, 8 + k * 2)) - correction;
-            }
-            in_group += 1;
-            if in_group == group {
-                push_average(&mut imu, group_ts, &raw_sum, in_group, &mut remainder);
-                (raw_sum, in_group) = ([0.0; 6], 0);
-            }
-        }
-        index += IMU_READ_CHUNK;
     }
     if in_group > 0 {
         push_average(&mut imu, group_ts, &raw_sum, in_group, &mut remainder);

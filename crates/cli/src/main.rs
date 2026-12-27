@@ -14,10 +14,11 @@ use insta360_stitch::math::{apply, cross, dot, mul, norm, normalize, transpose, 
 use insta360_stitch::GpuStitcher;
 use insta360_stitch::{
     band_offset, check_different_files, check_photo_layout, frame_times_us, gps_track,
-    merge_bracket_owned, preview_rgb, read_imu, read_preview, read_trailer, stitch_photo_band_with,
-    uses_recorded_frame_times, video_sample_times, write_spherical_mp4_file, Defringer,
-    DenoiseSettings, Denoiser, FrameFlow, FrameFusion, FrameRotation, GpuMode, Image, Imu,
-    LensModel, PhotoSeam, Stabilization, Stitcher, Trailer, MAX_VIDEO_WIDTH,
+    merge_bracket_owned, preview_rgb, read_imu_of_parts, read_preview, read_trailer,
+    stitch_photo_band_with, uses_recorded_frame_times, video_sample_times,
+    write_spherical_mp4_file, Defringer, DenoiseSettings, Denoiser, FrameFlow, FrameFusion,
+    FrameRotation, GpuMode, Image, Imu, LensModel, PhotoSeam, Stabilization, Stitcher, Trailer,
+    MAX_VIDEO_WIDTH,
 };
 use jpeg_encoder::{ColorType, Encoder, EncodingError};
 use rayon::prelude::*;
@@ -119,7 +120,10 @@ enum Commands {
     Preview { input: PathBuf, output: PathBuf },
     /// Stitches a .insv video into an equirectangular MP4 with 360 video metadata. This command needs ffmpeg and ffprobe
     Video {
-        input: PathBuf,
+        /// The recording. The camera splits a long recording into more files (`..._001.insv`, `..._002.insv`): give all
+        /// of them, in this order, to get one video
+        #[arg(required = true)]
+        input: Vec<PathBuf>,
         output: PathBuf,
         #[command(flatten)]
         options: VideoOptions,
@@ -1041,7 +1045,7 @@ impl Probe {
 }
 
 /// The lens streams of a .insv file, from ffprobe.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Probe {
     lens_size: usize,
     /// The height of the lens streams: less than `lens_size` for the band streams of Bullet Time.
@@ -1068,6 +1072,129 @@ struct Probe {
     /// The frame times of the file are not usable (see `timeline`): each frame of the file is one output frame. `video`
     /// sets it.
     wrong_times: bool,
+    /// The list of the files with the audio, when the recording has more than one part (see `write_audio_list`). `video`
+    /// sets it.
+    audio_list: Option<PathBuf>,
+}
+
+/// A file of the recording. The camera splits a long recording into more files.
+struct Part {
+    input: PathBuf,
+    probe: Probe,
+    /// The times of the frames of the file (s), if they are usable.
+    times: Option<Vec<f64>>,
+    /// The number of output frames.
+    frames: usize,
+}
+
+/// The data of all the parts as that of one file. The parts must have the same pictures.
+fn joined_probe(parts: &[Part]) -> Result<Probe> {
+    let pictures = |p: &Probe| {
+        let size = (p.lens_size, p.lens_height, p.side_by_side);
+        (size, p.second_lens.is_some(), p.rate.clone(), p.full_range)
+    };
+    let mut probe = parts[0].probe.clone();
+    let mut frames = parts[0].frames;
+    for part in &parts[1..] {
+        let next = &part.probe;
+        if pictures(next) != pictures(&probe) {
+            return Err(format!(
+                "{} is not the next part of the recording: it has a different picture size or frame rate",
+                part.input.display()
+            )
+            .into());
+        }
+        let bits = |p: &Probe| p.file_bitrate as f64 * p.frame_count as f64;
+        let bits = bits(&probe) + bits(next);
+        probe.frame_count += next.frame_count;
+        probe.file_bitrate = (bits / probe.frame_count as f64) as u64;
+        let before = (frames as f64 * 1e6 / probe.fps).round() as u64;
+        probe.duration_us = next.duration_us.map(|duration| before + duration);
+        frames += part.frames;
+    }
+    Ok(probe)
+}
+
+/// The next file of a split recording, by the names of the camera: only the last number of the name changes.
+fn next_part_of(input: &Path) -> Option<PathBuf> {
+    let (start, number) = input.file_stem()?.to_str()?.rsplit_once('_')?;
+    let next = number.parse::<u32>().ok()?.checked_add(1)?;
+    let width = number.len();
+    let extension = input.extension()?.to_str()?;
+    Some(input.with_file_name(format!("{start}_{next:0width$}.{extension}")))
+}
+
+/// The frames of `range` that are in a part with `frames` frames after the frame `before`, as a range of that part.
+fn range_of_part(range: FrameRange, before: usize, frames: usize) -> Option<FrameRange> {
+    let first = range.first.max(before);
+    let end = (range.first + range.count).min(before + frames);
+    (first < end).then(|| FrameRange {
+        first: first - before,
+        count: end - first,
+        repeat_last: 0,
+    })
+}
+
+/// Writes the list of the parts for the ffmpeg input `concat`, which gives their audio as one stream. The camera writes
+/// the sound packet after packet into the next file: in our recording, the sound of the first file is 31 ms longer than
+/// its picture. Thus, the sound of a part starts at the end of the sound before it, and only a larger difference from the
+/// picture (lost sound) makes a gap.
+fn write_audio_list(ffprobe: &str, parts: &[Part], list: &Path) -> Result<()> {
+    let mut text = String::from("ffconcat version 1.0\n");
+    let (mut before, mut sound_end) = (0, None::<f64>);
+    // The time of the start of each file on the clock of the first.
+    let mut starts = Vec::new();
+    for part in parts {
+        let picture = parts[0].probe.start_s + before as f64 / part.probe.fps;
+        let mut start = picture - part.probe.start_s;
+        if let Some((from, seconds)) = audio_span(ffprobe, &part.input)? {
+            start = match sound_end {
+                Some(end) if (start + from - end).abs() < 0.1 => end - from,
+                _ => start,
+            };
+            sound_end = Some(start + from + seconds);
+        }
+        starts.push(start);
+        before += part.frames;
+    }
+    starts.push(before as f64 / parts[0].probe.fps);
+    for (part, start) in parts.iter().zip(starts.windows(2)) {
+        let file = std::path::absolute(&part.input)?;
+        let file = file.to_str().ok_or_else(|| {
+            format!(
+                "the path {} is not Unicode: it cannot be a part",
+                file.display()
+            )
+        })?;
+        text += &format!(
+            "file 'file:{}'\nduration {:.6}\n",
+            file.replace('\'', r"'\''"),
+            start[1] - start[0]
+        );
+    }
+    std::fs::write(list, text).map_err(|e| format!("cannot write {}: {e}", list.display()).into())
+}
+
+/// The start of the first audio stream after the start of the file, and its duration (s). `None` without audio.
+fn audio_span(ffprobe: &str, input: &Path) -> Result<Option<(f64, f64)>> {
+    let text = ffprobe_lines(
+        ffprobe,
+        input,
+        "a:0",
+        "stream=start_time,duration:format=start_time",
+    )?;
+    let mut lines = text.lines().map(|line| {
+        let value = |key: &str| -> Option<f64> {
+            let value = line.trim().split('|').find_map(|kv| kv.strip_prefix(key));
+            value?.parse().ok()
+        };
+        (value("start_time="), value("duration="))
+    });
+    let (stream, file) = (lines.next(), lines.next());
+    let (Some((Some(start), Some(duration))), Some((file_start, _))) = (stream, file) else {
+        return Ok(None);
+    };
+    Ok(Some((start - file_start.unwrap_or(0.0), duration)))
 }
 
 fn parse_seconds(text: &str) -> std::result::Result<f64, String> {
@@ -1345,9 +1472,14 @@ fn second_lens_of(input: &Path) -> Option<PathBuf> {
 
 /// The ffprobe lines of the video streams and of the file.
 fn streams_of(ffprobe: &str, input: &Path) -> Result<String> {
+    ffprobe_lines(ffprobe, input, "v", "stream=width,height,r_frame_rate,nb_frames,color_space,color_primaries,color_transfer,color_range,start_time:format=duration,start_time")
+}
+
+/// The ffprobe lines `key=value|key=value...` with the values `entries` of the streams `streams`.
+fn ffprobe_lines(ffprobe: &str, input: &Path, streams: &str, entries: &str) -> Result<String> {
     let out = Command::new(ffprobe)
-        .args(["-v", "error", "-select_streams", "v", "-show_entries"])
-        .arg("stream=width,height,r_frame_rate,nb_frames,color_space,color_primaries,color_transfer,color_range,start_time:format=duration,start_time")
+        .args(["-v", "error", "-select_streams", streams])
+        .args(["-show_entries", entries])
         .args(["-of", "compact=p=0"])
         .arg("-i")
         .arg(ffmpeg_file(input))
@@ -1454,6 +1586,7 @@ fn parse_probe(text: &str) -> Result<Probe> {
         duration_us: None,
         start_s: 0.0,
         wrong_times: false,
+        audio_list: None,
     })
 }
 
@@ -1827,6 +1960,15 @@ fn imu_or_empty(imu: insta360_stitch::Result<Imu>) -> Result<Imu> {
     }
 }
 
+/// The full motion data of the parts of a recording.
+fn motion_data(files: &mut [(BufReader<File>, Trailer)]) -> insta360_stitch::Result<Imu> {
+    let mut parts: Vec<_> = files
+        .iter_mut()
+        .map(|(file, trailer)| (file, &*trailer))
+        .collect();
+    read_imu_of_parts(&mut parts)
+}
+
 fn stabilize<T>(
     mode: Stabilization,
     rotations: impl Fn(Stabilization) -> insta360_stitch::Result<Vec<T>>,
@@ -2123,8 +2265,96 @@ fn decoder_command(
     command
 }
 
-/// The `-ss` and `-t` input options that cut the audio to the frames of `range`. The wind filter and the encoder use
-/// them both, thus they cut the same audio.
+/// The decoders of the parts of a recording. Each decoder starts at the end of the one before it: at 8K, a decoder needs
+/// much memory.
+struct Decoders {
+    now: Decoder,
+    /// The bytes of the parts before `now`, and the bytes that `now` gives.
+    before: usize,
+    total: usize,
+    /// The decoders of the next parts, and the bytes that each of them gives.
+    next: std::vec::IntoIter<(Command, usize)>,
+    /// The bytes before the first message about damage, in the parts that are done.
+    damaged: Option<usize>,
+}
+
+impl Decoders {
+    fn start(parts: Vec<(Command, usize)>) -> std::io::Result<Self> {
+        let mut next = parts.into_iter();
+        let (command, total) = next.next().expect("the range has a frame");
+        Ok(Decoders {
+            now: Decoder::start(command)?,
+            before: 0,
+            total,
+            next,
+            damaged: None,
+        })
+    }
+
+    fn stop(&mut self) {
+        self.now.process.kill().ok();
+        self.now.process.wait().ok();
+    }
+
+    /// The bytes before the first message about damage. ffmpeg also decodes some frames after the range: a message about
+    /// them does not count.
+    fn damage(self) -> Option<usize> {
+        let of_now = self.now.messages.join().ok().flatten();
+        let of_now = of_now.filter(|&bytes| bytes < self.total);
+        self.damaged.or(of_now.map(|bytes| self.before + bytes))
+    }
+}
+
+impl Read for Decoders {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            let n = self.now.read(buffer)?;
+            // After a part with too few frames, the frames of the next part would be too early.
+            if n > 0 || buffer.is_empty() || self.now.bytes.load(Ordering::Relaxed) < self.total {
+                return Ok(n);
+            }
+            let Some((command, total)) = self.next.next() else {
+                return Ok(0);
+            };
+            self.stop();
+            let done = Decoders {
+                now: std::mem::replace(&mut self.now, Decoder::start(command)?),
+                next: Vec::new().into_iter(),
+                ..*self
+            };
+            self.damaged = done.damage();
+            self.before += self.total;
+            self.total = total;
+        }
+    }
+}
+
+/// The ffmpeg input options and the file of the audio of `range`. The wind filter and the encoder use them both, thus
+/// they get the same audio.
+fn audio_source<'a>(
+    probe: &'a Probe,
+    input: &'a Path,
+    range: FrameRange,
+) -> (Vec<String>, &'a Path) {
+    let cut = audio_range(probe, range);
+    match &probe.audio_list {
+        // safe: the paths in the list are the inputs of the user, in any folder. auto_convert: ffmpeg also reads the
+        // video of the files here, and would stop at damage in it.
+        Some(list) => (
+            [
+                ["-f", "concat", "-safe", "0", "-auto_convert", "0"]
+                    .map(String::from)
+                    .to_vec(),
+                cut,
+            ]
+            .concat(),
+            list,
+        ),
+        None => (cut, input),
+    }
+}
+
+/// The `-ss` and `-t` input options that cut the audio to the frames of `range`.
 fn audio_range(probe: &Probe, range: FrameRange) -> Vec<String> {
     match range.is_part_of(probe) || probe.start_s > 0.0 {
         true => vec![
@@ -2171,9 +2401,12 @@ fn encoder_command(
         .args(&probe.colour_args)
         .args(["-i", "pipe:0"]);
     // The audio of the same range. ffmpeg cuts the copied audio at the packets (approximately 21 ms).
-    let audio_range = audio_range(probe, range);
-    let cut = !audio_range.is_empty();
-    command.args(audio_range).arg("-i").arg(ffmpeg_file(input));
+    let cut = !audio_range(probe, range).is_empty();
+    let (audio_options, audio_file) = audio_source(probe, input, range);
+    command
+        .args(audio_options)
+        .arg("-i")
+        .arg(ffmpeg_file(audio_file));
     // The filtered audio (input 2) is already cut to the range.
     if let Some(audio) = audio {
         command
@@ -2184,6 +2417,14 @@ fn encoder_command(
             .arg("-i")
             .arg(ffmpeg_file(audio));
     }
+    // A list does not give the metadata of its files.
+    let metadata = match &probe.audio_list {
+        Some(_) => {
+            command.arg("-i").arg(ffmpeg_file(input));
+            2 + usize::from(audio.is_some())
+        }
+        None => 1,
+    };
     command.args(["-map", "0:v:0"]);
     let mut filters = Vec::new();
     // The view of the stitched frame, which looks along the stick (see `BULLET_TIME_VIEW`).
@@ -2223,7 +2464,7 @@ fn encoder_command(
     }
     command
         // The global metadata (for example creation_time) of the .insv. ffmpeg copies it from input 0 only.
-        .args(["-map_metadata", "1"])
+        .args(["-map_metadata", &metadata.to_string()])
         .args(args)
         // ffmpeg writes moov at the end. with_360_metadata moves it to the start and adds the 360 video metadata.
         .arg(ffmpeg_file(stitched));
@@ -2231,13 +2472,19 @@ fn encoder_command(
 }
 
 fn video(
-    input: &Path,
+    inputs: &[PathBuf],
     output: &Path,
     options: &VideoOptions,
     flow_threads: usize,
     gpu: GpuMode,
 ) -> Result<()> {
-    check_output(input, output)?;
+    for input in inputs {
+        check_output(input, output)?;
+    }
+    let input = &inputs[0];
+    if inputs.len() > 1 && options.second_lens.is_some() {
+        return Err("--second-lens is for a recording of one part".into());
+    }
     // The finished video becomes the output with a rename, which replaces a device or a pipe.
     if is_stream(output) {
         return Err(format!("the output {} is not a file", output.display()).into());
@@ -2249,26 +2496,50 @@ fn video(
         .as_deref()
         .map(seam_model::open)
         .transpose()?;
-    let stitcher = Stitcher::new(trailer_of(input)?);
+    let mut stitcher = Stitcher::new(trailer_of(input)?);
     check_supported(input, &stitcher)?;
-    let mut reader = BufReader::new(open(input)?);
     if let Some(second_lens) = &options.second_lens {
         check_different_files(second_lens, output)?;
     }
-    let mut probe = probe(&options.ffprobe, input, options.second_lens.as_deref())?;
-    // From here, `probe.frame_count` is the number of output frames.
-    let file_frames = probe.frame_count;
     let times_of = |file: &Path, stream: usize| {
         let mut file = BufReader::new(File::open(file).ok()?);
         video_sample_times(&mut file, stream).ok().flatten()
     };
-    let second = match &probe.second_lens {
-        Some(file) => times_of(file, 0),
-        None => times_of(input, 1),
-    };
-    let first = times_of(input, 0);
-    let same_times = lens_times_agree(first.as_deref(), second.as_deref());
-    let mut video_times = first.and_then(|times| Some(times.get(..file_frames)?.to_vec()));
+    let mut same_times = Ok(());
+    let mut parts = Vec::with_capacity(inputs.len());
+    for input in inputs {
+        let probe = probe(&options.ffprobe, input, options.second_lens.as_deref())?;
+        let second = match &probe.second_lens {
+            Some(file) => times_of(file, 0),
+            None => times_of(input, 1),
+        };
+        let first = times_of(input, 0);
+        same_times = same_times.and(lens_times_agree(first.as_deref(), second.as_deref()));
+        let times = first.and_then(|times| Some(times.get(..probe.frame_count)?.to_vec()));
+        parts.push(Part {
+            input: input.clone(),
+            frames: probe.frame_count,
+            probe,
+            times,
+        });
+    }
+    // The times of all frames on the clock of the first part: a part starts one frame after the end of the part before.
+    let mut video_times = Some(Vec::new());
+    let mut before = 0;
+    for part in &mut parts {
+        let fps = part.probe.fps;
+        if let Some(&last) = part.times.as_ref().and_then(|times| times.last()) {
+            part.frames = (last * fps).round() as usize + 1;
+        }
+        video_times = video_times.zip(part.times.take()).map(|(mut all, times)| {
+            all.extend(times.iter().map(|time| before as f64 / fps + time));
+            all
+        });
+        before += part.frames;
+    }
+    let mut probe = joined_probe(&parts)?;
+    // From here, `probe.frame_count` is the number of output frames.
+    let file_frames = probe.frame_count;
     let timeline = match video_times
         .as_deref()
         .map(|times| same_times.and_then(|()| timeline(times, probe.fps)))
@@ -2277,6 +2548,10 @@ fn video(
             eprintln!("insta360-stitch: {why}. Each frame of the recording is one output frame");
             // The duration of the file comes from the same times.
             (probe.wrong_times, probe.duration_us, video_times) = (true, None, None);
+            for part in &mut parts {
+                part.probe.wrong_times = true;
+                part.frames = part.probe.frame_count;
+            }
             None
         }
         Some(Ok(timeline)) => timeline,
@@ -2289,6 +2564,24 @@ fn video(
             "insta360-stitch: the recording has {file_frames} frames in the time of {}. The frame before each gap is repeated",
             timeline.len()
         );
+    }
+    // The motion data of all parts, with the trailers of the files as they are.
+    let mut files = Vec::with_capacity(parts.len());
+    for part in &parts {
+        files.push((BufReader::new(open(&part.input)?), trailer_of(&part.input)?));
+    }
+    let mut before = parts[0].probe.frame_count;
+    for (part, (_, next)) in parts.iter().zip(&files).skip(1) {
+        stitcher
+            .trailer
+            .join_next_part(next, before, probe.fps)
+            .map_err(|e| format!("cannot join {}: {e}", part.input.display()))?;
+        before += part.probe.frame_count;
+    }
+    if let Some(next) =
+        (inputs.last().and_then(|last| next_part_of(last))).filter(|next| next.exists())
+    {
+        eprintln!("insta360-stitch: {} is the next part of this recording: give it as one more input to have it in the video", next.display());
     }
     // The camera data has one entry for each frame of the file, or also entries of missing frames.
     let all_frames = timeline
@@ -2355,11 +2648,11 @@ fn video(
     // trailer for its orientation.
     let imu = match (mode, rolling) {
         // The Bullet Time view needs the level of each frame.
-        _ if options.bullet_time_view => read_imu(&mut reader, &stitcher.trailer)?,
+        _ if options.bullet_time_view => motion_data(&mut files)?,
         (Stabilization::Off, false) if !cut_bullet_time => Imu::default(),
         // Without IMU data, the video has no stabilization (`stabilize` shows a warning), no rolling shutter
         // correction and no Bullet Time cut. A read error stops the command.
-        _ => imu_or_empty(read_imu(&mut reader, &stitcher.trailer))?,
+        _ => imu_or_empty(motion_data(&mut files))?,
     };
     let (mode, mut rotations) = stabilize(mode, |mode| {
         stitcher.frame_motions(&imu, camera_frames, probe.fps, mode, rolling)
@@ -2531,21 +2824,36 @@ fn video(
         let flow_pool = rayon::ThreadPoolBuilder::new()
             .num_threads(flow_threads)
             .build()?;
+        if parts.len() > 1 {
+            let list = folder.join("audio.txt");
+            write_audio_list(&options.ffprobe, &parts, &list)?;
+            probe.audio_list = Some(list);
+        }
         let audio = folder.join("audio.f32");
+        let (audio_options, audio_file) = audio_source(&probe, input, range);
         let filtered = options.wind_filter
             && wind_filter::filter(
                 &options.ffmpeg,
                 &options.ffprobe,
                 input,
-                &audio_range(&probe, range),
+                audio_file,
+                &audio_options,
                 &audio,
             )?;
         if options.wind_filter && !filtered {
             eprintln!("insta360-stitch: the video has no audio in the range: no wind filter");
         }
-        let decoder = decoder_command(options, &probe, lens_size, band, input, range);
-        let mut decoder =
-            Decoder::start(decoder).map_err(|e| format!("cannot start {}: {e}", options.ffmpeg))?;
+        let (mut decoders, mut before) = (Vec::new(), 0);
+        for part in &parts {
+            if let Some(range) = range_of_part(range, before, part.frames) {
+                let command =
+                    decoder_command(options, &part.probe, lens_size, band, &part.input, range);
+                decoders.push((command, range.count * frames.input_frame_bytes()));
+            }
+            before += part.frames;
+        }
+        let mut decoder = Decoders::start(decoders)
+            .map_err(|e| format!("cannot start {}: {e}", options.ffmpeg))?;
         let mut encoder = encoder_command(
             options,
             &probe,
@@ -2647,8 +2955,7 @@ fn video(
         let count = match count {
             Ok(count) => count,
             Err(error) => {
-                decoder.process.kill().ok();
-                decoder.process.wait().ok();
+                decoder.stop();
                 // An encoder that stopped is the cause, not the closed pipe that the stitch then sees.
                 let status = encoder.wait()?;
                 if !status.success() {
@@ -2661,10 +2968,9 @@ fn video(
             }
         };
         let decoder_status = if count < range.count {
-            Some(decoder.process.wait()?)
+            Some(decoder.now.process.wait()?)
         } else {
-            decoder.process.kill().ok();
-            decoder.process.wait().ok();
+            decoder.stop();
             None
         };
         let encoder_status = encoder.wait()?;
@@ -2684,11 +2990,9 @@ fn video(
             return Err("the decoder gave no frames".into());
         }
         // The decoder works ahead of its output: the damage is after this frame.
-        let damaged = decoder.messages.join().ok().flatten();
-        let damaged = damaged
-            .map(|bytes| bytes / frames.input_frame_bytes())
-            .filter(|&n| n < range.count)
-            .map(|n| range.first + n);
+        let damaged = decoder
+            .damage()
+            .map(|bytes| range.first + bytes / frames.input_frame_bytes());
         Ok((count, damaged))
     })();
     // After an error here, the folder stays: it has the finished video.
@@ -3175,7 +3479,14 @@ mod tests {
             photo(&cut, None, &[]),
             photo(&whole, Some(&cut), &[]),
             photo(&whole, None, &[whole.clone(), cut.clone()]),
-            video(&cut, &output, &test_video_options(), 1, GpuMode::Off).unwrap_err(),
+            video(
+                std::slice::from_ref(&cut),
+                &output,
+                &test_video_options(),
+                1,
+                GpuMode::Off,
+            )
+            .unwrap_err(),
         ] {
             let error = error.to_string();
             assert!(error.contains("cut.insp"), "{error}");
@@ -3215,9 +3526,15 @@ mod tests {
             photo(&other, &[]),
             photo(&whole, &[whole.clone(), other.clone()]),
             // ffprobe finds no lens streams in this file.
-            video(&other, &output, &test_video_options(), 1, GpuMode::Off)
-                .unwrap_err()
-                .to_string(),
+            video(
+                std::slice::from_ref(&other),
+                &output,
+                &test_video_options(),
+                1,
+                GpuMode::Off,
+            )
+            .unwrap_err()
+            .to_string(),
         ] {
             assert!(error.contains("unsupported lens type 97"), "{error}");
             assert!(error.contains("other.insp"), "{error}");
@@ -3254,7 +3571,7 @@ mod tests {
         write_atomically(Path::new("NUL"), |out| Ok(out.write_all(b"new")?)).unwrap();
         let input = Path::new("no-such.insv");
         let error = video(
-            input,
+            &[input.to_path_buf()],
             Path::new("NUL"),
             &test_video_options(),
             1,
@@ -3293,7 +3610,7 @@ mod tests {
         // `video` renames a file to the output: as root, this replaced /dev/null.
         let input = folder.join("no-such.insv");
         let options = test_video_options();
-        let error = video(&input, Path::new("/dev/null"), &options, 1, GpuMode::Off);
+        let error = video(&[input], Path::new("/dev/null"), &options, 1, GpuMode::Off);
         let error = error.unwrap_err().to_string();
         assert!(
             error.contains("the output /dev/null is not a file"),
@@ -3318,7 +3635,7 @@ mod tests {
         // `video` cannot replace it.
         let output = PathBuf::from(format!("/dev/fd/{fd}"));
         let input = folder.join("no-such.insv");
-        let error = video(&input, &output, &test_video_options(), 1, GpuMode::Off);
+        let error = video(&[input], &output, &test_video_options(), 1, GpuMode::Off);
         let error = error.unwrap_err().to_string();
         assert!(error.contains("is not a file"), "{error}");
         // A usual file in memory.
@@ -3723,7 +4040,13 @@ mod tests {
         let results = [
             photo(&file, &file, 95, None, &[], GpuMode::Auto),
             preview(&file, &file),
-            video(&file, &file, &test_video_options(), 2, GpuMode::Auto),
+            video(
+                std::slice::from_ref(&file),
+                &file,
+                &test_video_options(),
+                2,
+                GpuMode::Auto,
+            ),
         ];
         for result in results {
             let error = result.unwrap_err().to_string();
@@ -3797,6 +4120,7 @@ mod tests {
                 duration_us: None,
                 start_s: 0.0,
                 wrong_times: false,
+                audio_list: None,
             }
         );
         // A small copy (.lrv): one stream with the two lenses.

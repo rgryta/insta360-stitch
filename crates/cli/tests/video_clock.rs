@@ -68,20 +68,39 @@ fn recording_of(
         .unwrap();
     assert!(status.success());
 
-    let mut imu = trailer::imu_samples(10_000, 1000, [-4096, 0, 0], 1_000_000);
+    let input = dir.join("in.insv");
+    add_camera_data(
+        &mp4,
+        &input,
+        0..10_000,
+        (0..FRAMES).filter(|&n| kept(n)),
+        0,
+        fields,
+    );
+    (dir, input)
+}
+
+/// Writes the video `mp4` with a trailer to `input`: the motion samples `samples` of the recording (one each ms from 1 s),
+/// the exposures of the frames `exposed`, and the number of the first frame in this file.
+fn add_camera_data(
+    mp4: &Path,
+    input: &Path,
+    samples: std::ops::Range<usize>,
+    exposed: impl Iterator<Item = usize>,
+    first: usize,
+    fields: &[Vec<u8>],
+) {
+    let start = 1_000_000 + samples.start as u64 * 1000;
+    let mut imu = trailer::imu_samples(samples.len(), 1000, [-4096, 0, 0], start);
     for sample in imu.chunks_mut(20) {
         // The gyroscope: 90 degrees/s in a range of 2000 degrees/s.
         sample[14..16].copy_from_slice(&(32768u16 + 1475).to_le_bytes());
     }
-    let first_frame = 6_000_000u64;
-    let exposures: Vec<u8> = (0..FRAMES)
-        .filter(|&n| kept(n))
-        .flat_map(|n| {
-            let end = first_frame + (n as f64 * 1e6 / 30.0).round() as u64;
-            [end.to_le_bytes(), 0.001f64.to_le_bytes()].concat()
-        })
+    let time = |n: usize| 6_000_000 + (n as f64 * 1e6 / 30.0).round() as u64;
+    let exposures: Vec<u8> = exposed
+        .flat_map(|n| [time(n).to_le_bytes(), 0.001f64.to_le_bytes()].concat())
         .collect();
-    let mut insv = std::fs::read(&mp4).unwrap();
+    let mut insv = std::fs::read(mp4).unwrap();
     insv.extend(trailer::trailer(&[
         trailer::record(0x300, &imu),
         trailer::record(0x400, &exposures),
@@ -89,16 +108,33 @@ fn recording_of(
             &[
                 &[
                     trailer::field_bytes(5, trailer::OFFSET.as_bytes()),
-                    trailer::field_varint(24, first_frame),
+                    trailer::field_varint(24, time(first)),
                 ],
                 fields,
             ]
             .concat(),
         ),
     ]));
-    let input = dir.join("in.insv");
-    std::fs::write(&input, insv).unwrap();
-    (dir, input)
+    std::fs::write(input, insv).unwrap();
+}
+
+/// Splits a `recording` as the camera does, at the frame 30: the picture and the sound continue in the next file, and
+/// the motion data and the exposures of the two files overlap.
+fn split(input: &Path) -> [PathBuf; 2] {
+    let file = |name: &str| input.with_file_name(name);
+    let status = Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-i"])
+        .arg(file("lenses.mp4"))
+        .args(["-map", "0", "-c", "copy", "-f", "segment"])
+        .args(["-segment_times", "1", "-reset_timestamps", "1"])
+        .arg(file("part%d.mp4"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let parts = [1, 2].map(|n| file(&format!("VID_20260101_100000_00_00{n}.insv")));
+    add_camera_data(&file("part0.mp4"), &parts[0], 0..6503, 0..40, 0, &[]);
+    add_camera_data(&file("part1.mp4"), &parts[1], 5201..10_000, 25..60, 30, &[]);
+    parts
 }
 
 /// Writes zeros over the packets `packets` of the video stream `stream`: over all of it, or (`inside`) over its second
@@ -630,5 +666,106 @@ fn an_encoder_that_stops_in_the_middle_gives_an_error_and_keeps_the_older_video(
         // The work folder is deleted.
         assert_eq!(files(), before, "{log}");
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_parts_of_a_split_recording_give_the_video_of_one_file() {
+    if no_ffmpeg() {
+        return;
+    }
+    let (dir, input) = recording("it's split", ["setpts=N*1000"; 2], |_| true);
+    let [first, second] = split(&input);
+    let first = first.to_str().unwrap();
+    // The full recording, a range over the join, and a range in each part.
+    for range in [
+        &["--end", "1.967"][..],
+        &["--start", "0.7", "--end", "1.4"],
+        &["--start", "0.2", "--end", "0.5"],
+        &["--start", "1.2", "--end", "1.5"],
+    ] {
+        let (error, want) = stitch(&input, range);
+        assert_eq!(error, None);
+        let tone = range[1] != "0.2" && range[1] != "1.2";
+        let start = tone.then(|| tone_start(&input));
+        let (error, frames) = stitch(&second, &[range, &[first]].concat());
+        assert_eq!((error, frames.len()), (None, want.len()), "{range:?}");
+        for (n, frame) in frames.iter().enumerate() {
+            assert!(*frame == want[n], "{range:?}: frame {n}");
+        }
+        if let Some(start) = start {
+            let of_parts = tone_start(&input);
+            assert!(
+                (of_parts - start).abs() < 0.03,
+                "{range:?}: {of_parts} {start}"
+            );
+        }
+    }
+    // The filtered sound has no gap at the join: the tone starts there.
+    let (error, _) = stitch(&second, &["--end", "1.967", "--wind-filter", first]);
+    assert_eq!(error, None);
+    let start = tone_start(&input);
+    assert!((start - 1.0).abs() < 0.1, "{start}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_damaged_part_does_not_move_the_frames_of_the_next_part() {
+    if no_ffmpeg() {
+        return;
+    }
+    let (dir, input) = recording("split-damage", ["setpts=N*1000"; 2], |_| true);
+    let (_, want) = whole(&input);
+    for damaged in 0..2 {
+        let parts = split(&input);
+        damage(&parts[damaged], 0, 13..18, false);
+        let (error, frames) = stitch(&parts[1], &["--end", "1.967", parts[0].to_str().unwrap()]);
+        let error = error.expect("exit code 0");
+        let frame: usize = error
+            .split("damaged after frame ")
+            .nth(1)
+            .and_then(|text| text.split_whitespace().next()?.parse().ok())
+            .unwrap_or_else(|| panic!("{error}"));
+        assert!(
+            (30 * damaged..=30 * damaged + 13).contains(&frame),
+            "{error}"
+        );
+        assert_eq!(frames.len(), FRAMES);
+        for n in (0..FRAMES).filter(|n| !(10..20).contains(&(n - n / 30 * 30)) || n / 30 != damaged)
+        {
+            assert!(frames[n] == want[n], "part {damaged}: frame {n}");
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn files_that_are_not_the_parts_of_one_recording_are_refused_and_a_part_names_the_next_one() {
+    if no_ffmpeg() {
+        return;
+    }
+    let (dir, input) = recording("not-parts", ["setpts=N*1000"; 2], |_| true);
+    let [first, second] = split(&input);
+    let path = |file: &Path| file.to_str().unwrap().to_string();
+    // The wrong order, the same file two times, and no output file.
+    for (inputs, message) in [
+        ([&second, &first], "is not the next part"),
+        ([&first, &first], "is not the next part"),
+    ] {
+        let (error, _) = stitch(inputs[1], &[&path(inputs[0])]);
+        let error = error.expect("exit code 0");
+        assert!(error.contains(message), "{error}");
+    }
+    let run = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+        .args(["video", &path(&first), &path(&second)])
+        .output()
+        .unwrap();
+    assert!(!run.status.success());
+    let error = String::from_utf8_lossy(&run.stderr);
+    assert!(error.contains("extension of a camera file"), "{error}");
+    let (run, _) = stitch_on("off", &first, &["--no-denoise", "--end", "0.1"]);
+    let text = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{text}");
+    assert!(text.contains(&path(&second)), "{text}");
     std::fs::remove_dir_all(&dir).unwrap();
 }

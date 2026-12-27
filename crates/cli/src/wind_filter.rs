@@ -10,12 +10,14 @@ pub use insta360_stitch::wind_filter::{CHANNELS, SAMPLE_RATE};
 
 use crate::{ffmpeg_file, Result};
 
-/// Filters the first audio stream of `input` (cut with the `-ss`/`-t` options of `range`) and writes it to `out` as
-/// raw f32le stereo at 48 kHz. Returns false and writes no samples if the file has no audio.
+/// Filters the first audio stream of `source` (with the ffmpeg input options `range`) and writes it to `out` as raw
+/// f32le stereo at 48 kHz. Returns false and writes no samples if the file `input` has no audio. `source` is `input`, or
+/// the list of the parts of the recording.
 pub fn filter(
     ffmpeg: &str,
     ffprobe: &str,
     input: &Path,
+    source: &Path,
     range: &[String],
     out: &Path,
 ) -> Result<bool> {
@@ -23,7 +25,7 @@ pub fn filter(
         return Ok(false);
     };
     let started = std::time::Instant::now();
-    let mut decoder = decoder_command(ffmpeg, input, range, channels)
+    let mut decoder = decoder_command(ffmpeg, source, range, channels)
         .spawn()
         .map_err(|e| format!("cannot start {ffmpeg}: {e}"))?;
     let messages = BufReader::new(decoder.stderr.take().ok_or("no ffmpeg messages")?);
