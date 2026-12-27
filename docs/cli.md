@@ -194,12 +194,15 @@ this order, before the output. The CLI makes one video of them:
   seam flow, the colour fusion and the denoise continue over it.
 - The audio continues without a gap or a click. In our recording, the camera writes the sound packet after packet into the
   next file.
+- If the last frames of a file are missing, but the exposure table of the camera has them, the last frame that is there
+  repeats until the next file. Thus, the picture, the view and the sound of the next file keep their time.
 - `--start` and `--end` are times in the full recording. The camera trim applies to the start of the first file and to
   the end of the last file.
 - The metadata of the video (for example `creation_time`) is that of the first file.
 
 The CLI refuses a file that does not continue the file before it: a different camera, picture size or frame rate, or a first
-frame that is more than 1 s from the end of the file before. A TimeShift, a timelapse and a Bullet Time clip of more
+frame that is more than 1 s from the end of the file before. A longer time is only possible if the exposure table of the
+file before goes on to that frame. A TimeShift, a timelapse and a Bullet Time clip of more
 than one file are not supported, because we have no such recording. If you give only a part, the video has only that part,
 and the CLI shows the name of the next one. We tested this on one X5 recording with two files.
 

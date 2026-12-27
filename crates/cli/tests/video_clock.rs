@@ -207,7 +207,9 @@ fn tone_start_with(input: &Path, options: &[&str]) -> f64 {
         .args(options)
         .arg("-i")
         .arg(input.with_file_name("out.mp4"))
-        .args(["-map", "0:a", "-ac", "1", "-f", "s16le", "pipe:1"])
+        // Raw sound has no times: this fills a hole in the sound.
+        .args(["-map", "0:a", "-af", "aresample=async=1:min_hard_comp=0.01"])
+        .args(["-ac", "1", "-f", "s16le", "pipe:1"])
         .output()
         .unwrap();
     let mut samples = raw.stdout.as_chunks().0.iter();
@@ -707,6 +709,58 @@ fn the_parts_of_a_split_recording_give_the_video_of_one_file() {
     assert_eq!(error, None);
     let start = tone_start(&input);
     assert!((start - 1.0).abs() < 0.1, "{start}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_last_frame_of_a_part_repeats_over_the_frames_that_the_part_does_not_have() {
+    if no_ffmpeg() {
+        return;
+    }
+    let (dir, input) = recording("split-gap", ["setpts=N*1000"; 2], |_| true);
+    let (_, want) = whole(&input);
+    let [first, second] = split(&input);
+    let path = first.to_str().unwrap().to_string();
+    // The first file does not have its last 2 pictures (67 ms), and then also not the sound of them.
+    for sound in ["0", "gte(n,44)"] {
+        let short = dir.join("short.mp4");
+        let status = Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-i"])
+            .arg(dir.join("part0.mp4"))
+            .args(["-map", "0", "-c", "copy"])
+            .args(["-bsf:v", "noise=drop='gte(n,28)'"])
+            .args(["-bsf:a", &format!("noise=drop='{sound}'")])
+            .arg(&short)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        add_camera_data(&short, &first, 0..6503, 0..40, 0, &[]);
+        // The full recording, ranges that start and end in the gap, and a range after it.
+        let ranges = [
+            (&["--end", "1.967"][..], 0..60),
+            (&["--start", "0.96", "--end", "1.4"], 29..43),
+            (&["--start", "0.5", "--end", "0.94"], 15..29),
+            (&["--start", "0.93", "--end", "0.97"], 28..30),
+            (&["--start", "1.2", "--end", "1.5"], 36..46),
+        ];
+        let few = if sound == "0" { ranges.len() } else { 2 };
+        for (range, places) in ranges.into_iter().take(few) {
+            let (error, frames) = stitch(&second, &[range, &[&path]].concat());
+            assert_eq!((error, frames.len()), (None, places.len()), "{range:?}");
+            for (frame, n) in frames.iter().zip(places.clone()) {
+                let shown = if (28..30).contains(&n) { 27 } else { n };
+                assert!(*frame == want[shown], "{range:?}: frame {n}");
+            }
+            if places.contains(&30) {
+                let tone = tone_start(&input) + places.start as f64 / 30.0;
+                assert!((tone - 1.0).abs() < 0.03, "{range:?}, {sound}: {tone}");
+            }
+        }
+    }
+    let (error, _) = stitch(&second, &["--end", "1.967", "--wind-filter", &path]);
+    assert_eq!(error, None);
+    let tone = tone_start(&input);
+    assert!((tone - 1.0).abs() < 0.03, "{tone}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

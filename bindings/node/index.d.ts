@@ -287,7 +287,7 @@ export declare class Defringer {
 export declare class Recording {
   /** The number of output frames of the whole recording. */
   readonly frameCount: number
-  /** The number of output frames of each file. */
+  /** The number of output frames of each file. If a file has fewer frames, repeat its last frame. */
   readonly partFrames: Array<number>
   /**
    * Is `false` if the frame times in the files are not usable. Each frame of the files is then one output frame: do

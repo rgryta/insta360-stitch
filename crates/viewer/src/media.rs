@@ -341,7 +341,7 @@ impl Track {
                 lens,
                 band,
                 &part.input,
-                range,
+                part.file_range(range),
             ));
         }
         Ok(Decode {
@@ -405,5 +405,61 @@ mod tests {
         assert_eq!((half.width, half.height), (2, 1));
         // Red of the first pixel: the mean of 0, 30, 120 and 150.
         assert_eq!(half.data[..4], [75, 85, 95, 255]);
+    }
+
+    #[test]
+    fn the_last_frame_and_the_sound_of_a_part_stay_until_the_next_part() {
+        let has = |tool| Command::new(tool).arg("-version").output().is_ok();
+        if !has("ffmpeg") || !has("ffprobe") {
+            crate::trailer::skipped("INSTA360_EXPECT_FFMPEG", "no ffmpeg");
+            return;
+        }
+        use crate::trailer::{field_bytes, field_varint, imu_samples, metadata, record, trailer};
+        let folder = std::env::temp_dir().join(format!("i360-gap-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let time = |n: u64| 2_000_000 + n * 1_000_000 / 30;
+        // The first file has the frames 0 to 27 of 30, and its exposure table has all of them.
+        let files = [(1, 0, 28), (2, 30, 20)].map(|(number, first, count)| {
+            let video = folder.join("video.mp4");
+            let status = Command::new("ffmpeg")
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+                .arg(format!("color=size=256x256:rate=30,format=yuv420p,geq=lum=4*(N+{first}):cb=128:cr=128,setparams=range=pc,format=yuvj420p"))
+                .args(["-map", "0", "-map", "0", "-frames:v", &count.to_string()])
+                .args(["-c:v", "libx264", "-qp", "0", "-bf", "0", "-color_range", "pc"])
+                .arg(&video)
+                .status();
+            assert!(status.unwrap().success());
+            let mut bytes = std::fs::read(&video).unwrap();
+            let exposures = (0..60).flat_map(|n| [time(n).to_le_bytes(), 0.001f64.to_le_bytes()]);
+            bytes.extend(trailer(&[
+                record(0x300, &imu_samples(4000, 1000, [-4096, 0, 0], 1_000_000)),
+                record(0x400, &exposures.flatten().collect::<Vec<u8>>()),
+                metadata(&[
+                    field_bytes(5, crate::trailer::OFFSET.as_bytes()),
+                    field_varint(24, time(first)),
+                ]),
+            ]));
+            let file = folder.join(format!("VID_20260101_130000_00_00{number}.insv"));
+            std::fs::write(&file, bytes).unwrap();
+            file
+        });
+        let mut track = Video::open(&files[0]).unwrap().play;
+        assert_eq!(track.last(), 49);
+        for first in [0, 29, 40] {
+            let decode = track.decode(first, usize::MAX).unwrap();
+            let mut shown = Vec::new();
+            for mut command in decode.commands {
+                let pictures = command.output().unwrap().stdout;
+                let frames = pictures.chunks(decode.frame_bytes);
+                shown.extend(frames.map(|frame| (usize::from(frame[256 * 128 + 128]) + 2) / 4));
+            }
+            let want: Vec<usize> = (first..50)
+                .map(|n| if (28..30).contains(&n) { 27 } else { n })
+                .collect();
+            assert_eq!(shown, want);
+            let seconds: f64 = track.sound(first).iter().map(|part| part.seconds).sum();
+            assert!((seconds - (50 - first) as f64 / 30.0).abs() < 1e-9);
+        }
+        std::fs::remove_dir_all(folder).ok();
     }
 }
