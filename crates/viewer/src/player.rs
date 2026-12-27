@@ -145,7 +145,14 @@ impl Shared {
                 (Want::Open(path), video) => {
                     // The memory of the old one goes first.
                     *video = None;
-                    self.open(path, limit).map(|opened| *video = opened)
+                    self.open(path, limit).and_then(|opened| {
+                        // The video stays when its first picture fails: the play can be good.
+                        *video = opened;
+                        match video {
+                            Some(video) => self.jump(video, 0.0, true),
+                            None => Ok(()),
+                        }
+                    })
                 }
                 (Want::Jump { time, drag }, Some(video)) => self.jump(video, time, drag),
                 (Want::Play { time, original }, Some(video)) => self.play(video, time, original),
@@ -210,7 +217,7 @@ impl Shared {
             self.show_picture(picture, None);
             return Ok(None);
         }
-        let mut video = Video::open(&path)?;
+        let video = Video::open(&path)?;
         self.show(|shown| {
             shown.media = Some(MediaInfo {
                 video: Some((video.end, video.fps)),
@@ -218,7 +225,6 @@ impl Shared {
                 notes: video.notes.clone(),
             });
         });
-        self.jump(&mut video, 0.0, true)?;
         Ok(Some(video))
     }
 
@@ -232,8 +238,8 @@ impl Shared {
                 false => track.decode_key(n)?,
             };
             let n = decode.first;
-            let frame = self.one_frame(decode)?;
-            if let Some(frame) = frame {
+            // Without the fast picture, the sharp one comes, or its error.
+            if let Ok(Some(frame)) = self.one_frame(decode) {
                 // The time stays that of the mouse: the picture can be a key frame before it, and the mouse can move on.
                 self.show_picture(track.stitch(n, &frame)?, None);
             }
@@ -701,6 +707,28 @@ mod tests {
             assert!(player.shown().time <= first as f64 / 30.0);
             make(&input, 60, 2, &[]);
         }
+        std::fs::remove_dir_all(folder).ok();
+    }
+
+    #[test]
+    fn the_small_copy_plays_when_the_recording_cannot_be_decoded() {
+        let Some((_one, folder, input)) = recording("only-small", true) else {
+            return;
+        };
+        damage(&input, 0);
+        let player = Player::start(8192, || {});
+        open(&player, input);
+        error_of(&player);
+        player.shown().picture = None;
+        player.ask(Want::Play {
+            time: 1.0,
+            original: false,
+        });
+        while player.shown().error.is_some() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(picture(&player), (256, 30, 1.0));
+        drop(player);
         std::fs::remove_dir_all(folder).ok();
     }
 
