@@ -399,12 +399,18 @@ impl Shared {
     }
 }
 
-/// The last message of ffmpeg. For equal messages, ffmpeg writes the message one time, and then only their number.
+/// The last message of ffmpeg that has a reason. For equal messages, ffmpeg writes the message one time, and then only
+/// their number. When no frame comes out, the filters (`fc`) and the output (`vost`, `out`) then also write a message.
 fn last_message(messages: impl BufRead) -> Option<String> {
     let lines = messages.lines().map_while(|line| line.ok());
+    let after = |line: &str| {
+        ["[fc#", "[vost#", "[out#"]
+            .iter()
+            .any(|part| line.starts_with(part))
+    };
     lines
         .filter(|line| !line.trim_start().starts_with("Last message repeated"))
-        .last()
+        .reduce(|last, line| if after(&line) { last } else { line })
 }
 
 #[cfg(test)]
@@ -910,11 +916,16 @@ mod tests {
     }
 
     #[test]
-    fn the_message_of_ffmpeg_is_not_the_number_of_equal_messages() {
+    fn the_message_of_ffmpeg_is_the_reason() {
         let last = |text: &str| last_message(text.as_bytes());
         let text = "a\nthe reason\n    Last message repeated 9 times\n";
         assert_eq!(last(text).as_deref(), Some("the reason"));
         assert_eq!(last(""), None);
+        // Without a frame, ffmpeg then writes that the filters and the output have nothing.
+        let output = "[out#0/rawvideo @ 1] Nothing was written";
+        let more = format!("{text}[vost#0:0/rawvideo @ 1] a\n[fc#0 @ 1] a\n{output}\n");
+        assert_eq!(last(&more).as_deref(), Some("the reason"));
+        assert_eq!(last(output).as_deref(), Some(output));
     }
 
     /// Some packages of ffmpeg for Windows have a small program that starts the real ffmpeg. A kill stops only that one.
