@@ -713,6 +713,51 @@ fn the_parts_of_a_split_recording_give_the_video_of_one_file() {
 }
 
 #[test]
+fn a_split_recording_with_a_short_lens_file_gives_the_frames_before_its_end() {
+    if no_ffmpeg() {
+        return;
+    }
+    let (dir, input) = recording("split-lens", ["setpts=N*1000"; 2], |_| true);
+    split(&input);
+    let file = |name: &str| dir.join(name);
+    let copy = |from: &str, args: &[&str], to: &Path| {
+        let mut ffmpeg = Command::new("ffmpeg");
+        ffmpeg.args(["-v", "error", "-y", "-i"]).arg(file(from));
+        ffmpeg.args(args).args(["-c", "copy", "-f", "mp4"]).arg(to);
+        assert!(ffmpeg.status().unwrap().success());
+    };
+    // Each lens in its own file. The second lens of the second part has 10 of 30 frames.
+    let lens = |lens: &str, n: usize| file(&format!("VID_20260101_110000_{lens}_00{n}.insv"));
+    let camera_data = [(0..6503, 0..40, 0), (5201..10_000, 25..60, 30)];
+    for (n, (samples, exposed, first)) in camera_data.into_iter().enumerate() {
+        let part = format!("part{n}.mp4");
+        copy(&part, &["-map", "0:v:1"], &file("lens.mp4"));
+        let first_lens = lens("00", n + 1);
+        add_camera_data(&file("lens.mp4"), &first_lens, samples, exposed, first, &[]);
+        let frames = ["30", "10"][n];
+        let args = ["-map", "0:v:0", "-frames:v", frames];
+        copy(&part, &args, &lens("10", n + 1));
+    }
+    let (first, second) = (lens("00", 1), lens("00", 2));
+    let first = first.to_str().unwrap();
+    // An end in the first part, and the last end of the second part.
+    for end in ["0.9", "1.267"] {
+        let (_, want) = stitch(&input, &["--end", end]);
+        let (error, frames) = stitch(&second, &["--end", end, first]);
+        assert_eq!(error, None);
+        assert!(frames == want, "{end}: {} frames", frames.len());
+    }
+    // A range that needs the frames that are not there.
+    for range in [&[][..], &["--end", "1.4"], &["--start", "0.5"]] {
+        let (error, _) = stitch(&second, &[range, &[first]].concat());
+        let error = error.expect("exit code 0");
+        assert!(error.contains("10 frames"), "{error}");
+        assert!(error.contains("--end 1.267"), "{error}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn the_last_frame_of_a_part_repeats_over_the_frames_that_the_part_does_not_have() {
     if no_ffmpeg() {
         return;

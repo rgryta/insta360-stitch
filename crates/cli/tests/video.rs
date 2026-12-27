@@ -199,6 +199,216 @@ fn a_recording_with_one_file_for_each_lens_gives_the_picture_of_one_file() {
 }
 
 #[test]
+fn a_video_without_an_output_file_is_a_usage_error() {
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+            .arg("video")
+            .args(args)
+            .output()
+            .unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        (out.status.code(), String::from_utf8(text).unwrap())
+    };
+    for args in [&[][..], &["in.insv"], &["in.insv", "--no-denoise"]] {
+        let (code, text) = run(args);
+        assert_eq!(code, Some(2), "{text}");
+        assert!(text.contains("<INPUT>... <OUTPUT>"), "{text}");
+    }
+    let (code, text) = run(&["--help"]);
+    assert_eq!(code, Some(0));
+    assert!(text.contains("[OPTIONS] <INPUT>... <OUTPUT>"), "{text}");
+}
+
+/// A recording of an older camera in a new folder: the file of lens 0 with a tone, and the file of lens 1, with the
+/// names of the camera and the extension `.mp4`. `frames`: the frames of each file, at 30 fps.
+fn two_lens_files(name: &str, frames: [u32; 2]) -> (std::path::PathBuf, [std::path::PathBuf; 2]) {
+    let (dir, _) = synthetic_insv(name, false);
+    let lens = |frames: u32, sound: &[&str], output: &Path| {
+        let status = Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+            .arg(format!(
+                "testsrc=s=64x64:r=30:d={}",
+                f64::from(frames) / 30.0
+            ))
+            .args(sound)
+            .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+            .arg(output)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    let files = ["00", "10"].map(|lens| dir.join(format!("VID_20230101_100000_{lens}_001.mp4")));
+    let source = format!("sine=sample_rate=48000:d={}", f64::from(frames[0]) / 30.0);
+    let plain = dir.join("lens.mp4");
+    lens(frames[0], &["-f", "lavfi", "-i", &source], &plain);
+    add_trailer(&plain, &files[0]);
+    lens(frames[1], &[], &files[1]);
+    (dir, files)
+}
+
+/// The exit code and the messages of `video` with the arguments `args`.
+fn video(args: &[&Path]) -> (Option<i32>, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+        .args(["video", "--gpu", "off", "--no-denoise"])
+        .args(["--no-seam-flow", "--no-color-fusion"])
+        .args(args)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stderr).into_owned();
+    (out.status.code(), text)
+}
+
+#[test]
+fn the_video_does_not_replace_a_file_of_a_recording() {
+    if !has("ffmpeg") || !has("ffprobe") {
+        return;
+    }
+    let (dir, [first, second]) = two_lens_files("own-files", [6, 6]);
+    // Other parts of the recording and their second lenses, and a recording with another name.
+    let file = |name: &str| dir.join(name);
+    let mut outputs = vec![second.clone(), file("holiday.mp4")];
+    std::fs::copy(&first, &outputs[1]).unwrap();
+    for part in [0, 2, 3] {
+        for (lens, source) in [("00", &first), ("10", &second)] {
+            outputs.push(file(&format!("VID_20230101_100000_{lens}_00{part}.mp4")));
+            std::fs::copy(source, outputs.last().unwrap()).unwrap();
+        }
+    }
+    for output in &outputs {
+        let before = std::fs::read(output).unwrap();
+        let (code, text) = video(&[&first, output]);
+        let name = output.display();
+        assert!(std::fs::read(output).unwrap() == before, "{name}: {text}");
+        assert_eq!(code, Some(1), "{name}: {text}");
+        assert!(text.contains("recording"), "{name}: {text}");
+    }
+    let (code, text) = video(&["--second-lens".as_ref(), &second, &first, &second]);
+    assert_eq!(code, Some(1), "{text}");
+
+    // Another video is replaced, also one of this program.
+    let output = file("out.mp4");
+    std::fs::copy(&second, &output).unwrap();
+    // One word too many: the old video is then an input, and the error gives its name.
+    let (code, text) = video(&[
+        &first,
+        &output,
+        "--end".as_ref(),
+        "0.1".as_ref(),
+        "0.2".as_ref(),
+    ]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains(&*output.to_string_lossy()), "{text}");
+    for options in [&[][..], &["--studio-encode"], &[]] {
+        let options = options.iter().map(Path::new);
+        let args: Vec<&Path> = options.chain([&*first, &*output]).collect();
+        let before = std::fs::read(&output).unwrap();
+        let (code, text) = video(&args);
+        assert_eq!((code, frames(&output)), (Some(0), 7), "{text}");
+        assert!(std::fs::read(&output).unwrap() != before);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_photo_a_track_and_a_preview_do_not_replace_a_recording() {
+    let dir = std::env::temp_dir().join(format!("insta360-stitch-keep-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let input = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/synthetic_x5.insp"
+    );
+    // Photos of the camera with another name, one of them with damaged metadata, and a file of the second lens.
+    let photo = std::fs::read(input).unwrap();
+    let mut damaged = photo.clone();
+    let end = damaged.len();
+    damaged[end - 98..end - 78].fill(0);
+    let recordings = [
+        ("VID_1_00_001.jpg", &photo[..]),
+        ("damaged.jpg", &damaged),
+        ("VID_1_10_001.jpg", b"the pictures of lens 1"),
+    ];
+    for (name, bytes) in recordings {
+        std::fs::write(dir.join(name), bytes).unwrap();
+    }
+    let run = |command: &str, output: &Path| {
+        let out = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+            .args([command, "--gpu", "off", input])
+            .arg(output)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.code(), text)
+    };
+    for command in ["photo", "gpx", "preview"] {
+        for (name, bytes) in recordings {
+            let (code, text) = run(command, &dir.join(name));
+            assert!(std::fs::read(dir.join(name)).unwrap() == bytes, "{name}");
+            assert_eq!(code, Some(1), "{command} {name}: {text}");
+            assert!(text.contains("is a recording of the camera"), "{text}");
+        }
+    }
+    // A file that the program cannot read can be a recording.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let path = dir.join("locked.jpg");
+        let mut options = std::fs::File::options();
+        let _locked = (options.write(true).create(true).share_mode(0).open(&path)).unwrap();
+        let (code, text) = run("preview", &path);
+        assert_eq!(code, Some(1), "{text}");
+        assert!(text.contains("cannot open"), "{text}");
+    }
+    // A photo of this program is replaced, also with the name of a second lens when there is no first one.
+    let output = dir.join("VID_2_10_001.jpg");
+    for _ in 0..2 {
+        let (code, text) = run("photo", &output);
+        assert_eq!(code, Some(0), "{text}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_wrong_file_for_the_second_lens_is_refused() {
+    if !has("ffmpeg") || !has("ffprobe") {
+        return;
+    }
+    // The second file is 14 frames shorter: a damaged recording. The video has the frames that both files have.
+    let (dir, [first, second]) = two_lens_files("near-lens", [30, 16]);
+    let output = dir.join("out.mp4");
+    let (code, text) = video(&[&first, &output]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!((16..=17).contains(&frames(&output)), "{text}");
+    std::fs::remove_file(&output).unwrap();
+
+    let option = Path::new("--second-lens");
+    let (code, text) = video(&[&first, &output, option, &first]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("is the input"), "{text}");
+
+    // Another recording: half a second shorter. The program refuses it with the option and when it finds it.
+    let (other, [_, short]) = two_lens_files("short-lens", [1, 15]);
+    let refused = |args: &[&Path]| {
+        let (code, text) = video(args);
+        assert_eq!(code, Some(1), "{text}");
+        assert!(text.contains("30 frames"), "{text}");
+        assert!(text.contains("15 frames"), "{text}");
+        assert!(text.contains("--end 0.433"), "{text}");
+        assert!(!output.exists());
+    };
+    refused(&[&first, &output, option, &short]);
+    std::fs::rename(&short, &second).unwrap();
+    refused(&[&first, &output]);
+    // One file of the recording is not complete: with --end, the person gets the picture and the sound before its end.
+    refused(&[&first, &output, "--end".as_ref(), "0.5".as_ref()]);
+    let (code, text) = video(&[&first, &output, "--end".as_ref(), "0.433".as_ref()]);
+    assert_eq!((code, frames(&output)), (Some(0), 14), "{text}");
+    let seconds = audio(&output).len() as f64 / 2.0 / 48000.0;
+    assert!((0.4..0.55).contains(&seconds), "{seconds}");
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&other).unwrap();
+}
+
+#[test]
 fn a_finished_video_that_cannot_move_to_the_output_is_not_deleted() {
     if !has("ffmpeg") || !has("ffprobe") {
         return;
