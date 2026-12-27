@@ -334,6 +334,8 @@ impl Shared {
                 }
                 go_on = each(frame);
             }
+            // Another program can have started the real ffmpeg. The kill does not stop it, but the closed pipe does.
+            drop(output);
             let decoder = self.queue.lock().unwrap().decoder.take();
             if let Some(mut decoder) = decoder {
                 decoder.kill().ok();
@@ -350,22 +352,25 @@ impl Shared {
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
     use std::time::Instant;
 
     use super::*;
     use crate::trailer;
 
+    fn has_ffmpeg() -> bool {
+        let has = |tool| Command::new(tool).arg("-version").output().is_ok();
+        let there = has("ffmpeg") && has("ffprobe");
+        if !there {
+            trailer::skipped("INSTA360_EXPECT_FFMPEG", "no ffmpeg");
+        }
+        there
+    }
+
     /// Makes a recording of 2 s at 30 fps with a key frame each 10 frames, and its small copy if `small`. The grey level
     /// of frame n is 4 n. The output of the recording is 512 pixels wide, that of the small copy 256.
     fn recording(name: &str, small: bool) -> Option<(PathBuf, PathBuf)> {
-        let has = |tool| {
-            std::process::Command::new(tool)
-                .arg("-version")
-                .output()
-                .is_ok()
-        };
-        if !has("ffmpeg") || !has("ffprobe") {
-            trailer::skipped("INSTA360_EXPECT_FFMPEG", "no ffmpeg");
+        if !has_ffmpeg() {
             return None;
         }
         let folder = std::env::temp_dir().join(format!("i360-play-{name}-{}", std::process::id()));
@@ -373,7 +378,7 @@ mod tests {
         let file = |name: &str| folder.join(name);
         let make = |output: &PathBuf, size: usize, lenses: &str, maps: &[&str]| {
             let video = folder.join("video.mp4");
-            let status = std::process::Command::new("ffmpeg")
+            let status = Command::new("ffmpeg")
                 .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
                 .arg(format!("color=size={size}x{size}:rate=30:duration=2,format=yuv420p,geq=lum=16+4*N*219/255:cb=128:cr=128,scale=out_range=pc,format=yuvj420p,{lenses}"))
                 .args(maps)
@@ -562,6 +567,33 @@ mod tests {
         assert_eq!(picture(&player), (512, 15, 0.5));
         drop(player);
         std::fs::remove_dir_all(folder).ok();
+    }
+
+    /// Some packages of ffmpeg for Windows have a small program that starts the real ffmpeg. A kill stops only that one.
+    #[test]
+    fn a_stop_does_not_wait_for_an_ffmpeg_that_another_program_started() {
+        if !has_ffmpeg() {
+            return;
+        }
+        let mut command = Command::new(if cfg!(windows) { "cmd" } else { "sh" });
+        match cfg!(windows) {
+            true => command.arg("/c"),
+            // `true`: else some shells become the ffmpeg.
+            false => command.args(["-c", "\"$@\"; true", "sh"]),
+        };
+        command
+            .args(["ffmpeg", "-v", "error", "-nostdin", "-f", "lavfi", "-i"])
+            .args(["color=size=256x256", "-f", "rawvideo", "pipe:1"]);
+        let decode = Decode {
+            commands: vec![command],
+            first: 0,
+            frame_bytes: 256 * 256 * 3 / 2,
+        };
+        let player = Player::start(8192, || {});
+        let shared = player.0.clone();
+        let (send, done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || send.send(shared.frames(decode, |_| Ok(false)).is_ok()));
+        assert_eq!(done.recv_timeout(Duration::from_secs(20)), Ok(true));
     }
 
     #[test]
