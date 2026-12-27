@@ -3610,7 +3610,7 @@ mod tests {
         // `video` renames a file to the output: as root, this replaced /dev/null.
         let input = folder.join("no-such.insv");
         let options = test_video_options();
-        let error = video(&input, Path::new("/dev/null"), &options, 1, GpuMode::Off);
+        let error = video(&[input], Path::new("/dev/null"), &options, 1, GpuMode::Off);
         let error = error.unwrap_err().to_string();
         assert!(
             error.contains("the output /dev/null is not a file"),
@@ -3635,7 +3635,7 @@ mod tests {
         // `video` cannot replace it.
         let output = PathBuf::from(format!("/dev/fd/{fd}"));
         let input = folder.join("no-such.insv");
-        let error = video(&input, &output, &test_video_options(), 1, GpuMode::Off);
+        let error = video(&[input], &output, &test_video_options(), 1, GpuMode::Off);
         let error = error.unwrap_err().to_string();
         assert!(error.contains("is not a file"), "{error}");
         // A usual file in memory.
