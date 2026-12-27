@@ -13,6 +13,7 @@ import pytest
 
 from insta360_stitch import (
     FFMPEG_FILTER,
+    Defringer,
     Denoiser,
     Insta360File,
     UnsupportedError,
@@ -72,11 +73,11 @@ def record(record_id, payload):
     return payload + struct.pack("<HI", record_id, len(payload))
 
 
-def write_synthetic_x5(path, extra_metadata=b"", extra_records=b""):
+def write_synthetic_x5(path, extra_metadata=b"", extra_records=b"", offset=OFFSET, imu=None):
     """A synthetic X5 file: a stand-in image, then a trailer with calibration and IMU data."""
     sample = (32768, 32768, 32768 - 1024, 32768, 32768, 32768)
-    imu = b"".join(struct.pack("<Q6H", 1_000_000 + i * 1000, *sample) for i in range(2))
-    metadata = field(5, OFFSET.encode()) + field(7, 20260821105307) + extra_metadata
+    imu = imu or b"".join(struct.pack("<Q6H", 1_000_000 + i * 1000, *sample) for i in range(2))
+    metadata = field(5, offset.encode()) + field(7, 20260821105307) + extra_metadata
     trailer = bytearray(extra_records + record(0x300, imu) + record(0x101, metadata) + bytes(72))
     struct.pack_into("<I", trailer, len(trailer) - 78 + 38, len(trailer))
     trailer[-32:] = b"8db42d694ccc418790edff439fe026bf"
@@ -87,6 +88,35 @@ def write_synthetic_x5(path, extra_metadata=b"", extra_records=b""):
 @pytest.fixture
 def synthetic_x5(tmp_path):
     return write_synthetic_x5(tmp_path / "IMG_1.insp")
+
+
+# The calibrations of the core tests (`crates/insta360-stitch/tests`).
+OFFSET_V6 = "2_2.000000_4263.350_4264.290_2702.450_2676.740_0.664_0.009_89.927_0.000000_0.000000_0.000000_0.25607905_1.25865686_0.20002288_-4.78776312_0.00000000_-0.00101437_0.00006524_0.00924580_-0.00165139_-0.00489589_0.00112694_-0.00998045_0.00543739_10752_5376_113_2.000000_4266.190_4266.150_8069.100_2673.990_-1.126_0.323_90.198_0.000380_0.000027_-0.031672_0.25595978_1.21600473_0.49966684_-5.51673508_0.00000000_-0.00276896_-0.00022798_0.00035699_-0.00054427_0.00097417_0.00044130_0.01042031_0.00056042_10752_5376_113_394240"
+OLDER_CAMERAS = {
+    "Insta360 X3": "2_2898.440_2982.220_2994.490_0.376_-0.067_90.866_2901.210_8926.540_2994.260_-0.107_0.024_89.756_11904_5952_2887",
+    "Insta360 ONE X2": "2_1482.285_1521.993_1521.620_0.000_0.000_180.000_1482.249_4551.465_1521.741_-0.082_0.129_0.502_6080_3040_3113",
+    "Insta360 One2": "2_1478.714_1524.114_1510.041_0.000_0.000_0.000_1484.618_4549.030_1528.669_0.058_-0.238_179.624_6080_3040_2323",
+}
+
+
+@pytest.mark.parametrize(
+    ("name", "lens_type"),
+    [("Insta360 X4", 71), ("Insta360 X4 Air", 131), ("Insta360 X6", 193), *((name, None) for name in OLDER_CAMERAS)],
+)
+def test_stitches_a_photo_of_each_camera(tmp_path, synthetic_x5, name, lens_type):
+    metadata, offset, imu = field(2, name.encode()), OLDER_CAMERAS.get(name), None
+    if lens_type:  # A camera with the v6 calibration.
+        offset = OFFSET.replace("_1137", f"_{1024 + lens_type}")
+        metadata += field(111, OFFSET_V6.replace("_113_", f"_{lens_type}_").encode())
+    if name in ("Insta360 ONE X2", "Insta360 One2"):  # The time in ms, the acceleration in g and the rotation.
+        imu = b"".join(struct.pack("<Q6d", 7000 + i * 4, 0, 0, 1, 0, 0, 0) for i in range(2))
+    path = write_synthetic_x5(tmp_path / "IMG_2.insp", metadata, offset=offset, imu=imu)
+    file = Insta360File(path, gpu="off")
+    assert file.unsupported_reason is None
+    photo = bytes(i * 7 % 151 for i in range(128 * 64 * 3))
+    stitched = file.stitch_photo(photo, 128, 64)
+    # The lenses of the camera, not those of the X5.
+    assert max(stitched) > 100 and stitched != Insta360File(synthetic_x5, gpu="off").stitch_photo(photo, 128, 64)
 
 
 def test_tells_a_pure_video_from_the_sub_media_type(tmp_path, synthetic_x5):
@@ -105,6 +135,97 @@ def test_studio_does_not_denoise_a_video_that_the_camera_chip_filtered(tmp_path,
     assert not Insta360File(chip).studio_denoises
     assert Insta360File(off).studio_denoises
     assert Insta360File(synthetic_x5).studio_denoises
+
+
+GPS_START = 1_787_280_787_000
+
+
+@pytest.fixture
+def synthetic_marks(tmp_path):
+    """A TimeShift recording (field 26) from 1 s (field 24, µs) with a flag for the fringe filter (field 156). It has the
+    highlight marks at 1.5 s and 4.033333 s of the camera clock, and a GPS entry each second from 2 s before the start of
+    the recording (field 36)."""
+
+    def gps(i):
+        time = GPS_START // 1000 - 2 + i
+        return struct.pack("<QHcdcdcddd", time, 0, b"A", 33.5 + i / 1024, b"S", 151.25, b"E", 0, 0, 12.5 + i)
+
+    metadata = field(26, field(1, 9)) + field(24, 1_000_000) + field(36, GPS_START) + field(156, 2)
+    marks = record(0xA00, struct.pack("<BIqq", 1, 2, 1_500_000, 4_033_333))
+    return write_synthetic_x5(tmp_path / "VID_1.insv", metadata, marks + record(0x700, b"".join(map(gps, range(5)))))
+
+
+def test_gives_the_kind_the_highlight_marks_and_the_gps_track_of_a_recording(tmp_path, synthetic_marks, synthetic_x5):
+    file = Insta360File(synthetic_marks)
+    assert (file.is_time_shift, file.is_bullet_time, file.studio_defringes) == (True, False, True)
+    assert file.highlights_ms == [500.0, 3033.333]
+    raw = file.gps_track(smooth=False)
+    assert raw == [(GPS_START + (i - 2) * 1000, -33.5 - i / 1024, 151.25, 12.5 + i) for i in (2, 3, 4)]
+    # The filter of Studio is on by default. It keeps the times and moves the positions a little.
+    smooth = file.gps_track()
+    assert [p[0] for p in smooth] == [p[0] for p in raw] and smooth != raw
+    assert '<trkpt lat="-33.501953125" lon="151.25">' in file.gpx(smooth=False)
+    assert file.gpx() != file.gpx(smooth=False)
+
+    plain = Insta360File(synthetic_x5)
+    assert (plain.is_time_shift, plain.is_bullet_time, plain.studio_defringes) == (False, False, False)
+    assert (plain.highlights_ms, plain.gps_track(), plain.gpx()) == ([], [], None)
+    bullet_time = Insta360File(write_synthetic_x5(tmp_path / "VID_2.insv", field(26, field(1, 1))))
+    assert bullet_time.is_bullet_time and not bullet_time.is_time_shift
+
+
+def test_merges_an_hdr_bracket_and_stitches_it(synthetic_x5):
+    file = Insta360File(synthetic_x5, gpu="off")
+    dark, normal, bright = (
+        bytes(min(255, int(i * 7 % 151 * gain)) for i in range(128 * 64 * 3)) for gain in (0.5, 1, 1.6)
+    )
+    hdr = file.stitch_bracket([normal, dark, bright], 128, 64)
+    assert len(hdr) == 128 * 64 * 3 and hdr != file.stitch_photo(normal, 128, 64)
+    # The order of the photos does not change the result: the merge sorts them by their brightness.
+    assert file.stitch_bracket((memoryview(bright), bytearray(normal), dark), 128, 64) == hdr
+    assert asyncio.run(file.stitch_bracket_async([normal, dark, bright], 128, 64)) == hdr
+    with pytest.raises(UnsupportedError, match="an HDR bracket of 2"):
+        file.stitch_bracket([normal, dark], 128, 64)
+    for photos in ([], [normal, dark, bytes(9)]):
+        with pytest.raises(ValueError) as error:
+            file.stitch_bracket(photos, 128, 64)
+        assert not isinstance(error.value, UnsupportedError)
+
+
+def lamp_frame(ten_bits=False):
+    """A white lamp on black with a blue ring: 256 x 128 pixels, planar YUV 4:2:0."""
+    w, h = 256, 128
+    y = [250 if (x - 128) ** 2 + (y - 64) ** 2 < 400 else 30 for y in range(h) for x in range(w)]
+    ring = [400 <= (2 * x - 128) ** 2 + (2 * y - 64) ** 2 < 625 for y in range(h // 2) for x in range(w // 2)]
+    samples = y + [190 if r else 128 for r in ring] + [140 if r else 128 for r in ring]
+    return struct.pack(f"<{len(samples)}H", *(s * 4 for s in samples)) if ten_bits else bytes(samples)
+
+
+@pytest.mark.parametrize("ten_bits", [False, True])
+def test_the_fringe_filter_changes_only_the_colour(ten_bits):
+    frame = lamp_frame(ten_bits)
+    luma = len(frame) * 2 // 3
+    defringer = Defringer(256, 128, ten_bits=ten_bits)
+    assert defringer.frame_bytes == len(frame)
+    out = defringer.apply(frame)
+    assert len(out) == len(frame) and out[:luma] == frame[:luma] and out[luma:] != frame[luma:]
+    assert asyncio.run(Defringer(256, 128, ten_bits=ten_bits).apply_async(bytearray(frame))) == out
+    with pytest.raises(ValueError):
+        defringer.apply(bytes(10))
+    with pytest.raises(ValueError):
+        Defringer(255, 128)
+
+
+def test_the_fringe_filter_refuses_overlapping_calls():
+    async def overlap():
+        defringer, frame = Defringer(256, 128), lamp_frame()
+        results = await asyncio.gather(
+            defringer.apply_async(frame), defringer.apply_async(frame), return_exceptions=True
+        )
+        assert sum(isinstance(r, ValueError) for r in results) == 1
+        assert len(await defringer.apply_async(frame)) == len(frame)
+
+    asyncio.run(overlap())
 
 
 def test_gives_the_iso_that_was_set_by_hand_else_none(tmp_path, synthetic_x5):

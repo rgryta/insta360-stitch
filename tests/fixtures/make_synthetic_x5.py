@@ -1,6 +1,8 @@
 """Makes synthetic_x5.insp: a 64x32 JPEG with an X5 trailer (calibration, IMU and a 2x2 preview).
 It also makes synthetic_pure_video.insp: the same file with ExtraMetadata field 26 (sub media type 20, PUREVIDEO),
-and synthetic_iso400.insp: the same file with ExtraMetadata field 109 (its field 3 is the ISO that was set by hand: 400).
+synthetic_iso400.insp: the same file with ExtraMetadata field 109 (its field 3 is the ISO that was set by hand: 400),
+and synthetic_marks.insp: the same file as a TimeShift recording with two highlight marks, a GPS track and the flag for
+the fringe filter.
 
 It contains no image or motion data from a camera. The calibration string is from a real X5. Run it with: uv run --no-project --with pillow python make_synthetic_x5.py
 """
@@ -40,9 +42,16 @@ image.save(jpeg, "JPEG", quality=90)
 sample = (32768, 32768, 32768 - 1024, 32768, 32768, 32768)
 imu = b"".join(struct.pack("<Q6H", 1_000_000 + i * 1000, *sample) for i in range(2))
 preview = struct.pack("<6I", 1, 46, 1, 0, 2, 2).ljust(40, b"\0") + bytes([16, 235, 126, 126, 128, 128])
-def write(name, extra_metadata=b""):
+
+
+def gps(time, latitude, longitude, altitude):
+    """A GPS entry of the camera (record 0x700), south and east."""
+    return struct.pack("<QHcdcdcddd", time, 0, b"A", latitude, b"S", longitude, b"E", 0, 0, altitude)
+
+
+def write(name, extra_metadata=b"", extra_records=b""):
     metadata = field(5, OFFSET) + field(7, 20260821105307) + extra_metadata
-    trailer = bytearray(record(0x200, preview) + record(0x300, imu) + record(0x101, metadata) + bytes(72))
+    trailer = bytearray(extra_records + record(0x200, preview) + record(0x300, imu) + record(0x101, metadata) + bytes(72))
     struct.pack_into("<I", trailer, len(trailer) - 78 + 38, len(trailer))
     trailer[-32:] = b"8db42d694ccc418790edff439fe026bf"
     out = pathlib.Path(__file__).with_name(name)
@@ -53,3 +62,11 @@ def write(name, extra_metadata=b""):
 write("synthetic_x5.insp")
 write("synthetic_pure_video.insp", field(26, field(1, 20)))
 write("synthetic_iso400.insp", field(109, field(3, 400)))
+# Field 26: TimeShift. Field 24: the first frame at 1 s (µs). Field 36: the GPS entries before this time (ms) are not used.
+# Field 156: the app must remove the purple fringes.
+write(
+    "synthetic_marks.insp",
+    field(26, field(1, 9)) + field(24, 1_000_000) + field(36, 1_787_280_787_000) + field(156, 2),
+    record(0xA00, struct.pack("<BIqq", 1, 2, 1_500_000, 4_033_333))
+    + record(0x700, b"".join(gps(1_787_280_785 + i, 33.5 + i / 1024, 151.25, 12.5 + i) for i in range(5))),
+)

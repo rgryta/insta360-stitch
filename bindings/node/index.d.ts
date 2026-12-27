@@ -13,6 +13,17 @@ export interface DenoiseSettings {
   knee: number
   limit: number
 }
+/** A point of the GPS track. */
+export interface GpsPoint {
+  /** The UTC time in ms from 1970-01-01, as `Date.now()`. */
+  timeMs: number
+  /** Degrees, + north. */
+  latitude: number
+  /** Degrees, + east. */
+  longitude: number
+  /** Metres. */
+  altitude: number
+}
 /** The preview that the camera stitched. */
 export interface PreviewImage {
   width: number
@@ -75,6 +86,24 @@ export declare class Insta360File {
   get isPureVideo(): boolean
   /** Is `true` when Insta360 Studio denoises this video. Studio does not denoise a video that the camera chip already filtered in time (`mctf_process_type` 2). */
   get studioDenoises(): boolean
+  /** Is `true` when Insta360 Studio removes the purple fringes of this video: the camera asks for it. See `Defringer`. */
+  get studioDefringes(): boolean
+  /** Is `true` for a TimeShift (hyperlapse) recording. */
+  get isTimeShift(): boolean
+  /** Is `true` for a Bullet Time recording. */
+  get isBulletTime(): boolean
+  /** The highlight marks that the user set during the recording, in ms from the first frame. */
+  get highlightsMs(): Array<number>
+  /**
+   * The GPS track of the recording, one point for each second. Empty if the file has no GPS data. `smooth` (the
+   * default) smooths the positions as Insta360 Studio.
+   */
+  gpsTrack(smooth?: boolean | undefined | null): Array<GpsPoint>
+  /**
+   * The GPS track as the text of a GPX file, as "Export GPX file" of Insta360 Studio, or null if the file has no GPS
+   * data. `smooth` is as in `gpsTrack`.
+   */
+  gpx(smooth?: boolean | undefined | null): string | null
   /** The ISO that was set by hand on the camera, or null for auto exposure (the camera does not write the ISO then). */
   get iso(): number | null
   /**
@@ -109,6 +138,13 @@ export declare class Insta360File {
    * Do not change or transfer `raw` until the promise is done: the stitch reads it without a copy.
    */
   stitchPhotoBand(raw: Buffer, width: number, height: number, channels: number, firstRow: number, rows: number): Promise<Buffer>
+  /**
+   * Merges the photos of an HDR bracket (3 or more exposures) and stitches the result, as Insta360 Studio. Use the
+   * file of the first photo of the bracket: the output has the level of that photo. `raws` has the decoded RGB
+   * pixels (3 channels) of each photo, in any order. The output has the size of one photo.
+   * Do not change or transfer the buffers until the promise is done: the merge reads them without a copy.
+   */
+  stitchBracket(raws: Array<Buffer>, width: number, height: number): Promise<Buffer>
   /**
    * Makes the remap planes for a .insv file with lens streams of `lensWidth` x `lensHeight`.
    * The output is `width` x `width / 2`. The default width is `2 * lensWidth`, which keeps the resolution of the lenses.
@@ -159,6 +195,30 @@ export declare class Denoiser {
    * Frees the frames and the GPU memory (hundreds of MB for an 8K video) without the garbage collector: it does not
    * know the size of this memory. The work runs on the libuv thread pool: the memory is free a moment after the
    * return. A later `push` or `finish` is an error. A second `close` does nothing.
+   */
+  close(): void
+}
+/**
+ * The filter for the purple fringes of a stitched video. Give it the frames in order, after the denoise.
+ * A frame is planar YUV 4:2:0: `width x height` samples of Y, then U, then V.
+ */
+export declare class Defringer {
+  /**
+   * A filter for frames of `width` x `height` pixels (even). A sample has 8 bits, or with `tenBits` 10 bits in two
+   * bytes, the low byte first (`yuv420p10le`).
+   */
+  constructor(width: number, height: number, tenBits?: boolean | undefined | null)
+  /** The number of bytes of a frame. */
+  get frameBytes(): number
+  /**
+   * Gives the next frame without its purple fringes. Only the colour (U and V) changes.
+   * Await each call before the next: a call during another call is an error.
+   * Do not change or transfer `frame` until the promise is done.
+   */
+  apply(frame: Buffer): Promise<Buffer>
+  /**
+   * Frees the memory of the filter without the garbage collector. A later `apply` is an error. A second `close` does
+   * nothing.
    */
   close(): void
 }

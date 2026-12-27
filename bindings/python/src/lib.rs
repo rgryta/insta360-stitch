@@ -295,6 +295,47 @@ impl Insta360File {
         self.stitcher.trailer.studio_denoises()
     }
 
+    /// Is ``True`` when Insta360 Studio removes the purple fringes of this video: the camera asks for it. See
+    /// ``Defringer``.
+    #[getter]
+    fn studio_defringes(&self) -> bool {
+        self.stitcher.trailer.studio_defringes()
+    }
+
+    /// Is ``True`` for a TimeShift (hyperlapse) recording.
+    #[getter]
+    fn is_time_shift(&self) -> bool {
+        self.stitcher.trailer.is_time_shift()
+    }
+
+    /// Is ``True`` for a Bullet Time recording.
+    #[getter]
+    fn is_bullet_time(&self) -> bool {
+        self.stitcher.trailer.is_bullet_time()
+    }
+
+    /// The highlight marks that the user set during the recording, in ms from the first frame.
+    #[getter]
+    fn highlights_ms(&self) -> Vec<f64> {
+        self.stitcher.trailer.highlights_ms()
+    }
+
+    /// The GPS track of the recording as ``(time_ms, latitude, longitude, altitude)``, one point for each second.
+    #[pyo3(signature = (smooth = true))]
+    fn gps_track(&self, smooth: bool) -> Vec<(u64, f64, f64, f64)> {
+        let track = self.stitcher.trailer.gps_track(smooth);
+        track
+            .iter()
+            .map(|fix| (fix.time_ms(), fix.latitude, fix.longitude, fix.altitude_m))
+            .collect()
+    }
+
+    /// The GPS track as the text of a GPX file, or ``None`` if the file has no GPS data.
+    #[pyo3(signature = (smooth = true))]
+    fn gpx(&self, smooth: bool) -> PyResult<Option<String>> {
+        self.stitcher.trailer.gpx(smooth).map_err(to_py)
+    }
+
     /// The ISO that was set by hand on the camera, or ``None`` for auto exposure (the camera does not write the ISO
     /// then).
     #[getter]
@@ -441,6 +482,40 @@ impl Insta360File {
         .await
     }
 
+    /// Merges the photos of an HDR bracket (3 or more exposures) and stitches the result, as Insta360 Studio. Use the
+    /// file of the first photo of the bracket. It releases the GIL.
+    fn stitch_bracket<'py>(
+        &self,
+        py: Python<'py>,
+        raws: Vec<PyBuffer<u8>>,
+        width: usize,
+        height: usize,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        raws.iter().try_for_each(check_contiguous)?;
+        let photos = raws.iter().map(|raw| bytes_of(raw).into()).collect();
+        let out =
+            py.detach(|| guarded(|| self.stitcher.photo_of_bracket(photos, width, height)))?;
+        Ok(PyBytes::new(py, &out))
+    }
+
+    /// The async form of ``stitch_bracket``. At the end, the copy of the photo into Python stops the event loop
+    /// (approximately 0.1 s for a photo of 11904 x 5952).
+    async fn stitch_bracket_async(
+        &self,
+        raws: Vec<PyBuffer<u8>>,
+        width: usize,
+        height: usize,
+    ) -> PyResult<Py<PyBytes>> {
+        raws.iter().try_for_each(check_contiguous)?;
+        let stitcher = Arc::clone(&self.stitcher);
+        let out = on_worker(move || {
+            let photos = raws.iter().map(|raw| bytes_of(raw).into()).collect();
+            stitcher.photo_of_bracket(photos, width, height)
+        })
+        .await?;
+        Ok(Python::attach(|py| PyBytes::new(py, &out).unbind()))
+    }
+
     /// Makes the remap planes for a .insv file with lens streams of ``lens_width`` x ``lens_height``.
     /// The output is ``width`` x ``width / 2``. The default width is ``2 * lens_width``, which keeps the resolution of the lenses.
     /// ``width`` must be a multiple of 4 and at most 16384.
@@ -473,16 +548,16 @@ impl Insta360File {
     }
 }
 
-/// Marks a ``Denoiser`` as busy until the guard is dropped. The frames have an order, thus the calls must be one
+/// Marks a filter as busy until the guard is dropped. The frames have an order, thus the calls must be one
 /// after the other.
 struct Busy(Arc<AtomicBool>);
 
 impl Busy {
-    fn acquire(flag: &Arc<AtomicBool>) -> PyResult<Busy> {
+    fn acquire(flag: &Arc<AtomicBool>, filter: &str) -> PyResult<Busy> {
         if flag.swap(true, Ordering::AcqRel) {
-            return Err(PyValueError::new_err(
-                "the previous call of the denoiser has not finished; await each call",
-            ));
+            return Err(PyValueError::new_err(format!(
+                "the previous call of the {filter} has not finished; await each call"
+            )));
         }
         Ok(Busy(flag.clone()))
     }
@@ -572,7 +647,7 @@ impl Denoiser {
         frame: PyBuffer<u8>,
     ) -> PyResult<Option<Bound<'py, PyBytes>>> {
         check_contiguous(&frame)?;
-        let _busy = Busy::acquire(&self.busy)?;
+        let _busy = Busy::acquire(&self.busy, "denoiser")?;
         let frame = bytes_of(&frame);
         let out = py.detach(|| guarded(|| denoise_step(&self.inner, Some(frame))))?;
         Ok(out.map(|out| PyBytes::new(py, &out)))
@@ -583,7 +658,7 @@ impl Denoiser {
     /// Await each call before the next: a call during another call raises ``ValueError``.
     async fn push_async(&self, frame: PyBuffer<u8>) -> PyResult<Option<Py<PyBytes>>> {
         check_contiguous(&frame)?;
-        let busy = Busy::acquire(&self.busy)?;
+        let busy = Busy::acquire(&self.busy, "denoiser")?;
         let inner = Arc::clone(&self.inner);
         let out = on_worker(move || {
             let _busy = busy;
@@ -598,14 +673,14 @@ impl Denoiser {
     /// Gives the next filtered frame after the last frame has been pushed, or ``None`` when there is none.
     /// Call it until it gives ``None``. It releases the GIL.
     fn finish<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyBytes>>> {
-        let _busy = Busy::acquire(&self.busy)?;
+        let _busy = Busy::acquire(&self.busy, "denoiser")?;
         let out = py.detach(|| guarded(|| denoise_step(&self.inner, None)))?;
         Ok(out.map(|out| PyBytes::new(py, &out)))
     }
 
     /// The async form of ``finish``. See ``push_async`` for the copy at the end.
     async fn finish_async(&self) -> PyResult<Option<Py<PyBytes>>> {
-        let busy = Busy::acquire(&self.busy)?;
+        let busy = Busy::acquire(&self.busy, "denoiser")?;
         let inner = Arc::clone(&self.inner);
         let out = on_worker(move || {
             let _busy = busy;
@@ -615,6 +690,75 @@ impl Denoiser {
         Ok(Python::attach(|py| {
             out.map(|out| PyBytes::new(py, &out).unbind())
         }))
+    }
+}
+
+/// Filters a copy of `frame`.
+fn defringed(filter: &Mutex<core::Defringer>, frame: &[u8]) -> core::Result<Vec<u8>> {
+    let mut filter = filter.lock().map_err(|_| {
+        core::Error::InvalidArgument("the fringe filter stopped after an internal error".into())
+    })?;
+    let mut frame = frame.to_vec();
+    filter.apply(&mut frame)?;
+    Ok(frame)
+}
+
+/// The filter for the purple fringes of a stitched video. Give it the frames in order, after the denoise.
+/// A frame is planar YUV 4:2:0: ``width x height`` samples of Y, then U, then V.
+#[pyclass(frozen, module = "insta360_stitch")]
+struct Defringer {
+    inner: Arc<Mutex<core::Defringer>>,
+    busy: Arc<AtomicBool>,
+    frame_bytes: usize,
+}
+
+#[pymethods]
+impl Defringer {
+    /// A filter for frames of ``width`` x ``height`` pixels (even). A sample has 8 bits, or with ``ten_bits`` 10 bits in
+    /// two bytes, the low byte first (``yuv420p10le``).
+    #[new]
+    #[pyo3(signature = (width, height, *, ten_bits = false))]
+    fn new(width: usize, height: usize, ten_bits: bool) -> PyResult<Self> {
+        let filter = guarded(|| core::Defringer::new(width, height))?;
+        let filter = if ten_bits {
+            filter.with_ten_bits()
+        } else {
+            filter
+        };
+        Ok(Defringer {
+            frame_bytes: filter.frame_bytes(),
+            inner: Arc::new(Mutex::new(filter)),
+            busy: Arc::new(AtomicBool::new(false)),
+        })
+    }
+
+    /// The number of bytes of a frame.
+    #[getter]
+    fn frame_bytes(&self) -> usize {
+        self.frame_bytes
+    }
+
+    /// Gives the next frame without its purple fringes. Only the colour (U and V) changes. It releases the GIL.
+    fn apply<'py>(&self, py: Python<'py>, frame: PyBuffer<u8>) -> PyResult<Bound<'py, PyBytes>> {
+        check_contiguous(&frame)?;
+        let _busy = Busy::acquire(&self.busy, "fringe filter")?;
+        let frame = bytes_of(&frame);
+        let out = py.detach(|| guarded(|| defringed(&self.inner, frame)))?;
+        Ok(PyBytes::new(py, &out))
+    }
+
+    /// The async form of ``apply``. See ``Denoiser.push_async`` for the copy at the end.
+    /// Await each call before the next: a call during another call raises ``ValueError``.
+    async fn apply_async(&self, frame: PyBuffer<u8>) -> PyResult<Py<PyBytes>> {
+        check_contiguous(&frame)?;
+        let busy = Busy::acquire(&self.busy, "fringe filter")?;
+        let inner = Arc::clone(&self.inner);
+        let out = on_worker(move || {
+            let _busy = busy;
+            defringed(&inner, bytes_of(&frame))
+        })
+        .await?;
+        Ok(Python::attach(|py| PyBytes::new(py, &out).unbind()))
     }
 }
 
@@ -646,6 +790,7 @@ fn camera_utc_offset_minutes(local_time: &str, utc_unix_seconds: i64) -> Option<
 fn python_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Insta360File>()?;
     m.add_class::<Denoiser>()?;
+    m.add_class::<Defringer>()?;
     m.add_function(wrap_pyfunction!(camera_utc_offset_minutes, m)?)?;
     m.add_function(wrap_pyfunction!(add_spherical_metadata, m)?)?;
     m.add_function(wrap_pyfunction!(add_spherical_metadata_async, m)?)?;
