@@ -41,6 +41,19 @@ fn program(name: &str) -> Command {
 }
 
 fn main() -> eframe::Result {
+    let result = run();
+    if let Err(error) = &result {
+        // Without a console, nobody sees the error of `main`. On Linux, the message needs the program zenity.
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("insta360-stitch-viewer")
+            .set_description(format!("The viewer cannot start: {error}"))
+            .show();
+    }
+    result
+}
+
+fn run() -> eframe::Result {
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 760.0])
