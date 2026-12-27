@@ -419,9 +419,14 @@ pub fn decoder_command(
     }
     if !probe.full_range {
         // ffmpeg rounds the colour planes down when it changes the range: at 8 bits, the colours are half a level too
-        // low (measured). At 12 bits, the error is 0.1 level. The last filter then changes the frame to 8 bits
-        // (or to 10 bits: the colours are then 0.25 step of 10 bits too low).
-        scale.push("in_range=tv:out_range=pc,format=yuv420p12le".into());
+        // low (measured). At 12 bits, the error is 0.1 level. The last filter then changes the frame to 8 bits.
+        // For 10 bits, a table: with the scale filter of ffmpeg 6, white is 1019 and not 1023.
+        scale.push(match options.ten_bit {
+            true => "in_range=tv:out_range=tv,format=yuv420p10le,\
+                     lutyuv=y=(val-64)*1023/876+0.5:u=(val-512)*1023/896+512.5:v=(val-512)*1023/896+512.5"
+                .into(),
+            false => "in_range=tv:out_range=pc,format=yuv420p12le".into(),
+        });
     }
     let scale = match scale.is_empty() {
         true => String::new(),
@@ -454,9 +459,14 @@ pub fn decoder_command(
         ),
         false => String::new(),
     };
+    // setpts, not the start_time of fps: with it, ffmpeg 6 loses a last frame that is shorter than half a frame.
+    let start = match start > 0.0 {
+        true => format!("setpts=PTS-{start:.6}/TB,"),
+        false => String::new(),
+    };
     // eof_action: a last frame that is shorter than half a frame stays. -frames:v removes a frame too many.
     let clock = format!(
-        "{pad}{count}fps={}:start_time={start:.6}:eof_action=pass",
+        "{pad}{count}{start}fps={}:start_time=0:eof_action=pass",
         probe.rate
     );
     let lenses = if probe.side_by_side {

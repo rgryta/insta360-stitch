@@ -396,10 +396,11 @@ fn damage_inside_the_frames_of_an_hevc_recording_is_an_error() {
         skipped("INSTA360_EXPECT_FFMPEG", "no libx265 in ffmpeg");
         return;
     }
+    // The X5 has more than one slice in a frame. In a frame of one slice, ffmpeg does not always find the damage.
     let encoder = [
         "libx265",
         "-x265-params",
-        "lossless=1:open-gop=0:log-level=error",
+        "lossless=1:open-gop=0:slices=4:ctu=16:log-level=error",
     ];
     let lenses = ["setpts=N*1000"; 2];
     let (dir, input) = recording_of(&encoder, "hevc", lenses, |_| true, &[]);

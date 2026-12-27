@@ -2941,7 +2941,7 @@ mod tests {
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
         let filter = &args[args.iter().position(|a| a == "-filter_complex").unwrap() + 1];
-        let pads = "[0:v:1]pad=2880:2880:0:1440,fps=120/1:start_time=0.000000:eof_action=pass[l0];[0:v:0]pad=2880:2880:0:1440,fps=120/1:start_time=0.000000:eof_action=pass[l1];[l0][l1]vstack";
+        let pads = "[0:v:1]pad=2880:2880:0:1440,fps=120/1:start_time=0:eof_action=pass[l0];[0:v:0]pad=2880:2880:0:1440,fps=120/1:start_time=0:eof_action=pass[l1];[l0][l1]vstack";
         assert!(filter.starts_with(pads), "{filter}");
         // A stream that is higher than wide is not a band.
         assert!(parse_probe(&line(1440, 2880).repeat(2)).is_err());
@@ -4174,7 +4174,7 @@ mod tests {
         };
         let full = args("pc", 64);
         assert!(
-            full.contains(&"[0:v:1]fps=24/1:start_time=0.000000:eof_action=pass[l0];[0:v:0]fps=24/1:start_time=0.000000:eof_action=pass[l1];[l0][l1]vstack=inputs=2,format=yuvj420p[v]".to_string()),
+            full.contains(&"[0:v:1]fps=24/1:start_time=0:eof_action=pass[l0];[0:v:0]fps=24/1:start_time=0:eof_action=pass[l1];[l0][l1]vstack=inputs=2,format=yuvj420p[v]".to_string()),
             "{full:?}"
         );
         assert!(
