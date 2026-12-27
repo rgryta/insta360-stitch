@@ -31,6 +31,16 @@ abstract class Insta360FileBase internal constructor(value: Long) : AutoCloseabl
     val offsetState: Int get() = handle.use { Native.offsetState(it) }
     val isPureVideo: Boolean get() = handle.use { Native.isPureVideo(it) }
     val studioDenoises: Boolean get() = handle.use { Native.studioDenoises(it) }
+    val studioDefringes: Boolean get() = handle.use { Native.studioDefringes(it) }
+    val isTimeShift: Boolean get() = handle.use { Native.isTimeShift(it) }
+    val isBulletTime: Boolean get() = handle.use { Native.isBulletTime(it) }
+    val highlightsMs: List<Double> get() = handle.use { Native.highlightsMs(it) }.asList()
+
+    fun gpsTrack(smooth: Boolean): List<GpsPoint> = gpsPoints(handle.use { Native.gpsTrack(it, smooth) })
+    fun gpsTrack(): List<GpsPoint> = gpsTrack(true)
+    fun gpx(smooth: Boolean): String? = handle.use { Native.gpx(it, smooth) }
+    fun gpx(): String? = gpx(true)
+
     val iso: Int? get() = handle.use { Native.iso(it) }.takeIf { it > 0 }
 
     /**
@@ -153,6 +163,24 @@ abstract class Insta360FileBase internal constructor(value: Long) : AutoCloseabl
         executor: Executor = defaultExecutor,
     ): CompletableFuture<Void?> =
         CompletableFuture.runAsync({ stitchPhotoBandsBlocking(raw, width, height, channels, rowsPerBand, onBand) }, executor)
+
+    @JvmSynthetic
+    suspend fun stitchBracket(exposures: List<ByteArray>, width: Int, height: Int): ByteArray =
+        withContext(Dispatchers.IO) { stitchBracketBlocking(exposures, width, height) }
+
+    /** See the `suspend` form. */
+    @JvmName("stitchBracket")
+    fun stitchBracketBlocking(exposures: List<ByteArray>, width: Int, height: Int): ByteArray =
+        handle.use { Native.stitchBracket(it, exposures.toTypedArray(), width, height) }
+
+    @JvmOverloads
+    fun stitchBracketAsync(
+        exposures: List<ByteArray>,
+        width: Int,
+        height: Int,
+        executor: Executor = defaultExecutor,
+    ): CompletableFuture<ByteArray> =
+        CompletableFuture.supplyAsync({ stitchBracketBlocking(exposures, width, height) }, executor)
 
     @JvmSynthetic
     suspend fun videoMaps(lensWidth: Int, lensHeight: Int): VideoMaps = videoMaps(lensWidth, lensHeight, null)

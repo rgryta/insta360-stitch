@@ -3,7 +3,8 @@
 
 use jni::errors::ErrorPolicy;
 use jni::objects::{
-    JByteArray, JClass, JFloatArray, JIntArray, JObject, JObjectArray, JString, JValue,
+    JByteArray, JClass, JDoubleArray, JFloatArray, JIntArray, JObject, JObjectArray, JString,
+    JValue,
 };
 use jni::strings::JNIString;
 use jni::sys::{jboolean, jdouble, jfloat, jint, jlong, jsize};
@@ -19,7 +20,8 @@ fn gpu_mode(off: jboolean) -> core::GpuMode {
 }
 
 use crate::{
-    add_spherical_metadata, core, guarded, photo_band, size, DenoiseHandle, Failure, Handle,
+    add_spherical_metadata, core, guarded, photo_band, size, DefringeHandle, DenoiseHandle,
+    Failure, Handle,
 };
 
 /// The rows of one band in `stitch`.
@@ -250,6 +252,76 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_studioDenoises<'local
     handle(file).studio_denoises()
 }
 
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_studioDefringes<'local>(
+    _env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    file: jlong,
+) -> jboolean {
+    handle(file).stitcher.trailer.studio_defringes()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_isTimeShift<'local>(
+    _env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    file: jlong,
+) -> jboolean {
+    handle(file).stitcher.trailer.is_time_shift()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_isBulletTime<'local>(
+    _env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    file: jlong,
+) -> jboolean {
+    handle(file).stitcher.trailer.is_bullet_time()
+}
+
+fn double_array<'local>(env: &mut Env<'local>, values: &[f64]) -> JniResult<JDoubleArray<'local>> {
+    let array = env.new_double_array(values.len())?;
+    array.set_region(env, 0, values)?;
+    Ok(array)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_highlightsMs<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    file: jlong,
+) -> JDoubleArray<'local> {
+    env.with_env(|env| double_array(env, &handle(file).stitcher.trailer.highlights_ms()))
+        .resolve::<ThrowJava>()
+}
+
+/// Gives 4 values for each point: the UTC time (ms), the latitude, the longitude and the altitude.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_gpsTrack<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    file: jlong,
+    smooth: jboolean,
+) -> JDoubleArray<'local> {
+    env.with_env(|env| double_array(env, &handle(file).gps_track(smooth)))
+        .resolve::<ThrowJava>()
+}
+
+/// Gives the text of a GPX file, or null for a file without GPS data.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_gpx<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    file: jlong,
+    smooth: jboolean,
+) -> JString<'local> {
+    env.with_env(|env| {
+        let gpx = guarded(|| handle(file).gpx(smooth))?;
+        optional_string(env, gpx.as_deref())
+    })
+    .resolve::<ThrowJava>()
+}
+
 /// Gives the ISO that was set by hand, or 0 for auto exposure.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_eu_gryta_insta360stitch_Native_iso<'local>(
@@ -367,6 +439,28 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_stitch<'local>(
             row += band.len() / row_len;
         }
         Ok(out)
+    })
+    .resolve::<ThrowJava>()
+}
+
+/// Merges the photos of an HDR bracket (RGB) and stitches the result.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_stitchBracket<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    file: jlong,
+    raws: JObjectArray<'local, JByteArray<'local>>,
+    width: jint,
+    height: jint,
+) -> JByteArray<'local> {
+    env.with_env(|env| -> JniResult<_> {
+        let mut photos = Vec::new();
+        for i in 0..raws.len(env)? {
+            let raw = raws.get_element(env, i)?;
+            photos.push(env.convert_byte_array(&raw)?.into());
+        }
+        let out = guarded(|| handle(file).stitch_bracket(photos, width, height))?;
+        Ok(env.byte_array_from_slice(&out)?)
     })
     .resolve::<ThrowJava>()
 }
@@ -624,6 +718,51 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_stitchBitmap<'local>(
             };
             handle(file).stitch_into(&photo, (0, source.height), output.bytes_mut())
         })?)
+    })
+    .resolve::<ThrowJava>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_defringerNew<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    width: jint,
+    height: jint,
+    ten_bits: jboolean,
+) -> jlong {
+    env.with_env(|_env| -> JniResult<jlong> {
+        let filter = guarded(|| DefringeHandle::new(width, height, ten_bits))?;
+        Ok(Box::into_raw(Box::new(filter)) as jlong)
+    })
+    .resolve::<ThrowJava>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_defringerFree<'local>(
+    _env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) {
+    if handle != 0 {
+        // SAFETY: `handle` comes from `defringerNew`, and Kotlin calls `defringerFree` one time, after all other calls.
+        drop(unsafe { Box::from_raw(handle as *mut DefringeHandle) });
+    }
+}
+
+/// Gives the filtered frame in a new array.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_defringerApply<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    frame: JByteArray<'local>,
+) -> JByteArray<'local> {
+    env.with_env(|env| -> JniResult<_> {
+        let mut frame = env.convert_byte_array(&frame)?;
+        // SAFETY: `handle` comes from `defringerNew`, and Kotlin frees it only after all calls on it are complete.
+        let filter = unsafe { &*(handle as *const DefringeHandle) };
+        guarded(|| filter.apply(&mut frame))?;
+        Ok(env.byte_array_from_slice(&frame)?)
     })
     .resolve::<ThrowJava>()
 }

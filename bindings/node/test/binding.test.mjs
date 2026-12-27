@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 const require = createRequire(import.meta.url);
-const { Insta360File, Denoiser, FFMPEG_FILTER, addSphericalMetadata, cameraUtcOffsetMinutes } = require(
+const { Insta360File, Defringer, Denoiser, FFMPEG_FILTER, addSphericalMetadata, cameraUtcOffsetMinutes } = require(
   // The release check sets this to an installed package. Then the tests check what a user gets from npm.
   process.env.INSTA360_STITCH_MODULE ?? '../index.js',
 );
@@ -155,14 +155,14 @@ const record = (id, payload) => {
 };
 const OFFSET =
   '2_2645.947_2700.400_2678.170_0.717_0.092_89.898_2646.118_8071.690_2674.010_-1.108_0.204_90.231_10752_5376_1137';
-const syntheticX5 = (extraMetadata = Buffer.alloc(0), name = 'IMG_1.insp') => {
+const syntheticX5 = (extraMetadata = Buffer.alloc(0), name = 'IMG_1.insp', extraRecords = Buffer.alloc(0)) => {
   const imu = Buffer.alloc(40);
   for (let i = 0; i < 2; i++) {
     imu.writeBigUInt64LE(BigInt(1_000_000 + i * 1000), i * 20);
     for (const [k, value] of [0, 0, -1024, 0, 0, 0].entries()) imu.writeUInt16LE(32_768 + value, i * 20 + 8 + k * 2);
   }
   const metadata = Buffer.concat([field(5, Buffer.from(OFFSET)), field(7, 20_260_821_105_307n), extraMetadata]);
-  const trailer = Buffer.concat([record(0x300, imu), record(0x101, metadata), Buffer.alloc(72)]);
+  const trailer = Buffer.concat([extraRecords, record(0x300, imu), record(0x101, metadata), Buffer.alloc(72)]);
   trailer.writeUInt32LE(trailer.length, trailer.length - 78 + 38);
   trailer.write('8db42d694ccc418790edff439fe026bf', trailer.length - 32, 'latin1');
   const path = join(mkdtempSync(join(tmpdir(), 'insta360-')), name);
@@ -177,6 +177,112 @@ test('tells a pure video from the sub media type', async () => {
   assert.equal(night.isPureVideo, true);
   assert.equal(normal.isPureVideo, false);
   assert.equal((await Insta360File.open(syntheticX5())).isPureVideo, false);
+});
+
+// A TimeShift recording (field 26) from 1 s (field 24, µs) with a flag for the fringe filter (field 156). It has the
+// highlight marks at 1.5 s and 4.033333 s of the camera clock, and a GPS entry each second from 2 s before the start of
+// the recording (field 36).
+const GPS_START = 1_787_280_787_000;
+const syntheticMarks = () => {
+  const marks = Buffer.alloc(21);
+  marks.writeUInt8(1, 0);
+  marks.writeUInt32LE(2, 1);
+  marks.writeBigInt64LE(1_500_000n, 5);
+  marks.writeBigInt64LE(4_033_333n, 13);
+  const gps = Buffer.alloc(5 * 53);
+  for (let i = 0; i < 5; i++) {
+    const entry = gps.subarray(i * 53);
+    entry.writeBigUInt64LE(BigInt(GPS_START / 1000 - 2 + i), 0);
+    entry.write('A', 10);
+    entry.writeDoubleLE(33.5 + i / 1024, 11);
+    entry.write('S', 19);
+    entry.writeDoubleLE(151.25, 20);
+    entry.write('E', 28);
+    entry.writeDoubleLE(12.5 + i, 45);
+  }
+  const metadata = [field(26, field(1, 9)), field(24, 1_000_000), field(36, GPS_START), field(156, 2)];
+  return syntheticX5(Buffer.concat(metadata), 'VID_1.insv', Buffer.concat([record(0xa00, marks), record(0x700, gps)]));
+};
+
+test('gives the kind, the highlight marks and the GPS track of a recording', async () => {
+  const file = await Insta360File.open(syntheticMarks());
+  assert.deepEqual([file.isTimeShift, file.isBulletTime, file.studioDefringes], [true, false, true]);
+  assert.deepEqual(file.highlightsMs, [500, 3033.333]);
+  const raw = file.gpsTrack(false);
+  assert.deepEqual(
+    raw,
+    [2, 3, 4].map((i) => ({ timeMs: GPS_START + (i - 2) * 1000, latitude: -33.5 - i / 1024, longitude: 151.25, altitude: 12.5 + i })),
+  );
+  // The filter of Studio is on by default. It keeps the times and moves the positions a little.
+  const smooth = file.gpsTrack();
+  assert.deepEqual(smooth.map((p) => p.timeMs), raw.map((p) => p.timeMs));
+  assert.notDeepEqual(smooth, raw);
+  assert.match(file.gpx(false), /<trkpt lat="-33\.501953125" lon="151\.25">\s*<ele>14\.5<\/ele>/);
+  assert.notEqual(file.gpx(), file.gpx(false));
+
+  const plain = await Insta360File.open(syntheticX5());
+  assert.deepEqual([plain.isTimeShift, plain.isBulletTime, plain.studioDefringes], [false, false, false]);
+  assert.deepEqual([plain.highlightsMs, plain.gpsTrack(), plain.gpx()], [[], [], null]);
+  const bulletTime = await Insta360File.open(syntheticX5(field(26, field(1, 1))));
+  assert.deepEqual([bulletTime.isTimeShift, bulletTime.isBulletTime], [false, true]);
+});
+
+test('merges an HDR bracket and stitches it off the event loop', async () => {
+  const file = await Insta360File.open(syntheticX5(), 'off');
+  const photo = (gain) => Uint8Array.from({ length: 128 * 64 * 3 }, (_, i) => Math.min(255, ((i * 7) % 151) * gain));
+  const same = [photo(1), photo(1), photo(1)];
+  const merging = file.stitchBracket(same, 128, 64);
+  assert.ok(merging instanceof Promise);
+  const merged = await merging;
+  assert.equal(merged.length, 128 * 64 * 3);
+  // The order of the photos does not change the result: the merge sorts them by their brightness.
+  const bracket = [photo(1), photo(0.5), photo(1.6)];
+  const hdr = await file.stitchBracket(bracket, 128, 64);
+  assert.deepEqual(await file.stitchBracket([bracket[2], bracket[0], bracket[1]], 128, 64), hdr);
+  assert.notDeepEqual(hdr, merged);
+  await assert.rejects(file.stitchBracket(bracket.slice(1), 128, 64), /unsupported: an HDR bracket of 2/);
+  await assert.rejects(file.stitchBracket([], 128, 64), /invalid argument/);
+  await assert.rejects(file.stitchBracket([...bracket.slice(1), Buffer.alloc(9)], 128, 64), /invalid argument/);
+  assert.throws(() => file.stitchBracket([bracket[0], 'x', bracket[1]], 128, 64));
+});
+
+// A white lamp on black with a blue ring: 256 x 128 pixels, planar YUV 4:2:0, samples of `bytes` bytes.
+const lampFrame = (bytes = 1) => {
+  const [w, h] = [256, 128];
+  const frame = Buffer.alloc(((w * h * 3) / 2) * bytes);
+  const put = (i, value) => (bytes === 1 ? frame.writeUInt8(value, i) : frame.writeUInt16LE(value * 4, i * 2));
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) put(y * w + x, Math.hypot(x - 128, y - 64) < 20 ? 250 : 30);
+  for (let y = 0; y < h / 2; y++) {
+    for (let x = 0; x < w / 2; x++) {
+      const r = Math.hypot(2 * x - 128, 2 * y - 64);
+      const ring = r >= 20 && r < 25;
+      put(w * h + (y * w) / 2 + x, ring ? 190 : 128);
+      put(w * h + (w * h) / 4 + (y * w) / 2 + x, ring ? 140 : 128);
+    }
+  }
+  return frame;
+};
+
+test('the fringe filter changes only the colour, in 8 and in 10 bits', async () => {
+  for (const bytes of [1, 2]) {
+    const defringer = new Defringer(256, 128, bytes === 2);
+    const frame = lampFrame(bytes);
+    const before = Buffer.from(frame);
+    assert.equal(defringer.frameBytes, frame.length);
+    const filtering = defringer.apply(frame);
+    assert.ok(filtering instanceof Promise);
+    assert.throws(() => defringer.apply(frame), /previous call/);
+    const out = await filtering;
+    assert.deepEqual(frame, before, 'the input does not change');
+    const luma = 256 * 128 * bytes;
+    assert.deepEqual(out.subarray(0, luma), frame.subarray(0, luma));
+    assert.notDeepEqual(out.subarray(luma), frame.subarray(luma));
+    await assert.rejects(defringer.apply(Buffer.alloc(10)), /invalid argument/);
+    defringer.close();
+    defringer.close(); // Does nothing.
+    await assert.rejects(defringer.apply(frame), /invalid argument: the fringe filter is closed/);
+  }
+  assert.throws(() => new Defringer(255, 128), /invalid argument/);
 });
 
 test('gives the ISO that was set by hand, else null', async () => {

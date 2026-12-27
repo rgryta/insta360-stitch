@@ -20,6 +20,13 @@ actual open class IOException actual constructor(message: String?) : Exception(m
 
 actual data class Size actual constructor(actual val width: Int, actual val height: Int)
 
+actual data class GpsPoint actual constructor(
+    actual val timeMs: Long,
+    actual val latitude: Double,
+    actual val longitude: Double,
+    actual val altitude: Double,
+)
+
 actual data class PreviewImage actual constructor(actual val width: Int, actual val height: Int, actual val rgb: ByteArray)
 
 actual data class VideoMaps actual constructor(

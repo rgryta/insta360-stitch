@@ -4,6 +4,14 @@ package eu.gryta.insta360stitch
 actual data class Size actual constructor(actual val width: Int, actual val height: Int)
 
 @JvmRecord
+actual data class GpsPoint actual constructor(
+    actual val timeMs: Long,
+    actual val latitude: Double,
+    actual val longitude: Double,
+    actual val altitude: Double,
+)
+
+@JvmRecord
 actual data class PreviewImage actual constructor(actual val width: Int, actual val height: Int, actual val rgb: ByteArray)
 
 @JvmRecord

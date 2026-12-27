@@ -74,6 +74,34 @@ pub fn merge_bracket_owned(
     merge(pixels, width, height, lens)
 }
 
+impl crate::Stitcher {
+    /// Merges the exposures of an HDR bracket and stitches the result, see [`merge_bracket`]. The stitcher is that of the
+    /// first photo of the bracket: as Insta360 Studio, the panorama has the level of that photo. Each exposure is the
+    /// decoded RGB image of one photo (`width` x `height`), in any order. An owned image needs less memory.
+    pub fn photo_of_bracket(
+        &self,
+        exposures: Vec<Cow<[u8]>>,
+        width: usize,
+        height: usize,
+    ) -> Result<Vec<u8>> {
+        if let Some(why) = self.unsupported_reason() {
+            return unsupported(why);
+        }
+        let lens = LensModel::new(&self.trailer, height, crate::math::IDENTITY)?;
+        let merged = {
+            let _slot = crate::PhotoSlot::take();
+            merge(exposures, width, height, Some(&lens))?
+        };
+        let source = Image {
+            width,
+            height,
+            channels: 3,
+            data: &merged.data,
+        };
+        self.photo(&source, None)
+    }
+}
+
 fn merge(
     mut exposures: Vec<Cow<[u8]>>,
     w: usize,
@@ -826,6 +854,36 @@ mod tests {
             assert!(merge_bracket(&[im; 3], None).is_err());
             assert!(crate::check_photo_layout(width, height).is_err());
         }
+    }
+
+    #[test]
+    fn a_stitcher_stitches_the_merge_with_its_own_level_and_calibration() {
+        let bytes = include_bytes!("../../../tests/fixtures/synthetic_x5.insp");
+        let stitcher = crate::Stitcher::new(crate::parse_trailer(bytes).unwrap())
+            .with_gpu(crate::GpuMode::Off);
+        let (w, h) = (128, 64);
+        let photos: Vec<Vec<u8>> = [1.0, 0.5, 1.6].map(|g| bracket_image(w, h, g, 1)).into();
+        let lens = LensModel::new(&stitcher.trailer, h, crate::math::IDENTITY).unwrap();
+        let merged = merge_bracket_owned(photos.clone(), w, h, Some(&lens)).unwrap();
+        let image = Image {
+            width: w,
+            height: h,
+            channels: 3,
+            data: &merged.data,
+        };
+        let want = stitcher.photo(&image, None).unwrap();
+        let borrowed = photos.iter().map(|p| Cow::Borrowed(&p[..])).collect();
+        assert!(stitcher.photo_of_bracket(borrowed, w, h).unwrap() == want);
+        let owned = |n: usize| photos[..n].iter().cloned().map(Cow::Owned).collect();
+        assert!(stitcher.photo_of_bracket(owned(3), w, h).unwrap() == want);
+        assert!(matches!(
+            stitcher.photo_of_bracket(owned(2), w, h),
+            Err(crate::Error::Unsupported(_))
+        ));
+        assert!(matches!(
+            stitcher.photo_of_bracket(owned(3), w, h + 1),
+            Err(crate::Error::InvalidArgument(_))
+        ));
     }
 
     #[test]

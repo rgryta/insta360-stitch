@@ -1,12 +1,11 @@
 //! The native bridge of the Kotlin and Java bindings. The JNI functions are for Android and the JVM. The C API is
 //! for iOS (Kotlin/Native cinterop). Both call the same functions in this file, thus they agree.
 
+use std::borrow::Cow;
 #[cfg(all(unix, not(target_os = "ios")))]
 use std::fs::File;
 use std::io::BufReader;
-use std::sync::Arc;
-#[cfg(not(target_os = "ios"))]
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use insta360_stitch as core;
 
@@ -31,6 +30,9 @@ pub struct DenoiseHandle {
     gpu: Option<String>,
     gpu_reason: Option<String>,
 }
+
+/// A fringe filter. Kotlin keeps a pointer to it, and frees it one time. The mutex is as in `DenoiseHandle`.
+pub struct DefringeHandle(Mutex<core::Defringer>);
 
 /// Where the preview is read from.
 enum Source {
@@ -197,6 +199,30 @@ impl Handle {
             .unwrap_or(0)
     }
 
+    /// The GPS track: the UTC time (ms), the latitude, the longitude and the altitude of each point.
+    fn gps_track(&self, smooth: bool) -> Vec<f64> {
+        let track = self.stitcher.trailer.gps_track(smooth);
+        track
+            .iter()
+            .flat_map(|p| [p.time_ms() as f64, p.latitude, p.longitude, p.altitude_m])
+            .collect()
+    }
+
+    fn gpx(&self, smooth: bool) -> Result<Option<String>, Failure> {
+        Ok(self.stitcher.trailer.gpx(smooth)?)
+    }
+
+    /// Merges the photos of an HDR bracket and stitches the result.
+    fn stitch_bracket(
+        &self,
+        photos: Vec<Cow<[u8]>>,
+        width: i32,
+        height: i32,
+    ) -> Result<Vec<u8>, Failure> {
+        let (width, height) = (size(width, "width")?, size(height, "height")?);
+        Ok(self.stitcher.photo_of_bracket(photos, width, height)?)
+    }
+
     /// The denoise setting of Insta360 Studio for this video: the knee and the limit. iOS has no denoiser.
     #[cfg(not(target_os = "ios"))]
     fn denoise_settings(&self, lens_size: i32, fps: f64) -> Result<(f32, i32), Failure> {
@@ -294,6 +320,23 @@ impl DenoiseHandle {
     fn step(&self, frame: Option<&[u8]>) -> Result<Option<Vec<u8>>, Failure> {
         let mut denoiser = self.denoiser.lock().map_err(|_| Failure::Panic)?;
         Ok(denoiser.step(frame)?)
+    }
+}
+
+impl DefringeHandle {
+    fn new(width: i32, height: i32, ten_bits: bool) -> Result<DefringeHandle, Failure> {
+        let filter = core::Defringer::new(size(width, "width")?, size(height, "height")?)?;
+        Ok(DefringeHandle(Mutex::new(if ten_bits {
+            filter.with_ten_bits()
+        } else {
+            filter
+        })))
+    }
+
+    /// Filters the next frame in its buffer.
+    fn apply(&self, frame: &mut [u8]) -> Result<(), Failure> {
+        let mut filter = self.0.lock().map_err(|_| Failure::Panic)?;
+        Ok(filter.apply(frame)?)
     }
 }
 

@@ -4,7 +4,29 @@
 use std::fmt::Write;
 
 use crate::error::{invalid, Result};
-use crate::trailer::GpsFix;
+use crate::trailer::{GpsFix, Trailer};
+
+impl GpsFix {
+    /// The UTC time in ms from 1970-01-01.
+    pub fn time_ms(&self) -> u64 {
+        let ms = self.time_s.saturating_mul(1000);
+        ms.saturating_add(u64::from(self.ms))
+    }
+}
+
+impl Trailer {
+    /// The GPS track of the recording, see [`gps_track`]. Empty if the file has no GPS position after its start.
+    pub fn gps_track(&self, smooth: bool) -> Vec<GpsFix> {
+        let fixes = self.gps.as_deref().unwrap_or_default();
+        gps_track(fixes, self.gps_start_ms, smooth)
+    }
+
+    /// The GPS track as a GPX file, see [`gpx`]. `None` for an empty track: Insta360 Studio then writes no file.
+    pub fn gpx(&self, smooth: bool) -> Result<Option<String>> {
+        let track = self.gps_track(smooth);
+        (!track.is_empty()).then(|| gpx(&track)).transpose()
+    }
+}
 
 /// The track points of a GPX file, as Insta360 Studio. An entry before `start_ms` (UTC, ms; see
 /// [`crate::Trailer::gps_start_ms`]) or not later than the entry before it (time and ms) is not used. With `smooth`, a
@@ -209,6 +231,29 @@ mod tests {
             longitude,
             altitude_m,
         }
+    }
+
+    #[test]
+    fn a_trailer_gives_its_track_and_its_gpx_file() {
+        let bytes = include_bytes!("../../../tests/fixtures/synthetic_marks.insp");
+        let trailer = crate::parse_trailer(bytes).unwrap();
+        // The two entries before the start of the recording are not in the track.
+        let track = trailer.gps_track(false);
+        let times: Vec<u64> = track.iter().map(GpsFix::time_ms).collect();
+        assert_eq!(times, [787, 788, 789].map(|s| (1_787_280_000 + s) * 1000));
+        let gps = trailer.gps.as_ref().unwrap();
+        assert_eq!(track, gps[2..]);
+        assert_eq!(
+            trailer.gps_track(true),
+            gps_track(gps, trailer.gps_start_ms, true)
+        );
+        assert_eq!(trailer.gpx(false).unwrap(), Some(gpx(&track).unwrap()));
+        let bytes = include_bytes!("../../../tests/fixtures/synthetic_x5.insp");
+        let trailer = crate::parse_trailer(bytes).unwrap();
+        assert_eq!(
+            (trailer.gps_track(true), trailer.gpx(true).unwrap()),
+            (vec![], None)
+        );
     }
 
     #[test]

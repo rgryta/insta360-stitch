@@ -6,7 +6,10 @@
 use std::ffi::{c_char, CStr, CString};
 use std::sync::LazyLock;
 
-use crate::{add_spherical_metadata, core, guarded, invalid, photo_band, Failure, Handle};
+use crate::{
+    add_spherical_metadata, core, guarded, invalid, photo_band, size, DefringeHandle, Failure,
+    Handle,
+};
 
 pub const I360_OK: i32 = 0;
 pub const I360_UNSUPPORTED: i32 = 1;
@@ -209,6 +212,111 @@ pub unsafe extern "C" fn i360_studio_denoises(file: *const Handle) -> bool {
     unsafe { file_arg(file) }.is_ok_and(|file| file.studio_denoises())
 }
 
+/// Gives true when Insta360 Studio removes the purple fringes of this video, else false.
+///
+/// # Safety
+/// `file` is a pointer from `i360_open` that is not freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_studio_defringes(file: *const Handle) -> bool {
+    // SAFETY: as the function contract says.
+    unsafe { file_arg(file) }.is_ok_and(|file| file.stitcher.trailer.studio_defringes())
+}
+
+/// Gives true for a TimeShift (hyperlapse) recording, else false.
+///
+/// # Safety
+/// `file` is a pointer from `i360_open` that is not freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_is_time_shift(file: *const Handle) -> bool {
+    // SAFETY: as the function contract says.
+    unsafe { file_arg(file) }.is_ok_and(|file| file.stitcher.trailer.is_time_shift())
+}
+
+/// Gives true for a Bullet Time recording, else false.
+///
+/// # Safety
+/// `file` is a pointer from `i360_open` that is not freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_is_bullet_time(file: *const Handle) -> bool {
+    // SAFETY: as the function contract says.
+    unsafe { file_arg(file) }.is_ok_and(|file| file.stitcher.trailer.is_bullet_time())
+}
+
+/// Writes the first `len` of `values` to `out` and gives the number of values.
+///
+/// # Safety
+/// `out` is null, or it has space for `len` values.
+unsafe fn write_values(values: &[f64], out: *mut f64, len: usize) -> usize {
+    if !out.is_null() {
+        // SAFETY: as the function contract says, and `values` does not overlap with memory of the caller.
+        unsafe { std::ptr::copy_nonoverlapping(values.as_ptr(), out, len.min(values.len())) };
+    }
+    values.len()
+}
+
+/// Writes the highlight marks (ms from the first frame) to `out`, at most `len`, and gives their number. A null `out`
+/// only gives the number.
+///
+/// # Safety
+/// `file` is a pointer from `i360_open` that is not freed. `out` is null, or it has space for `len` values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_highlights_ms(
+    file: *const Handle,
+    out: *mut f64,
+    len: usize,
+) -> usize {
+    // SAFETY: as the function contract says.
+    unsafe { file_arg(file) }.map_or(0, |file| {
+        // SAFETY: as the function contract says.
+        unsafe { write_values(&file.stitcher.trailer.highlights_ms(), out, len) }
+    })
+}
+
+/// Writes the GPS track to `out`: 4 values for each point (the UTC time in ms, the latitude, the longitude and the
+/// altitude in m). `out`, `len` and the result are as for `i360_highlights_ms`.
+///
+/// # Safety
+/// As for `i360_highlights_ms`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_gps_track(
+    file: *const Handle,
+    smooth: bool,
+    out: *mut f64,
+    len: usize,
+) -> usize {
+    // SAFETY: as the function contract says.
+    unsafe { file_arg(file) }.map_or(0, |file| {
+        // SAFETY: as the function contract says.
+        unsafe { write_values(&file.gps_track(smooth), out, len) }
+    })
+}
+
+/// Writes the text of a GPX file to `*out`, or null for a file without GPS data. Free it with `i360_string_free`.
+///
+/// # Safety
+/// `file` is a pointer from `i360_open` that is not freed. `out` is valid. `error` is null or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_gpx(
+    file: *const Handle,
+    smooth: bool,
+    out: *mut *mut c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    status(
+        guarded(|| {
+            if out.is_null() {
+                return Err(invalid("out is null"));
+            }
+            // SAFETY: as the function contract says.
+            let gpx = unsafe { file_arg(file) }?.gpx(smooth)?;
+            // SAFETY: `out` is not null and valid.
+            unsafe { *out = gpx.map_or(std::ptr::null_mut(), string) };
+            Ok(())
+        }),
+        error,
+    )
+}
+
 /// Gives the ISO that was set by hand, or 0 for auto exposure (or an invalid `file`).
 ///
 /// # Safety
@@ -297,6 +405,104 @@ pub unsafe extern "C" fn i360_stitch_into(
             let (raw, out) = unsafe { (bytes(raw, raw_len)?, bytes_mut(out, out_len)?) };
             let (source, band) = photo_band(raw, width, height, channels, first_row, rows)?;
             file.stitch_into(&source, band, out)
+        }),
+        error,
+    )
+}
+
+/// Merges the `count` photos of an HDR bracket (RGB) and stitches the result into `*out`. The photo i is `raws[i]` with
+/// `raw_lens[i]` bytes. Free the result with `i360_buffer_free`.
+///
+/// # Safety
+/// `file` is a pointer from `i360_open` that is not freed. `raws` and `raw_lens` have `count` elements, and each photo has
+/// its number of bytes. `out` is valid. `error` is null or valid.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn i360_stitch_bracket(
+    file: *const Handle,
+    raws: *const *const u8,
+    raw_lens: *const usize,
+    count: i32,
+    width: i32,
+    height: i32,
+    out: *mut I360Buffer,
+    error: *mut *mut c_char,
+) -> i32 {
+    status(
+        guarded(|| {
+            let count = size(count, "count")?;
+            if out.is_null() || (count > 0 && (raws.is_null() || raw_lens.is_null())) {
+                return Err(invalid("raws, raw_lens or out is null"));
+            }
+            // SAFETY: as the function contract says.
+            let photos = (0..count)
+                .map(|i| unsafe { bytes(*raws.add(i), *raw_lens.add(i)) }.map(Into::into))
+                .collect::<Result<Vec<_>, _>>()?;
+            // SAFETY: as the function contract says.
+            let photo = unsafe { file_arg(file) }?.stitch_bracket(photos, width, height)?;
+            // SAFETY: `out` is not null and valid.
+            unsafe { *out = buffer(photo, width as u32, height as u32) };
+            Ok(())
+        }),
+        error,
+    )
+}
+
+/// Writes a new fringe filter to `*out`. After a failure, `*out` is null.
+///
+/// # Safety
+/// `out` is a valid pointer. `error` is null or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_defringer_new(
+    width: i32,
+    height: i32,
+    ten_bits: bool,
+    out: *mut *mut DefringeHandle,
+    error: *mut *mut c_char,
+) -> i32 {
+    status(
+        guarded(|| {
+            if out.is_null() {
+                return Err(invalid("out is null"));
+            }
+            // SAFETY: `out` is not null and valid.
+            unsafe { *out = std::ptr::null_mut() };
+            let filter = DefringeHandle::new(width, height, ten_bits)?;
+            // SAFETY: `out` is not null and valid.
+            unsafe { *out = Box::into_raw(Box::new(filter)) };
+            Ok(())
+        }),
+        error,
+    )
+}
+
+/// # Safety
+/// `filter` is null or a pointer from `i360_defringer_new`. Free it one time, after all other calls on it are complete.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_defringer_free(filter: *mut DefringeHandle) {
+    if !filter.is_null() {
+        // SAFETY: as the function contract says.
+        drop(unsafe { Box::from_raw(filter) });
+    }
+}
+
+/// Filters the next frame in its buffer.
+///
+/// # Safety
+/// `filter` is a pointer from `i360_defringer_new` that is not freed. `frame` has `len` bytes. `error` is null or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_defringer_apply(
+    filter: *const DefringeHandle,
+    frame: *mut u8,
+    len: usize,
+    error: *mut *mut c_char,
+) -> i32 {
+    status(
+        guarded(|| {
+            // SAFETY: as the function contract says.
+            let filter = unsafe { filter.as_ref() }.ok_or_else(|| invalid("the filter is null"))?;
+            // SAFETY: as the function contract says.
+            filter.apply(unsafe { bytes_mut(frame, len) }?)
         }),
         error,
     )
@@ -484,6 +690,120 @@ mod tests {
             unsafe { i360_free(file) };
         }
         assert_eq!(unsafe { i360_iso(std::ptr::null()) }, 0);
+    }
+
+    #[test]
+    fn gives_the_marks_and_the_gps_track_through_the_c_api() {
+        let (_, file, _) = open(&FIXTURE.replace("synthetic_x5", "synthetic_marks"));
+        let mut kinds = [false; 3];
+        unsafe {
+            kinds[0] = i360_is_time_shift(file);
+            kinds[1] = i360_is_bullet_time(file);
+            kinds[2] = i360_studio_defringes(file);
+        }
+        assert_eq!(kinds, [true, false, true]);
+        let null = std::ptr::null_mut();
+        assert_eq!(unsafe { i360_highlights_ms(file, null, 0) }, 2);
+        // A short output gets the first values, and the result is the full number.
+        let mut marks = [0.0; 1];
+        assert_eq!(
+            unsafe { i360_highlights_ms(file, marks.as_mut_ptr(), 1) },
+            2
+        );
+        assert_eq!(marks, [500.0]);
+        let mut track = [0.0; 12];
+        assert_eq!(
+            unsafe { i360_gps_track(file, false, track.as_mut_ptr(), 12) },
+            12
+        );
+        assert_eq!(
+            track[..4],
+            [1_787_280_787_000.0, -33.501953125, 151.25, 14.5]
+        );
+        let (mut gpx, mut error) = (std::ptr::null_mut(), std::ptr::null_mut());
+        assert_eq!(
+            unsafe { i360_gpx(file, true, &mut gpx, &mut error) },
+            I360_OK
+        );
+        assert!(take(gpx).unwrap().contains("<trkpt"));
+        unsafe { i360_free(file) };
+        let (_, file, _) = open(FIXTURE);
+        assert_eq!(unsafe { i360_gps_track(file, true, null, 0) }, 0);
+        assert_eq!(
+            unsafe { i360_gpx(file, true, &mut gpx, &mut error) },
+            I360_OK
+        );
+        assert_eq!(take(gpx), None);
+        unsafe { i360_free(file) };
+        assert_eq!(unsafe { i360_highlights_ms(std::ptr::null(), null, 0) }, 0);
+        assert_eq!(
+            unsafe { i360_gpx(std::ptr::null(), true, &mut gpx, &mut error) },
+            I360_INVALID_ARGUMENT
+        );
+        assert_eq!(take(error).unwrap(), "invalid argument: the file is null");
+    }
+
+    #[test]
+    fn stitches_a_bracket_through_the_c_api() {
+        let (_, file, _) = open(FIXTURE);
+        let photos = [2, 1, 3].map(|gain| {
+            let photo = (0..128 * 64 * 3).map(|i| (i * 7 % 80 * gain) as u8);
+            photo.collect::<Vec<u8>>()
+        });
+        let raws = photos.each_ref().map(|photo| photo.as_ptr());
+        let lens = photos.each_ref().map(Vec::len);
+        let mut out = std::mem::MaybeUninit::<I360Buffer>::uninit();
+        let mut error = std::ptr::null_mut();
+        let mut merge = |count: i32| {
+            let (raws, lens) = (raws.as_ptr(), lens.as_ptr());
+            let out = out.as_mut_ptr();
+            let code =
+                unsafe { i360_stitch_bracket(file, raws, lens, count, 128, 64, out, &mut error) };
+            (
+                code,
+                take(std::mem::replace(&mut error, std::ptr::null_mut())),
+            )
+        };
+        assert_eq!(merge(2).0, I360_UNSUPPORTED);
+        assert_eq!(merge(-1).0, I360_INVALID_ARGUMENT);
+        assert_eq!(merge(3), (I360_OK, None));
+        let out = unsafe { out.assume_init() };
+        let bytes = unsafe { std::slice::from_raw_parts(out.data, out.len) };
+        let borrowed = photos.iter().map(|photo| photo.as_slice().into()).collect();
+        let stitcher = &unsafe { &*file }.stitcher;
+        assert!(bytes == stitcher.photo_of_bracket(borrowed, 128, 64).unwrap());
+        assert_eq!((out.width, out.height), (128, 64));
+        unsafe { i360_buffer_free(out) };
+        unsafe { i360_free(file) };
+    }
+
+    #[test]
+    fn filters_the_fringes_through_the_c_api() {
+        let (mut filter, mut error) = (std::ptr::null_mut(), std::ptr::null_mut());
+        let new = |w, h, filter: &mut *mut DefringeHandle, error: &mut *mut c_char| unsafe {
+            i360_defringer_new(w, h, false, filter, error)
+        };
+        assert_eq!(new(63, 64, &mut filter, &mut error), I360_INVALID_ARGUMENT);
+        assert!(filter.is_null() && take(error).unwrap().contains("even frame size"));
+        error = std::ptr::null_mut();
+        assert_eq!(new(64, 64, &mut filter, &mut error), I360_OK);
+        let mut frame: Vec<u8> = (0..64 * 64 * 3 / 2).map(|i| (i * 31 % 256) as u8).collect();
+        let mut expected = frame.clone();
+        let mut own = core::Defringer::new(64, 64).unwrap();
+        own.apply(&mut expected).unwrap();
+        let data = frame.as_mut_ptr();
+        assert_eq!(
+            unsafe { i360_defringer_apply(filter, data, frame.len(), &mut error) },
+            I360_OK
+        );
+        assert_eq!(frame, expected);
+        assert_eq!(
+            unsafe { i360_defringer_apply(filter, data, 10, &mut error) },
+            I360_INVALID_ARGUMENT
+        );
+        take(error);
+        unsafe { i360_defringer_free(filter) };
+        unsafe { i360_defringer_free(std::ptr::null_mut()) };
     }
 
     #[test]

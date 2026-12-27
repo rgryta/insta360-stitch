@@ -67,6 +67,15 @@ impl Input {
     }
 }
 
+/// Frees each input, also after an error of one of them.
+fn free_all(inputs: &mut [Input], env: Env) -> Result<()> {
+    let mut result = Ok(());
+    for input in inputs {
+        result = result.and(input.free(env));
+    }
+    result
+}
+
 /// A JS buffer that takes `bytes` without a copy. The `Buffer` of napi-rs never frees the bytes when the environment (a
 /// Worker) ended during the call.
 fn output_buffer(env: Env, bytes: Vec<u8>) -> Result<JsBuffer> {
@@ -85,6 +94,19 @@ pub struct Size {
 pub struct DenoiseSettings {
     pub knee: f64,
     pub limit: i32,
+}
+
+/// A point of the GPS track.
+#[napi(object)]
+pub struct GpsPoint {
+    /// The UTC time in ms from 1970-01-01, as `Date.now()`.
+    pub time_ms: f64,
+    /// Degrees, + north.
+    pub latitude: f64,
+    /// Degrees, + east.
+    pub longitude: f64,
+    /// Metres.
+    pub altitude: f64,
 }
 
 /// The preview that the camera stitched.
@@ -167,6 +189,56 @@ impl Insta360File {
     #[napi(getter)]
     pub fn studio_denoises(&self) -> bool {
         self.stitcher.trailer.studio_denoises()
+    }
+
+    /// Is `true` when Insta360 Studio removes the purple fringes of this video: the camera asks for it. See `Defringer`.
+    #[napi(getter)]
+    pub fn studio_defringes(&self) -> bool {
+        self.stitcher.trailer.studio_defringes()
+    }
+
+    /// Is `true` for a TimeShift (hyperlapse) recording.
+    #[napi(getter)]
+    pub fn is_time_shift(&self) -> bool {
+        self.stitcher.trailer.is_time_shift()
+    }
+
+    /// Is `true` for a Bullet Time recording.
+    #[napi(getter)]
+    pub fn is_bullet_time(&self) -> bool {
+        self.stitcher.trailer.is_bullet_time()
+    }
+
+    /// The highlight marks that the user set during the recording, in ms from the first frame.
+    #[napi(getter)]
+    pub fn highlights_ms(&self) -> Vec<f64> {
+        self.stitcher.trailer.highlights_ms()
+    }
+
+    /// The GPS track of the recording, one point for each second. Empty if the file has no GPS data. `smooth` (the
+    /// default) smooths the positions as Insta360 Studio.
+    #[napi]
+    pub fn gps_track(&self, smooth: Option<bool>) -> Vec<GpsPoint> {
+        let track = self.stitcher.trailer.gps_track(smooth.unwrap_or(true));
+        track
+            .iter()
+            .map(|fix| GpsPoint {
+                time_ms: fix.time_ms() as f64,
+                latitude: fix.latitude,
+                longitude: fix.longitude,
+                altitude: fix.altitude_m,
+            })
+            .collect()
+    }
+
+    /// The GPS track as the text of a GPX file, as "Export GPX file" of Insta360 Studio, or null if the file has no GPS
+    /// data. `smooth` is as in `gpsTrack`.
+    #[napi]
+    pub fn gpx(&self, smooth: Option<bool>) -> Result<Option<String>> {
+        self.stitcher
+            .trailer
+            .gpx(smooth.unwrap_or(true))
+            .map_err(to_js)
     }
 
     /// The ISO that was set by hand on the camera, or null for auto exposure (the camera does not write the ISO then).
@@ -266,6 +338,35 @@ impl Insta360File {
             height,
             channels,
             band: Some((first_row, rows)),
+        }))
+    }
+
+    /// Merges the photos of an HDR bracket (3 or more exposures) and stitches the result, as Insta360 Studio. Use the
+    /// file of the first photo of the bracket: the output has the level of that photo. `raws` has the decoded RGB
+    /// pixels (3 channels) of each photo, in any order. The output has the size of one photo.
+    /// Do not change or transfer the buffers until the promise is done: the merge reads them without a copy.
+    #[napi(ts_return_type = "Promise<Buffer>")]
+    pub fn stitch_bracket(
+        &self,
+        env: Env,
+        raws: Vec<JsBuffer>,
+        width: u32,
+        height: u32,
+    ) -> Result<AsyncTask<StitchBracket>> {
+        let mut inputs = Vec::with_capacity(raws.len());
+        for raw in raws {
+            match Input::new(env, raw) {
+                Ok(input) => inputs.push(input),
+                Err(error) => {
+                    free_all(&mut inputs, env)?;
+                    return Err(error);
+                }
+            }
+        }
+        Ok(AsyncTask::new(StitchBracket {
+            stitcher: self.stitcher.clone(),
+            raws: inputs,
+            size: (width as usize, height as usize),
         }))
     }
 
@@ -436,6 +537,35 @@ impl Task for StitchPhoto {
     }
 }
 
+pub struct StitchBracket {
+    stitcher: Arc<core::Stitcher>,
+    raws: Vec<Input>,
+    size: (usize, usize),
+}
+
+impl Task for StitchBracket {
+    type Output = Vec<u8>;
+    type JsValue = JsBuffer;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let (width, height) = self.size;
+        guarded(|| {
+            let raws = self.raws.iter().map(|raw| raw.bytes().into()).collect();
+            self.stitcher
+                .photo_of_bracket(raws, width, height)
+                .map_err(to_js)
+        })
+    }
+
+    fn resolve(&mut self, env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        output_buffer(env, output)
+    }
+
+    fn finally(&mut self, env: Env) -> Result<()> {
+        free_all(&mut self.raws, env)
+    }
+}
+
 pub struct BuildVideoMaps {
     stitcher: Arc<core::Stitcher>,
     width: Option<u32>,
@@ -494,15 +624,15 @@ pub struct Denoiser {
     gpu_reason: Option<String>,
 }
 
-/// Marks a `Denoiser` as busy until the task is dropped (after `resolve` or an error).
+/// Marks a filter as busy until the task is dropped (after `resolve` or an error).
 struct Busy(Arc<AtomicBool>);
 
 impl Busy {
-    fn acquire(flag: &Arc<AtomicBool>) -> Result<Busy> {
+    fn acquire(flag: &Arc<AtomicBool>, filter: &str) -> Result<Busy> {
         if flag.swap(true, Ordering::AcqRel) {
-            return Err(Error::from_reason(
-                "invalid argument: the previous call of the denoiser has not finished; await each call",
-            ));
+            return Err(Error::from_reason(format!(
+                "invalid argument: the previous call of the {filter} has not finished; await each call"
+            )));
         }
         Ok(Busy(flag.clone()))
     }
@@ -584,7 +714,7 @@ impl Denoiser {
     #[napi(ts_return_type = "Promise<Buffer | null>")]
     pub fn push(&self, env: Env, frame: JsBuffer) -> Result<AsyncTask<DenoiseStep>> {
         // Before the input: an error must not leave a reference to the frame.
-        let busy = Busy::acquire(&self.busy)?;
+        let busy = Busy::acquire(&self.busy, "denoiser")?;
         Ok(AsyncTask::new(DenoiseStep {
             denoiser: self.inner.clone(),
             frame: Some(Input::new(env, frame)?),
@@ -599,7 +729,7 @@ impl Denoiser {
         Ok(AsyncTask::new(DenoiseStep {
             denoiser: self.inner.clone(),
             frame: None,
-            _busy: Busy::acquire(&self.busy)?,
+            _busy: Busy::acquire(&self.busy, "denoiser")?,
         }))
     }
 
@@ -608,7 +738,7 @@ impl Denoiser {
     /// return. A later `push` or `finish` is an error. A second `close` does nothing.
     #[napi]
     pub fn close(&self, env: Env) -> Result<()> {
-        let _busy = Busy::acquire(&self.busy)?;
+        let _busy = Busy::acquire(&self.busy, "denoiser")?;
         let denoiser = self.inner.lock().unwrap_or_else(|e| e.into_inner()).take();
         if denoiser.is_some() {
             env.spawn(FreeDenoiser(denoiser))?;
@@ -665,6 +795,101 @@ impl Task for DenoiseStep {
 
     fn finally(&mut self, env: Env) -> Result<()> {
         self.frame.as_mut().map_or(Ok(()), |frame| frame.free(env))
+    }
+}
+
+/// The filter for the purple fringes of a stitched video. Give it the frames in order, after the denoise.
+/// A frame is planar YUV 4:2:0: `width x height` samples of Y, then U, then V.
+#[napi]
+pub struct Defringer {
+    /// `None` after `close`.
+    inner: Arc<Mutex<Option<core::Defringer>>>,
+    /// See `Denoiser`.
+    busy: Arc<AtomicBool>,
+    frame_bytes: u32,
+}
+
+#[napi]
+impl Defringer {
+    /// A filter for frames of `width` x `height` pixels (even). A sample has 8 bits, or with `tenBits` 10 bits in two
+    /// bytes, the low byte first (`yuv420p10le`).
+    #[napi(constructor)]
+    pub fn new(width: u32, height: u32, ten_bits: Option<bool>) -> Result<Defringer> {
+        guarded(|| {
+            let filter = core::Defringer::new(width as usize, height as usize).map_err(to_js)?;
+            let filter = if ten_bits == Some(true) {
+                filter.with_ten_bits()
+            } else {
+                filter
+            };
+            Ok(Defringer {
+                frame_bytes: filter.frame_bytes() as u32,
+                inner: Arc::new(Mutex::new(Some(filter))),
+                busy: Arc::new(AtomicBool::new(false)),
+            })
+        })
+    }
+
+    /// The number of bytes of a frame.
+    #[napi(getter)]
+    pub fn frame_bytes(&self) -> u32 {
+        self.frame_bytes
+    }
+
+    /// Gives the next frame without its purple fringes. Only the colour (U and V) changes.
+    /// Await each call before the next: a call during another call is an error.
+    /// Do not change or transfer `frame` until the promise is done.
+    #[napi(ts_return_type = "Promise<Buffer>")]
+    pub fn apply(&self, env: Env, frame: JsBuffer) -> Result<AsyncTask<DefringeStep>> {
+        // Before the input: an error must not leave a reference to the frame.
+        let busy = Busy::acquire(&self.busy, "fringe filter")?;
+        Ok(AsyncTask::new(DefringeStep {
+            filter: self.inner.clone(),
+            frame: Input::new(env, frame)?,
+            _busy: busy,
+        }))
+    }
+
+    /// Frees the memory of the filter without the garbage collector. A later `apply` is an error. A second `close` does
+    /// nothing.
+    #[napi]
+    pub fn close(&self) -> Result<()> {
+        let _busy = Busy::acquire(&self.busy, "fringe filter")?;
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).take();
+        Ok(())
+    }
+}
+
+pub struct DefringeStep {
+    filter: Arc<Mutex<Option<core::Defringer>>>,
+    frame: Input,
+    _busy: Busy,
+}
+
+impl Task for DefringeStep {
+    type Output = Vec<u8>;
+    type JsValue = JsBuffer;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        guarded(|| {
+            let mut filter = self.filter.lock().map_err(|_| {
+                Error::from_reason("internal error: the fringe filter stopped after a panic")
+            })?;
+            let filter = filter.as_mut().ok_or_else(|| {
+                Error::from_reason("invalid argument: the fringe filter is closed")
+            })?;
+            let mut frame = self.frame.bytes().to_vec();
+            filter.apply(&mut frame).map_err(to_js)?;
+            Ok(frame)
+        })
+    }
+
+    fn resolve(&mut self, env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        output_buffer(env, output)
+    }
+
+    fn finally(&mut self, env: Env) -> Result<()> {
+        self.frame.free(env)
     }
 }
 

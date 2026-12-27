@@ -28,6 +28,19 @@ internal object Native {
 
     @JvmStatic external fun studioDenoises(handle: Long): Boolean
 
+    @JvmStatic external fun studioDefringes(handle: Long): Boolean
+
+    @JvmStatic external fun isTimeShift(handle: Long): Boolean
+
+    @JvmStatic external fun isBulletTime(handle: Long): Boolean
+
+    @JvmStatic external fun highlightsMs(handle: Long): DoubleArray
+
+    /** 4 values for each point, see [gpsPoints]. */
+    @JvmStatic external fun gpsTrack(handle: Long, smooth: Boolean): DoubleArray
+
+    @JvmStatic external fun gpx(handle: Long, smooth: Boolean): String?
+
     /** The ISO that was set by hand, or 0. */
     @JvmStatic external fun iso(handle: Long): Int
     @JvmStatic external fun denoiseSettings(handle: Long, lensSize: Int, fps: Double): FloatArray
@@ -60,6 +73,8 @@ internal object Native {
         onBand: PhotoBandHandler,
     )
 
+    @JvmStatic external fun stitchBracket(handle: Long, raws: Array<ByteArray>, width: Int, height: Int): ByteArray
+
     /** Writes `[width, height]` into [size] and gives x0, y0, x1, y1 and the mask. [width] -1 is the default. */
     @JvmStatic external fun videoMaps(handle: Long, lensWidth: Int, lensHeight: Int, width: Int, size: IntArray): Array<ByteArray>
 
@@ -80,6 +95,12 @@ internal object Native {
 
     /** Gives the next filtered frame after the last frame, or null when there is none. */
     @JvmStatic external fun denoiserFinish(handle: Long): ByteArray?
+
+    @JvmStatic external fun defringerNew(width: Int, height: Int, tenBits: Boolean): Long
+
+    @JvmStatic external fun defringerFree(handle: Long)
+
+    @JvmStatic external fun defringerApply(handle: Long, frame: ByteArray): ByteArray
 
     @JvmStatic external fun addSphericalMetadata(input: String, output: String)
 
