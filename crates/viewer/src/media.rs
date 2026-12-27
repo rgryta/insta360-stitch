@@ -92,8 +92,17 @@ pub struct Video {
 
 impl Video {
     pub fn open(path: &Path) -> Result<Video> {
-        let parts = parts_of(path);
-        let (source, notes) = Source::open(&parts)?;
+        let mut parts = parts_of(path);
+        let (source, notes) = match Source::open(&parts) {
+            // The user asked only for the first file.
+            Err(error) if parts.len() > 1 => {
+                parts.truncate(1);
+                let (source, mut notes) = Source::open(&parts)?;
+                notes.push(format!("This is only the first file: {error}"));
+                (source, notes)
+            }
+            opened => opened?,
+        };
         let source = Rc::new(source);
         let end = source.time_of(source.rotations.len() - 1);
         // A small copy that is not of this recording, or that is damaged, is not necessary for the view.

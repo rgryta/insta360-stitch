@@ -352,6 +352,7 @@ impl Shared {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::process::Command;
     use std::time::Instant;
 
@@ -367,42 +368,70 @@ mod tests {
         there
     }
 
-    /// Makes a recording of 2 s at 30 fps with a key frame each 10 frames, and its small copy if `small`. The grey level
-    /// of frame n is 4 n. The output of the recording is 512 pixels wide, that of the small copy 256.
+    /// Makes a file of the camera at 30 fps with a key frame each 10 frames. The grey level of frame n is 4 n. The output
+    /// of a recording is 512 pixels wide, that of a small copy (`.lrv`) 256. `start`: the time (s) of the first frame on
+    /// the clock of the camera.
+    fn make(output: &Path, frames: usize, start: u64, fields: &[Vec<u8>]) {
+        let (size, lenses, maps): (_, _, &[&str]) = match output.extension() {
+            Some(extension) if extension == "lrv" => (128, "split,hstack", &[]),
+            _ => (256, "null", &["-map", "0", "-map", "0"]),
+        };
+        let video = output.with_extension("mp4");
+        let status = Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+            .arg(format!("color=size={size}x{size}:rate=30,format=yuv420p,geq=lum=16+4*N*219/255:cb=128:cr=128,scale=out_range=pc,format=yuvj420p,{lenses}"))
+            .args(maps)
+            .args(["-frames:v", &frames.to_string()])
+            .args(["-c:v", "libx264", "-qp", "0", "-bf", "0", "-g", "10", "-color_range", "pc"])
+            .arg(&video)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let mut bytes = std::fs::read(&video).unwrap();
+        let imu = trailer::imu_samples(4000, 1000, [-4096, 0, 0], (start - 1) * 1_000_000);
+        let offset = trailer::field_bytes(5, trailer::OFFSET.as_bytes());
+        let first = trailer::field_varint(24, start * 1_000_000);
+        let metadata = trailer::metadata(&[&[offset, first], fields].concat());
+        bytes.extend(trailer::trailer(&[trailer::record(0x300, &imu), metadata]));
+        std::fs::write(output, bytes).unwrap();
+    }
+
+    /// Makes the frames of a file from `first` on unreadable. The tables of the file stay.
+    fn damage(file: &Path, first: usize) {
+        let packets = Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "v", "-of", "csv=p=0"])
+            .args(["-show_entries", "packet=pts_time,size,pos"])
+            .arg(file)
+            .output()
+            .unwrap();
+        let mut bytes = std::fs::read(file).unwrap();
+        for packet in String::from_utf8(packets.stdout).unwrap().lines() {
+            let values: Vec<f64> = packet.split(',').flat_map(|value| value.parse()).collect();
+            let [time, size, at] = values[..] else {
+                panic!("{packet}");
+            };
+            if (time * 30.0).round() as usize >= first {
+                bytes[at as usize..][..size as usize].fill(255);
+            }
+        }
+        std::fs::write(file, bytes).unwrap();
+    }
+
+    fn small_copy_of(input: &Path) -> PathBuf {
+        input.with_file_name("LRV_20260101_120000_01_001.lrv")
+    }
+
+    /// Makes a recording of 60 frames, and its small copy if `small`.
     fn recording(name: &str, small: bool) -> Option<(PathBuf, PathBuf)> {
         if !has_ffmpeg() {
             return None;
         }
         let folder = std::env::temp_dir().join(format!("i360-play-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
-        let file = |name: &str| folder.join(name);
-        let make = |output: &PathBuf, size: usize, lenses: &str, maps: &[&str]| {
-            let video = folder.join("video.mp4");
-            let status = Command::new("ffmpeg")
-                .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
-                .arg(format!("color=size={size}x{size}:rate=30:duration=2,format=yuv420p,geq=lum=16+4*N*219/255:cb=128:cr=128,scale=out_range=pc,format=yuvj420p,{lenses}"))
-                .args(maps)
-                .args(["-c:v", "libx264", "-qp", "0", "-bf", "0", "-g", "10", "-color_range", "pc"])
-                .arg(&video)
-                .status()
-                .unwrap();
-            assert!(status.success());
-            let mut bytes = std::fs::read(&video).unwrap();
-            let imu = trailer::imu_samples(4000, 1000, [-4096, 0, 0], 1_000_000);
-            bytes.extend(trailer::trailer(&[
-                trailer::record(0x300, &imu),
-                trailer::metadata(&[
-                    trailer::field_bytes(5, trailer::OFFSET.as_bytes()),
-                    trailer::field_varint(24, 2_000_000),
-                ]),
-            ]));
-            std::fs::write(output, bytes).unwrap();
-        };
-        let input = file("VID_20260101_120000_00_001.insv");
-        make(&input, 256, "null", &["-map", "0", "-map", "0"]);
+        let input = folder.join("VID_20260101_120000_00_001.insv");
+        make(&input, 60, 2, &[]);
         if small {
-            let copy = file("LRV_20260101_120000_01_001.lrv");
-            make(&copy, 128, "split,hstack", &[]);
+            make(&small_copy_of(&input), 60, 2, &[]);
         }
         Some((folder, input))
     }
@@ -566,6 +595,33 @@ mod tests {
         assert!(!player.shown().playing);
         assert_eq!(picture(&player), (512, 15, 0.5));
         drop(player);
+        std::fs::remove_dir_all(folder).ok();
+    }
+
+    #[test]
+    fn a_file_opens_alone_when_the_next_one_cannot_be_joined() {
+        let Some((folder, input)) = recording("alone", false) else {
+            return;
+        };
+        let next = folder.join("VID_20260101_120000_00_002.insv");
+        let alone = |reason: &str| {
+            let player = Player::start(8192, || {});
+            open(&player, input.clone());
+            let media = player.shown().media.clone().unwrap();
+            assert_eq!(media.video, Some((59.0 / 30.0, 30.0)));
+            let note = media.notes.concat();
+            assert!(
+                note.contains("_002.insv") && note.contains(reason),
+                "{note}"
+            );
+            assert_eq!(picture(&player).1, 0);
+        };
+        std::fs::write(&next, "not complete").unwrap();
+        alone("Invalid data");
+        let time_shift = [trailer::field_bytes(26, &trailer::field_varint(1, 9))];
+        make(&input, 60, 2, &time_shift);
+        make(&next, 60, 4, &time_shift);
+        alone("a TimeShift");
         std::fs::remove_dir_all(folder).ok();
     }
 
