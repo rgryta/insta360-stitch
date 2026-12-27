@@ -161,7 +161,8 @@ impl App {
             (shown.time, shown.playing)
         };
         let pressed = |key| ui.input(|input| input.key_pressed(key));
-        if pressed(Key::Space) {
+        // Space also presses the button that has the focus.
+        if pressed(Key::Space) && ui.memory(|memory| memory.focused().is_none()) {
             self.play_or_stop(playing, time, end, fps);
         }
         if pressed(Key::M) {
@@ -184,8 +185,9 @@ impl App {
     }
 
     fn picture(&mut self, ui: &mut egui::Ui) {
-        let (area, mouse) =
-            ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+        // Not `click_and_drag`: with the focus, the picture would take the Space key.
+        let sense = egui::Sense::CLICK | egui::Sense::DRAG;
+        let (area, mouse) = ui.allocate_exact_size(ui.available_size(), sense);
         self.view.drag(mouse.drag_delta(), area.size());
         if mouse.hovered() {
             let wheel = ui.input(|input| input.smooth_scroll_delta().y);
@@ -194,15 +196,11 @@ impl App {
         if mouse.double_clicked() {
             self.view = View::default();
         }
-        let (picture, open, error) = {
+        let (picture, seen, error) = {
             let mut shown = self.player.shown();
-            (
-                shown.picture.take(),
-                shown.media.is_some(),
-                shown.error.clone(),
-            )
+            (shown.picture.take(), shown.seen, shown.error.clone())
         };
-        if open {
+        if seen {
             let paint = Paint {
                 view: self.view,
                 size: area.size(),
@@ -214,7 +212,7 @@ impl App {
         let text = match (error, &self.name) {
             (Some(error), _) => error,
             (None, None) => "Drop a photo or a video here, or select Open".into(),
-            (None, Some(name)) if !open => format!("Opening {name}"),
+            (None, Some(name)) if !seen => format!("Opening {name}"),
             _ => return,
         };
         let text = egui::RichText::new(text)
@@ -262,5 +260,128 @@ impl eframe::App for App {
         if let Some(file) = file {
             self.open(&ui.ctx().clone(), file);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::App as _;
+
+    use super::*;
+    use crate::media::Picture;
+    use crate::player::MediaInfo;
+
+    /// The window with an open video of 2 s, without a screen.
+    fn app() -> App {
+        let media = MediaInfo {
+            video: Some((2.0, 30.0)),
+            has_small: true,
+            notes: Vec::new(),
+        };
+        App {
+            player: Player::idle(media),
+            view: View::default(),
+            name: Some("a".into()),
+            resume: false,
+            original: false,
+            muted: false,
+        }
+    }
+
+    const SPACE: Option<(egui::Modifiers, Key)> = Some((egui::Modifiers::NONE, Key::Space));
+    const TAB: Option<(egui::Modifiers, Key)> = Some((egui::Modifiers::NONE, Key::Tab));
+    const BACK: Option<(egui::Modifiers, Key)> = Some((egui::Modifiers::SHIFT, Key::Tab));
+
+    /// Draws the window one time after a press of `key`. Gives the texts, and tells if the 360-degree picture is there.
+    fn draw(
+        context: &egui::Context,
+        app: &mut App,
+        key: Option<(egui::Modifiers, Key)>,
+    ) -> (String, bool) {
+        let press = |(modifiers, key)| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 760.0),
+            )),
+            events: key.map(press).into_iter().collect(),
+            ..Default::default()
+        };
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut output = context.run_ui(input, |ui| app.ui(ui, &mut frame));
+        output.textures_delta.clear();
+        let (mut texts, mut picture) = (String::new(), false);
+        for clipped in output.shapes {
+            match clipped.shape {
+                egui::Shape::Text(text) => texts += text.galley.text(),
+                egui::Shape::Callback(_) => picture = true,
+                _ => {}
+            }
+        }
+        (texts, picture)
+    }
+
+    #[test]
+    fn space_does_one_thing_at_each_focus() {
+        // 0: no focus. Then Play, Mute, Full quality and what comes after them. -1: the last one, with Shift and Tab.
+        // Not Open: it opens a dialog.
+        for tabs in [0, 2, 3, 4, 5, -1i32] {
+            let (context, mut app) = (egui::Context::default(), app());
+            let (mut open, mut focus) = (None, None);
+            draw(&context, &mut app, None);
+            for tab in 0..tabs.abs() {
+                draw(&context, &mut app, if tabs < 0 { BACK } else { TAB });
+                draw(&context, &mut app, None);
+                focus = context.memory(|memory| memory.focused());
+                if tab == 0 && tabs > 0 {
+                    open = focus;
+                }
+            }
+            assert!(focus.is_none() || focus != open, "the focus is on Open");
+            draw(&context, &mut app, SPACE);
+            let play = Some(Want::Play {
+                time: 0.0,
+                original: false,
+            });
+            let asked = app.player.asked();
+            let playing = app.player.shown().playing;
+            let result = (asked == play && playing, app.muted, app.original);
+            let want = match tabs {
+                3 => (false, true, false),
+                4 => (false, false, true),
+                _ => (true, false, false),
+            };
+            assert_eq!(result, want, "{tabs}: {asked:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_file_does_not_show_the_picture_of_the_old_file() {
+        let (context, mut app) = (egui::Context::default(), app());
+        // The length is known, and the first picture is not there.
+        let (texts, picture) = draw(&context, &mut app, None);
+        assert!(!picture && texts.contains("Opening a"), "{texts}");
+        app.player.shown().error = Some("damaged".into());
+        let (texts, picture) = draw(&context, &mut app, None);
+        assert!(!picture && texts.contains("damaged"), "{texts}");
+        app.player.shown().error = None;
+        app.player.shown().picture = Some(Picture {
+            width: 2,
+            height: 2,
+            yuv: false,
+            data: vec![0; 16],
+        });
+        app.player.shown().seen = true;
+        assert!(draw(&context, &mut app, None).1);
+        // The GPU has the picture now.
+        assert!(app.player.shown().picture.is_none());
+        let (texts, picture) = draw(&context, &mut app, None);
+        assert!(picture && !texts.contains("Opening"), "{texts}");
     }
 }

@@ -34,6 +34,8 @@ pub enum Want {
 #[derive(Default)]
 pub struct Shown {
     pub picture: Option<Picture>,
+    /// A picture of this file came. Before that, the GPU still has the picture of the old file.
+    pub seen: bool,
     pub media: Option<MediaInfo>,
     /// The time of the last picture.
     pub time: f64,
@@ -78,16 +80,34 @@ pub struct Player(Arc<Shared>);
 impl Player {
     /// `limit`: the largest width of a texture.
     pub fn start(limit: usize, repaint: impl Fn() + Send + Sync + 'static) -> Self {
-        let shared = Arc::new(Shared {
+        let player = Player::without_worker(repaint);
+        let worker = player.0.clone();
+        std::thread::spawn(move || worker.work(limit));
+        player
+    }
+
+    fn without_worker(repaint: impl Fn() + Send + Sync + 'static) -> Self {
+        Player(Arc::new(Shared {
             queue: Default::default(),
             changed: Condvar::new(),
             shown: Default::default(),
             muted: Default::default(),
             repaint: Box::new(repaint),
-        });
-        let worker = shared.clone();
-        std::thread::spawn(move || worker.work(limit));
-        Player(shared)
+        }))
+    }
+
+    /// For the tests of the window: a player that does nothing, with an open file.
+    #[cfg(test)]
+    pub fn idle(media: MediaInfo) -> Self {
+        let player = Player::without_worker(|| {});
+        player.shown().media = Some(media);
+        player
+    }
+
+    /// What the window asked last.
+    #[cfg(test)]
+    pub fn asked(&self) -> Option<Want> {
+        self.0.queue.lock().unwrap().want.take()
     }
 
     /// Asks for something new. It replaces what the window asked before. Without an open file, only `Open` has a result.
@@ -204,7 +224,7 @@ impl Shared {
     /// `time`: that of the picture. `None` keeps the time that the window asked for.
     fn show_picture(&self, picture: Picture, time: Option<f64>) {
         self.show(|shown| {
-            shown.picture = Some(picture);
+            (shown.picture, shown.seen) = (Some(picture), true);
             shown.time = time.unwrap_or(shown.time);
         });
     }
