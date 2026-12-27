@@ -36,11 +36,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --all --check
         if: runner.os == 'Linux'
+      # The tests of the CLI and the viewer run ffmpeg. No runner image has it. The sound of the viewer needs ALSA.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg libasound2-dev
+        if: runner.os == 'Linux'
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo clippy -p insta360-stitch --no-default-features --all-targets --locked -- -D warnings
-      # The tests of the CLI and the viewer run ffmpeg. No runner image has it.
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
-        if: runner.os == 'Linux'
       - run: brew install ffmpeg
         if: runner.os == 'macOS'
       # The folder of the program itself: the program that Chocolatey puts on the PATH only starts it, and a kill does

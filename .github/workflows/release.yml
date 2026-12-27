@@ -32,7 +32,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: licenses
-          path: LICENSE-THIRD-PARTY.txt
+          path: LICENSE-THIRD-PARTY*.txt
 
   # The crates.io packages: each one must build from its own files, and crates.io refuses a file above 10 MB. Cargo
   # builds the CLI with the packed library, thus the library version does not need to be on crates.io.
@@ -131,6 +131,35 @@ jobs:
         with:
           name: jni-desktop-${{ matrix.jni }}
           path: jni
+
+  # The viewer. On Linux, a window needs a desktop of today: glibc 2.35 is sufficient, and zig is not necessary.
+  viewer:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: macos-latest, target: x86_64-apple-darwin }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { os: windows-11-arm, target: aarch64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev
+        if: runner.os == 'Linux'
+      - run: cargo build --release --locked -p insta360-stitch-viewer --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: viewer-${{ matrix.target }}
+          path: |
+            target/${{ matrix.target }}/release/insta360-stitch-viewer
+            target/${{ matrix.target }}/release/insta360-stitch-viewer.exe
 
   # The JNI libraries for Android: arm64-v8a, and x86_64 for the emulator. NDK 30 aligns them to 16 KB pages.
   jni-android:
@@ -446,7 +475,7 @@ jobs:
           java -cp "jvm-runtime/*" scripts/VerifyJvm.java tests/fixtures/synthetic_x5.insp
 
   publish-pypi:
-    needs: [check-version, crates, verify, verify-jvm, verify-android]
+    needs: [check-version, crates, viewer, verify, verify-jvm, verify-android]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment: release
@@ -465,7 +494,7 @@ jobs:
           skip-existing: true
 
   publish-npm:
-    needs: [check-version, crates, verify, verify-jvm, verify-android]
+    needs: [check-version, crates, viewer, verify, verify-jvm, verify-android]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment: release
@@ -501,7 +530,7 @@ jobs:
           done
 
   publish-crates:
-    needs: [check-version, crates, verify, verify-jvm, verify-android]
+    needs: [check-version, crates, viewer, verify, verify-jvm, verify-android]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment: release
@@ -538,7 +567,7 @@ jobs:
 
   # Builds the same artifacts as maven-build, signs them and uploads them to Maven Central (released automatically).
   publish-maven:
-    needs: [check-version, crates, verify, verify-jvm, verify-android]
+    needs: [check-version, crates, viewer, verify, verify-jvm, verify-android]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: macos-latest
     environment: release
@@ -607,28 +636,31 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          pattern: cli-*
-          path: cli
+          pattern: "{cli,viewer}-*"
+          path: programs
       - uses: actions/download-artifact@v8
         with:
           name: licenses
-      - name: Make the release with the CLI for each platform
+      - name: Make the release with the CLI and the viewer for each platform
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir out
           # Each archive has the licenses and the third-party notices (the OpenCV license asks for them).
-          notices=(LICENSE-MIT LICENSE-APACHE LICENSE-THIRD-PARTY.txt NOTICE)
-          for dir in cli/cli-*; do
-            target=${dir#cli/cli-}
-            name=insta360-stitch-$GITHUB_REF_NAME-$target
-            if [ -f "$dir/insta360-stitch.exe" ]; then
-              (cd "$dir" && zip -q "$OLDPWD/out/$name.zip" insta360-stitch.exe)
+          for dir in programs/*; do
+            case $dir in
+              programs/viewer-*) program=insta360-stitch-viewer third_party=LICENSE-THIRD-PARTY-VIEWER.txt ;;
+              *) program=insta360-stitch third_party=LICENSE-THIRD-PARTY.txt ;;
+            esac
+            notices=(LICENSE-MIT LICENSE-APACHE "$third_party" NOTICE)
+            name=$program-$GITHUB_REF_NAME-${dir#programs/*-}
+            if [ -f "$dir/$program.exe" ]; then
+              (cd "$dir" && zip -q "$OLDPWD/out/$name.zip" "$program.exe")
               zip -qj "out/$name.zip" "${notices[@]}"
             else
               # The artifact upload does not keep the executable bit.
-              chmod +x "$dir/insta360-stitch"
-              tar -czf "out/$name.tar.gz" -C "$dir" insta360-stitch -C "$PWD" "${notices[@]}"
+              chmod +x "$dir/$program"
+              tar -czf "out/$name.tar.gz" -C "$dir" "$program" -C "$PWD" "${notices[@]}"
             fi
           done
           prerelease=$([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease || true)

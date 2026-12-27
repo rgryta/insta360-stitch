@@ -1,12 +1,14 @@
 //! The thread that does the work: it opens files, decodes, stitches and keeps the time. The window only asks.
 
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::media::{is_photo, photo, Decode, Picture, Video};
+use crate::sound::{Clock, Sound};
 use crate::Result;
 
 /// The time without a new drag after which the sharp picture comes.
@@ -65,6 +67,7 @@ struct Shared {
     queue: Mutex<Queue>,
     changed: Condvar,
     shown: Mutex<Shown>,
+    muted: Arc<AtomicBool>,
     /// Tells the window that there is something new.
     repaint: Box<dyn Fn() + Send + Sync>,
 }
@@ -79,6 +82,7 @@ impl Player {
             queue: Default::default(),
             changed: Condvar::new(),
             shown: Default::default(),
+            muted: Default::default(),
             repaint: Box::new(repaint),
         });
         let worker = shared.clone();
@@ -103,6 +107,11 @@ impl Player {
         }
         queue.want = Some(want);
         self.0.changed.notify_all();
+    }
+
+    /// Without the sound, or with it (the default).
+    pub fn mute(&self, muted: bool) {
+        self.0.muted.store(muted, Ordering::Relaxed);
     }
 
     pub fn shown(&self) -> MutexGuard<'_, Shown> {
@@ -249,12 +258,12 @@ impl Shared {
         let (first, step) = (decode.first, track.time_of(1));
         self.show(|shown| shown.error = None);
         let (mut n, mut skipped) = (first, 0);
-        let mut start: Option<Instant> = None;
-        self.frames(decode, |frame| {
+        let clock = Clock::default();
+        let _sound = Sound::start(track.sound(first), clock.clone(), self.muted.clone());
+        let play = self.frames(decode, |frame| {
             let time = track.time_of(n);
-            let due = Duration::from_secs_f64(track.time_of(n - first));
-            let begin = *start.get_or_insert_with(Instant::now);
-            let late = begin.elapsed().saturating_sub(due).as_secs_f64();
+            let due = track.time_of(n - first);
+            let late = clock.now().map_or(0.0, |now| now - due);
             // The PC is too slow: the time stays correct, and the picture jumps. But a picture shows now and then, and the
             // last one always.
             if late > step && skipped < 5 && n < track.last() {
@@ -262,39 +271,54 @@ impl Shared {
                 return Ok(true);
             }
             if late > 1.0 {
-                // Also the decoder is too slow. The video then plays more slowly.
-                start = Instant::now().checked_sub(due);
+                // Also the decoder is too slow. The video then plays more slowly, and the sound has gaps.
+                clock.set(due);
             }
             let picture = track.stitch(n, &frame)?;
             (n, skipped) = (n + 1, 0);
-            let go_on = self.wait(due.saturating_sub(begin.elapsed()));
+            let early = clock.now().map_or(0.0, |now| due - now);
+            let go_on = self.wait(Duration::from_secs_f64(early.max(0.0)));
             self.show_picture(picture, Some(time));
+            if clock.now().is_none() {
+                clock.set(0.0);
+            }
             Ok(go_on)
-        })
+        });
+        play.map(drop)
     }
 
     /// The first frame of a decoder. `None`: the window asked for something else.
     fn one_frame(&self, decode: Decode) -> Result<Option<Vec<u8>>> {
         let mut first = None;
-        self.frames(decode, |frame| {
+        let message = self.frames(decode, |frame| {
             first = Some(frame);
             Ok(false)
         })?;
         let stopped = self.queue.lock().unwrap().stop;
         match first {
-            None if !stopped => Err("ffmpeg gives no picture at this time of the video".into()),
+            None if !stopped => {
+                Err(format!("ffmpeg gives no picture at this time of the video. {message}").into())
+            }
             first => Ok(first.filter(|_| !stopped)),
         }
     }
 
     /// Runs the decoders. `each` gets the frames in order, until it gives `false`, or the window asks for something else.
-    fn frames(&self, decode: Decode, mut each: impl FnMut(Vec<u8>) -> Result<bool>) -> Result<()> {
+    /// Gives the last message of ffmpeg.
+    fn frames(
+        &self,
+        decode: Decode,
+        mut each: impl FnMut(Vec<u8>) -> Result<bool>,
+    ) -> Result<String> {
+        let mut message = String::new();
         for mut command in decode.commands {
-            command.stdout(Stdio::piped()).stderr(Stdio::null());
+            command.stdout(Stdio::piped()).stderr(Stdio::piped());
             let mut decoder = command
                 .spawn()
                 .map_err(|e| format!("cannot start ffmpeg: {e}"))?;
             let mut output = decoder.stdout.take().expect("the output is a pipe");
+            let messages = BufReader::new(decoder.stderr.take().expect("it is a pipe"));
+            let last = std::thread::spawn(move || messages.lines().map_while(|l| l.ok()).last());
             {
                 let mut queue = self.queue.lock().unwrap();
                 queue.decoder = Some(decoder);
@@ -315,16 +339,19 @@ impl Shared {
                 decoder.kill().ok();
                 decoder.wait().ok();
             }
+            message = last.join().ok().flatten().unwrap_or(message);
             if !go_on? || self.queue.lock().unwrap().stop {
                 break;
             }
         }
-        Ok(())
+        Ok(message)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
     use crate::trailer;
 

@@ -1,6 +1,7 @@
 # Development
 
-The core and the CLI need Rust 1.91 or later, the viewer needs Rust 1.95 or later. Run these commands from the root of the repository:
+The core and the CLI need Rust 1.91 or later, the viewer needs Rust 1.95 or later. On Linux, the viewer also needs the
+development files of ALSA (`libasound2-dev` on Debian and Ubuntu). Run these commands from the root of the repository:
 
 ```sh
 cargo fmt --all --check
