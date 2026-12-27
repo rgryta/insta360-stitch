@@ -3253,8 +3253,13 @@ mod tests {
         };
         assert!(parse(&["--studio-encode", "--preset", "fast"]).is_ok());
         assert!(parse(&["--studio-encode=hevc_nvenc"]).is_ok());
-        // Without "=", the option does not take the next argument, for example the input file.
-        assert!(parse(&["--studio-encode", "libx265"]).is_err());
+        // Without "=", the option does not take the next argument: it is a file.
+        let cli = parse(&["--studio-encode", "hevc_nvenc"]).unwrap();
+        let Commands::Video { files, options } = cli.command else {
+            panic!("not the video command")
+        };
+        assert_eq!(options.studio_encode, Some(StudioEncoder::Libx265));
+        assert_eq!(files.len(), 3);
         let file_after = [
             "insta360-stitch",
             "video",
