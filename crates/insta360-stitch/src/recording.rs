@@ -2,13 +2,17 @@
 //! shows, its rotation, and the frames that Insta360 Studio keeps. The caller decodes the pictures.
 
 use crate::bullet_time::{bullet_time_cut, bullet_time_rotations};
-use crate::error::{invalid, unsupported, Error, Result};
+use crate::error::{at_path, invalid, open_file, unsupported, Error, Result};
 use crate::mp4::{video_sample_times, MAX_SAMPLES};
 use crate::orientation::Stabilization;
-use crate::trailer::{frame_times_us, read_imu_of_parts, uses_recorded_frame_times, Imu, Trailer};
+use crate::trailer::{
+    frame_times_us, read_imu_of_parts, read_trailer, uses_recorded_frame_times, Imu, Trailer,
+};
 use crate::video::FrameRotation;
 use crate::Stitcher;
-use std::io::{Read, Seek};
+use std::fs::File;
+use std::io::{BufReader, Read, Seek};
+use std::path::Path;
 
 /// A file of a recording. The camera splits a long recording into more files.
 pub struct RecordingPart<R> {
@@ -22,6 +26,33 @@ pub struct RecordingPart<R> {
     pub second_lens: Option<R>,
     /// The number of frames that the decoder gives for this file.
     pub frame_count: usize,
+}
+
+impl RecordingPart<BufReader<File>> {
+    /// Opens the file at `path` and reads its trailer. `second_lens` and `frame_count` are as in the fields.
+    pub fn open(
+        path: impl AsRef<Path>,
+        second_lens: Option<impl AsRef<Path>>,
+        frame_count: usize,
+    ) -> Result<Self> {
+        let path = path.as_ref();
+        let mut file = BufReader::new(open_file(path)?);
+        let trailer = read_trailer(&mut file).map_err(|error| match error {
+            Error::Io(error) => at_path("read", path)(error),
+            Error::Unsupported(why) => Error::Unsupported(format!("{}: {why}", path.display())),
+            Error::InvalidArgument(why) => {
+                Error::InvalidArgument(format!("{}: {why}", path.display()))
+            }
+        })?;
+        let second_lens = second_lens.map(open_file).transpose()?.map(BufReader::new);
+        Ok(RecordingPart {
+            name: path.display().to_string(),
+            file,
+            trailer,
+            second_lens,
+            frame_count,
+        })
+    }
 }
 
 /// The options of [`Recording::open`]. The default is that of Insta360 Studio.

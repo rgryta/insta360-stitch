@@ -15,8 +15,8 @@ use insta360_stitch::GpuStitcher;
 use insta360_stitch::{
     band_offset, check_different_files, check_photo_layout, gps_track, merge_bracket_owned,
     preview_rgb, read_preview, stitch_photo_band_with, write_spherical_mp4_file, Defringer,
-    DenoiseSettings, Denoiser, FrameFlow, FrameFusion, GpuMode, Image, LensModel, PhotoSeam,
-    RecordingOptions, Stabilization, Stitcher, Trailer, MAX_VIDEO_WIDTH,
+    DenoiseSettings, Denoiser, FrameFlow, FrameFusion, FrameOptions, GpuMode, Image, LensModel,
+    PhotoSeam, RecordingOptions, SeamModel, Stabilization, Stitcher, Trailer, MAX_VIDEO_WIDTH,
 };
 use jpeg_encoder::{ColorType, Encoder, EncodingError};
 use rayon::prelude::*;
@@ -37,30 +37,13 @@ mod wind_filter;
 use input::*;
 use wind_filter::{CHANNELS, SAMPLE_RATE};
 
-/// The seam model of `video --seam-model`: a network makes the seam flow, the network of the library or one from an
-/// ONNX file of the user.
-mod seam_model {
-    pub use insta360_stitch::SeamModel;
-
-    /// The value of `--seam-model` for the network of the library.
-    pub const BUILTIN: &str = "builtin";
-
-    pub fn open(path: &std::path::Path) -> crate::Result<SeamModel> {
-        if path == std::path::Path::new(BUILTIN) {
-            return Ok(SeamModel::builtin());
-        }
-        SeamModel::open(path)
-            .map_err(|e| format!("cannot use the seam model {}: {e}", path.display()).into())
-    }
-
-    pub fn add(
-        frames: insta360_stitch::FrameStitcher,
-        model: SeamModel,
-        mix: bool,
-    ) -> crate::Result<insta360_stitch::FrameStitcher> {
-        let frames = frames.with_seam_model(model)?;
-        Ok(if mix { frames.with_seam_mix()? } else { frames })
-    }
+/// The network of `--seam-model`.
+fn seam_model_of(name: Option<&Path>) -> Result<Option<SeamModel>> {
+    let open = |name: &Path| {
+        SeamModel::named(name)
+            .map_err(|e| format!("cannot use the seam model {}: {e}", name.display()).into())
+    };
+    name.map(open).transpose()
 }
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -1790,11 +1773,7 @@ fn video(
     }
     let output = &link_target(output)?;
     // A wrong model file stops the command here, before ffprobe and ffmpeg start.
-    let seam_model = options
-        .seam_model
-        .as_deref()
-        .map(seam_model::open)
-        .transpose()?;
+    let seam_model = seam_model_of(options.seam_model.as_deref())?;
     let stitcher = Stitcher::new(trailer_of(input)?);
     check_supported(input, &stitcher)?;
     if let Some(second_lens) = &options.second_lens {
@@ -1854,20 +1833,15 @@ fn video(
         None => options.width.unwrap_or(2 * probe.lens_size),
     };
     let lens_size = probe.lens_size.min(width / 2);
-    let frames = stitcher.frame_stitcher(probe.lens_size, Some(width))?;
-    let frames = match probe.is_small_copy() {
-        true => frames.with_small_copy_lenses(),
-        false => frames,
-    }
-    .with_scaled_lenses(lens_size)?;
-    let frames = match options.ten_bit {
-        true => frames.with_ten_bits(),
-        false => frames,
+    let frame_options = FrameOptions {
+        width: Some(width),
+        scaled_lens_size: Some(lens_size),
+        small_copy: probe.is_small_copy(),
+        ten_bits: options.ten_bit,
+        seam_model,
+        seam_mix: options.seam_mix,
     };
-    let frames = match seam_model {
-        Some(model) => seam_model::add(frames, model, options.seam_mix)?,
-        None => frames,
-    };
+    let frames = stitcher.frame_stitcher_with(probe.lens_size, &frame_options)?;
     let band = band_offset(&stitcher.trailer, probe.lens_size, probe.lens_height)?;
     let denoise = denoise_settings_for(
         options.denoise_strength,

@@ -55,15 +55,10 @@ pub fn open_recording(
     for input in inputs {
         let probe = probe(ffprobe, input, second_lens)?;
         let second_lens = probe.second_lens.as_deref();
-        files.push(RecordingPart {
-            name: input.display().to_string(),
-            file: BufReader::new(open(input)?),
-            trailer: trailer_of(input)?,
-            second_lens: second_lens
-                .map(|file| open(file).map(BufReader::new))
-                .transpose()?,
-            frame_count: probe.frame_count,
-        });
+        files.push(
+            RecordingPart::open(input, second_lens, probe.frame_count)
+                .map_err(|error| recording_error(&error))?,
+        );
         parts.push(Part {
             input: input.clone(),
             frames: probe.frame_count,

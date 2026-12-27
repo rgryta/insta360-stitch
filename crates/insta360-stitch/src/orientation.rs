@@ -485,6 +485,22 @@ pub enum Stabilization {
     Follow,
 }
 
+impl std::str::FromStr for Stabilization {
+    type Err = crate::Error;
+
+    /// `off`, `lock` or `follow`.
+    fn from_str(value: &str) -> Result<Self> {
+        match value {
+            "off" => Ok(Stabilization::Off),
+            "lock" => Ok(Stabilization::Lock),
+            "follow" => Ok(Stabilization::Follow),
+            other => invalid(format!(
+                "stabilization must be \"off\", \"lock\" or \"follow\", not {other:?}"
+            )),
+        }
+    }
+}
+
 /// A lens axis nearer than 30 degrees to the vertical has no usable heading (`ZDirectionalPathPlan`).
 const VERTICAL_COS: f64 = 0.866_025_403_784_438_7;
 

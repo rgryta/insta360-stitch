@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use insta360_stitch::{
     band_offset, check_photo_layout, stitch_photo, video_key_samples, video_sample_times,
-    FrameRotation, Image, RecordingOptions, Stitcher, VideoStitcher, VideoStitcherOptions,
+    FrameOptions, FrameRotation, Image, RecordingOptions, Stitcher, VideoStitcher,
+    VideoStitcherOptions,
 };
 
 use crate::input::*;
@@ -238,15 +239,14 @@ impl Track {
     fn stitcher(&mut self) -> Result<&mut VideoStitcher> {
         if self.stitcher.is_none() {
             let probe = &self.source.parts[0].probe;
-            let frames = self
-                .source
-                .stitcher
-                .frame_stitcher(probe.lens_size, Some(self.width))?;
-            let frames = match probe.is_small_copy() {
-                true => frames.with_small_copy_lenses(),
-                false => frames,
+            let options = FrameOptions {
+                width: Some(self.width),
+                scaled_lens_size: Some(self.lens_size()),
+                small_copy: probe.is_small_copy(),
+                ..Default::default()
             };
-            let frames = frames.with_scaled_lenses(self.lens_size())?;
+            let stitcher = &self.source.stitcher;
+            let frames = stitcher.frame_stitcher_with(probe.lens_size, &options)?;
             let options = VideoStitcherOptions {
                 seam_flow: self.seam_flow,
                 ..Default::default()

@@ -152,6 +152,168 @@ class Insta360File:
 async def add_spherical_metadata_async(input: str | PathLike[str], output: str | PathLike[str]) -> None:
     """The async form of ``add_spherical_metadata``. The event loop does not wait while the file is copied."""
 
+class Recording:
+    """The camera data of a video recording of one or more files.
+
+    It has the frames that Insta360 Studio keeps, and the rotation of each one. Output frame n is at the time n / fps. A
+    frame that the camera did not write repeats the frame before it, as the filter ``fps`` of ffmpeg does.
+    """
+
+    def __init__(
+        self,
+        parts: Sequence[tuple[str | PathLike[str], int] | tuple[str | PathLike[str], int, str | PathLike[str]]],
+        fps: float,
+        *,
+        stabilization: Literal["lock", "follow", "off"] | None = None,
+        rolling_shutter: bool = True,
+        start: float | None = None,
+        end: float | None = None,
+        camera_trim: bool = True,
+        bullet_time_view: bool = False,
+    ) -> None:
+        """Reads the frame times and the motion data of the files. Releases the GIL.
+
+        ``parts`` has the path and the number of video frames of each file: the camera splits a long recording into more
+        files. When each lens has its own file (X3, ONE X2, ONE X), give the ``_00_`` file, the number of frames and the
+        ``_10_`` file. ``fps`` is the frame rate of the video streams.
+
+        ``stabilization``: ``"lock"`` is a level horizon and a fixed view direction, ``"follow"`` is a level horizon and a
+        view that turns with the camera, and with ``"off"`` the video turns and tilts with the camera. The default is
+        ``"follow"`` for a TimeShift, else ``"lock"``. ``start`` and ``end`` are the time range in seconds.
+        ``camera_trim`` cuts an end without a time as Studio: the trim that the camera wrote, and the part of a Bullet
+        Time clip where the camera turns. ``bullet_time_view``, only for a Bullet Time clip, gives the rotations of a view
+        that looks along the stick: use it with ``seam_flow=False``.
+
+        It raises ``UnsupportedError`` for a file that the library cannot stitch, ``OSError`` if the read operation fails
+        and ``ValueError`` for wrong arguments, for example a file that is not the next part.
+        """
+    @staticmethod
+    async def open_async(
+        parts: Sequence[tuple[str | PathLike[str], int] | tuple[str | PathLike[str], int, str | PathLike[str]]],
+        fps: float,
+        *,
+        stabilization: Literal["lock", "follow", "off"] | None = None,
+        rolling_shutter: bool = True,
+        start: float | None = None,
+        end: float | None = None,
+        camera_trim: bool = True,
+        bullet_time_view: bool = False,
+    ) -> Recording:
+        """The async form of the constructor. The event loop does not wait while the files are read."""
+    @property
+    def frame_count(self) -> int:
+        """The number of output frames of the whole recording."""
+    @property
+    def part_frames(self) -> list[int]:
+        """The number of output frames of each file."""
+    @property
+    def file_times(self) -> bool:
+        """Is ``False`` if the frame times in the files are not usable.
+
+        Each frame of the files is then one output frame: do not use the filter ``fps`` of ffmpeg.
+        """
+    @property
+    def first(self) -> int:
+        """The first output frame of the range. Give the video stitcher the ``count`` frames from this frame."""
+    @property
+    def count(self) -> int:
+        """The number of frames of the range."""
+    @property
+    def to_end(self) -> bool:
+        """Is ``True`` if the range goes to the end of the recording, and no option or cut asked for its end."""
+    @property
+    def bullet_time_cut(self) -> tuple[int, int] | None:
+        """The first and the last frame of the cut of a Bullet Time clip, or ``None``."""
+    @property
+    def notes(self) -> list[str]:
+        """What is not as usual with this recording, for the user."""
+    def band_offset(self, lens_width: int, lens_height: int) -> int | None:
+        """The row at which a lens stream goes in a square of its width, or ``None`` for a square stream.
+
+        Bullet Time has streams with half the height: pad each one with the filter ``pad`` of ffmpeg before the stitch.
+        """
+
+class VideoStitcher:
+    """Stitches the frames of a video.
+
+    Push the decoded frames in order and take the stitched frames in the same order. An input frame is planar YUV 4:2:0 in
+    full range, with the two lens pictures stacked (lens 0 on top): the samples of Y, then U, then V. An output frame has
+    the same form. The calls must be one after the other: a call during another call raises ``ValueError``.
+    """
+
+    def __init__(
+        self,
+        recording: Recording,
+        lens_size: int,
+        *,
+        width: int | None = None,
+        scaled_lens_size: int | None = None,
+        small_copy: bool = False,
+        ten_bits: bool = False,
+        seam_flow: bool = True,
+        color_fusion: bool = True,
+        seam_model: str | PathLike[str] | None = None,
+        seam_mix: bool = False,
+        gpu: Literal["auto", "off"] = "auto",
+    ) -> None:
+        """A stitcher for the frames of the range of ``recording``. Releases the GIL.
+
+        ``lens_size`` is the size of the lens streams in the file, and ``scaled_lens_size`` that of the lens pictures, when
+        you scale them before the stitch. ``width`` is the width of the output, a multiple of 4 (the default is
+        ``2 * lens_size``). ``small_copy``: the file is a small copy of the camera (.lrv). ``ten_bits``: a sample has 10
+        bits in two bytes, the low byte first (``yuv420p10le``).
+
+        ``seam_flow`` aligns the two lenses at the seam, and ``color_fusion`` matches their colours there. ``seam_model``
+        makes the seam flow with a neural network: ``"builtin"`` is that of this library, another value is the path of an
+        ONNX file. Without it, the seam flow is the DIS flow. ``seam_mix`` mixes the two flows. ``gpu`` is as in
+        ``Insta360File``.
+        """
+    @property
+    def width(self) -> int:
+        """The width of an output frame."""
+    @property
+    def height(self) -> int:
+        """The height of an output frame."""
+    @property
+    def input_frame_bytes(self) -> int:
+        """The number of bytes of an input frame."""
+    @property
+    def output_frame_bytes(self) -> int:
+        """The number of bytes of an output frame."""
+    @property
+    def gpu(self) -> str | None:
+        """The name of the GPU that stitches the frames, or ``None`` when the processor stitches them."""
+    @property
+    def gpu_reason(self) -> str | None:
+        """Why the processor stitches the frames, or ``None`` when a GPU stitches them."""
+    def push(self, frame: Buffer) -> bytes | None:
+        """Adds the next frame. Gives the next stitched frame when one is ready, else ``None``. Releases the GIL.
+
+        The first stitched frame comes with the third frame, or one frame later on the GPU.
+        """
+    async def push_async(self, frame: Buffer) -> bytes | None:
+        """The async form of ``push``. See ``Denoiser.push_async`` for the copy at the end and for a cancelled call."""
+    def finish(self) -> bytes | None:
+        """Gives the next stitched frame after the last frame has been pushed, or ``None`` when there is none.
+
+        Call it until it gives ``None``. Releases the GIL.
+        """
+    async def finish_async(self) -> bytes | None:
+        """The async form of ``finish``."""
+    def frame(self, n: int, frame: Buffer) -> bytes:
+        """Stitches frame ``n`` of the range at once, for a jump. Releases the GIL.
+
+        It does not change the sequence of ``push``. The seam can be a little different, because the seam flow does not
+        use the frames near it.
+        """
+    async def frame_async(self, n: int, frame: Buffer) -> bytes:
+        """The async form of ``frame``."""
+    def seek(self, n: int) -> None:
+        """Starts the sequence again: the next ``push`` is frame ``n`` of the range.
+
+        The frames that did not come out are lost.
+        """
+
 def add_spherical_metadata(input: str | PathLike[str], output: str | PathLike[str]) -> None:
     """Copies the MP4 file at ``input`` to ``output`` and adds the 360 video metadata (Spherical Video V1 and V2).
 
@@ -171,8 +333,8 @@ def camera_utc_offset_minutes(local_time: str, utc_unix_seconds: int) -> int | N
 class Denoiser:
     """The block denoise of a stitched video: the temporal filter of Insta360 Studio.
 
-    Push the frames in order and take the filtered frames in the same order. A frame is planar YUV 4:2:0 with
-    8 bit samples: ``width x height`` bytes of Y, then U, then V. Each frame is averaged with the 3 frames before and
+    Push the frames in order and take the filtered frames in the same order. A frame is planar YUV 4:2:0:
+    ``width x height`` samples of Y, then U, then V. Each frame is averaged with the 3 frames before and
     after it, along the motion of each block of 16 x 16 pixels. The filtered frame n is ready when the frame n + 3 has
     been pushed, and the last 3 frames come out of ``finish``. The calls must be one after the other:
     a call during another call raises ``ValueError``.
@@ -186,16 +348,18 @@ class Denoiser:
         settings: tuple[float, int] | None = None,
         *,
         gpu: Literal["auto", "off"] = "auto",
+        ten_bits: bool = False,
     ) -> None:
         """A denoise for frames of ``width`` x ``height`` pixels (even, at least 64).
 
         ``settings`` (from ``Insta360File.denoise_settings``) is the setting of Studio; without it, a fixed setting
         near Studio for a normal 8K video. ``strength`` multiplies the knee and the limit of the filter. ``gpu`` is as
-        in ``Insta360File``. It raises ``ValueError`` for a wrong size, strength, setting or ``gpu``.
+        in ``Insta360File``. A sample has 8 bits, or with ``ten_bits`` 10 bits in two bytes, the low byte first
+        (``yuv420p10le``). It raises ``ValueError`` for a wrong size, strength, setting or ``gpu``.
         """
     @property
     def frame_bytes(self) -> int:
-        """The number of bytes of a frame: ``width * height * 3 // 2``."""
+        """The number of bytes of a frame: ``width * height * 3 // 2``, two times that for 10 bits."""
     @property
     def gpu(self) -> str | None:
         """The name of the GPU that filters the frames, or ``None`` when the processor filters them."""

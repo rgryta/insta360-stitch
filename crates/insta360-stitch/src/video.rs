@@ -131,6 +131,25 @@ pub struct SeamDumpMasks {
 #[derive(Debug, Clone)]
 pub struct FrameFusion(FusionMaps);
 
+/// The frames that the caller has and the frames that it wants, for [`crate::Stitcher::frame_stitcher_with`].
+#[derive(Clone, Debug, Default)]
+pub struct FrameOptions {
+    /// The width of the output. `None`: two times the size of the lens streams.
+    pub width: Option<usize>,
+    /// The size of the lens pictures, when the caller scales them ([`FrameStitcher::with_scaled_lenses`]).
+    pub scaled_lens_size: Option<usize>,
+    /// The file is a small copy, `.lrv` ([`FrameStitcher::with_small_copy_lenses`]).
+    pub small_copy: bool,
+    /// The frames have 10 bits for each sample ([`FrameStitcher::with_ten_bits`]).
+    pub ten_bits: bool,
+    /// The network of the seam flow ([`FrameStitcher::with_seam_model`]). `None`: the DIS flow.
+    #[cfg(feature = "seam-model")]
+    pub seam_model: Option<crate::SeamModel>,
+    /// Mixes the flow of the network with the DIS flow ([`FrameStitcher::with_seam_mix`]).
+    #[cfg(feature = "seam-model")]
+    pub seam_mix: bool,
+}
+
 /// Stitches the frames of a video. See the module documentation.
 pub struct FrameStitcher {
     model: LensModel,

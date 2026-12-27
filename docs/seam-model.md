@@ -9,6 +9,8 @@ default. You can also supply a network of your own as an ONNX file.
   `--seam-model model.onnx` for your own file (see [CLI](cli.md#seam-flow)).
 - Rust: the feature `seam-model`, `SeamModel::builtin`, `SeamModel::open` and `FrameStitcher::with_seam_model` (see
   [Library](library.md)).
+- Node.js and Python: the option `seamModel` / `seam_model` of the video stitcher, with `builtin` or the path of your own
+  file (see [Library](library.md#video)).
 
 ## The network of this project
 
@@ -127,7 +129,8 @@ with the network only. A computer with few processor cores has less time to spar
   outputs in the opposite order. Such a file gives a wrong seam and no error. Compare a frame with and without
   `--seam-model`.
 - Videos only. A photo always uses the DIS flow.
-- The CLI and the Rust library only. The packages for Node.js, Python, Kotlin and Java do not have the slot.
+- The CLI, the Rust library and the packages for Node.js and Python only. The packages for Kotlin and Java do not have the
+  slot for now.
 - Not with `--bullet-time-view`: that view has no seam flow.
 - Studio uses the mean of the flows of 5 frames (t - 2 to t + 2). The CLI does this. With the Rust library, the
   caller does it (`FrameFlow::mean`).

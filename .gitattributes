@@ -4,3 +4,4 @@
 *.gz binary
 *.bat text eol=crlf
 *.onnx binary
+*.yuv binary

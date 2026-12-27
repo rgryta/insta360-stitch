@@ -1523,3 +1523,138 @@ fn a_video_stitcher_on_the_gpu_gives_the_frames_in_order_also_with_a_jump() {
         );
     }
 }
+
+/// Frame `n` of the video of the binding tests: lens 0 on top, `size` x `2 * size`, then U and V. The tests of the
+/// bindings make the same bytes.
+#[cfg(feature = "seam-model")]
+fn binding_frame(size: usize, n: usize, ten_bits: bool) -> Vec<u8> {
+    let luma = |k: usize| 40 + (k % size * 7 + k / size * 13 + n * 5) % 150;
+    let colour = |k: usize| 110 + (k * 3 + n) % 30;
+    let luma = (0..2 * size * size).map(luma);
+    let samples = luma.chain((0..size * size).map(colour));
+    match ten_bits {
+        true => samples
+            .flat_map(|value| (value as u16 * 4 + 1).to_le_bytes())
+            .collect(),
+        false => samples.map(|value| value as u8).collect(),
+    }
+}
+
+/// `tests/fixtures/synthetic_video.yuv`: 3 frames with the default options, then 3 frames with the other options. The
+/// tests of the bindings compare their frames with it.
+#[cfg(feature = "seam-model")]
+#[test]
+fn the_frames_of_the_bindings_are_those_of_the_library() {
+    let fixture =
+        |name: &str| format!("{}/../../tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+    let part = RecordingPart::open(fixture("synthetic_video.insv"), None::<&str>, 3).unwrap();
+    let recording = Recording::open(&mut [part], 10.0, &RecordingOptions::default()).unwrap();
+    assert!(recording.rotations[0] != recording.rotations[2]);
+    let other = FrameOptions {
+        width: Some(64),
+        scaled_lens_size: Some(32),
+        small_copy: true,
+        ten_bits: true,
+        seam_model: Some(SeamModel::named("builtin").unwrap()),
+        seam_mix: true,
+    };
+    let mut all = Vec::new();
+    for (options, size) in [(FrameOptions::default(), 64), (other, 32)] {
+        let frames = recording
+            .stitcher
+            .frame_stitcher_with(64, &options)
+            .unwrap();
+        let mut video = VideoStitcher::new(frames, recording.rotations.clone(), &on_processor());
+        let pictures: Vec<_> = (0..3)
+            .map(|n| binding_frame(size, n, options.ten_bits))
+            .collect();
+        all.extend(sequence(&mut video, &pictures).concat());
+    }
+    let path = fixture("synthetic_video.yuv");
+    if std::env::var_os("INSTA360_WRITE_FIXTURES").is_some() {
+        std::fs::write(&path, &all).unwrap();
+    }
+    let want = std::fs::read(&path).unwrap();
+    // The mathematics library of the system can change a byte by 1.
+    assert_eq!(all.len(), want.len());
+    let apart = all
+        .iter()
+        .zip(&want)
+        .filter(|(a, b)| a.abs_diff(**b) > 1)
+        .count();
+    assert!(apart < 20, "{apart} bytes are different");
+}
+
+#[test]
+fn the_frame_options_give_the_stitcher_of_the_single_functions() {
+    let sizes = |frames: FrameStitcher| {
+        (
+            frames.width(),
+            frames.input_frame_bytes(),
+            frames.output_frame_bytes(),
+        )
+    };
+    let stitcher = stitcher();
+    let with = |options: &FrameOptions| stitcher.frame_stitcher_with(256, options).map(sizes);
+    assert_eq!(
+        with(&FrameOptions::default()).unwrap(),
+        (512, 256 * 256 * 3, 512 * 256 * 3 / 2)
+    );
+    let ten_bits = FrameOptions {
+        width: Some(256),
+        scaled_lens_size: Some(128),
+        ten_bits: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        with(&ten_bits).unwrap(),
+        (256, 128 * 128 * 6, 256 * 128 * 3)
+    );
+    let wrong = FrameOptions {
+        scaled_lens_size: Some(0),
+        ..Default::default()
+    };
+    assert!(matches!(with(&wrong), Err(Error::Unsupported(_))));
+}
+
+#[test]
+fn a_part_of_a_recording_that_cannot_open_gives_the_path() {
+    let open = |path: &str, second: Option<&str>| match RecordingPart::open(path, second, 3) {
+        Err(error) => error,
+        Ok(_) => panic!("no error"),
+    };
+    let video = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/synthetic_video.insv"
+    );
+    let source = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+    for error in [
+        open("/not/there.insv", None),
+        open(video, Some("/not/there.insv")),
+    ] {
+        assert!(
+            matches!(error, Error::Io(_)) && error.to_string().contains("there.insv"),
+            "{error}"
+        );
+    }
+    let error = open(source, None);
+    assert!(
+        matches!(error, Error::Unsupported(_)) && error.to_string().contains("Cargo.toml"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_stabilization_has_a_name() {
+    for (name, mode) in [
+        ("off", Stabilization::Off),
+        ("lock", Stabilization::Lock),
+        ("follow", Stabilization::Follow),
+    ] {
+        assert_eq!(name.parse::<Stabilization>().unwrap(), mode);
+    }
+    assert!(matches!(
+        "on".parse::<Stabilization>(),
+        Err(Error::InvalidArgument(_))
+    ));
+}
