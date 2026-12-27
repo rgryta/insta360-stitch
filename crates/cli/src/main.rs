@@ -9,15 +9,14 @@ use std::thread::JoinHandle;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use image::{ImageFormat, ImageReader};
-use insta360_stitch::math::{apply, cross, dot, mul, norm, normalize, transpose, Mat3, IDENTITY};
+use insta360_stitch::math::IDENTITY;
 #[cfg(feature = "gpu")]
 use insta360_stitch::GpuStitcher;
 use insta360_stitch::{
-    band_offset, check_different_files, check_photo_layout, frame_times_us, gps_track,
-    merge_bracket_owned, preview_rgb, read_imu_of_parts, read_preview, read_trailer,
-    stitch_photo_band_with, uses_recorded_frame_times, video_sample_times,
-    write_spherical_mp4_file, Defringer, DenoiseSettings, Denoiser, FrameFlow, FrameFusion,
-    FrameRotation, GpuMode, Image, Imu, LensModel, PhotoSeam, Stabilization, Stitcher, Trailer,
+    band_offset, check_different_files, check_photo_layout, gps_track, merge_bracket_owned,
+    preview_rgb, read_preview, read_trailer, stitch_photo_band_with, write_spherical_mp4_file,
+    Defringer, DenoiseSettings, Denoiser, FrameFlow, FrameFusion, GpuMode, Image, LensModel,
+    PhotoSeam, Recording, RecordingOptions, RecordingPart, Stabilization, Stitcher, Trailer,
     MAX_VIDEO_WIDTH,
 };
 use jpeg_encoder::{ColorType, Encoder, EncodingError};
@@ -32,8 +31,6 @@ macro_rules! eprintln {
     }};
 }
 
-mod bullet_time_cut;
-use bullet_time_cut::bullet_time_cut;
 #[cfg(feature = "seam-dump")]
 mod seam_dump;
 mod wind_filter;
@@ -1069,8 +1066,8 @@ struct Probe {
     /// The time (s) of the first frame after the start of the file (the audio can start first). `probe` sets it; the
     /// parser leaves 0.
     start_s: f64,
-    /// The frame times of the file are not usable (see `timeline`): each frame of the file is one output frame. `video`
-    /// sets it.
+    /// The frame times of the file are not usable (see `Recording::file_times`): each frame of the file is one output
+    /// frame. `video` sets it.
     wrong_times: bool,
     /// The list of the files with the audio, when the recording has more than one part (see `write_audio_list`). `video`
     /// sets it.
@@ -1081,29 +1078,33 @@ struct Probe {
 struct Part {
     input: PathBuf,
     probe: Probe,
-    /// The times of the frames of the file (s), if they are usable.
-    times: Option<Vec<f64>>,
     /// The number of output frames.
     frames: usize,
 }
 
-/// The data of all the parts as that of one file. The parts must have the same pictures.
-fn joined_probe(parts: &[Part]) -> Result<Probe> {
+/// Refuses parts that do not have the pictures of the first part.
+fn same_pictures(parts: &[Part]) -> Result<()> {
     let pictures = |p: &Probe| {
         let size = (p.lens_size, p.lens_height, p.side_by_side);
         (size, p.second_lens.is_some(), p.rate.clone(), p.full_range)
     };
+    let first = pictures(&parts[0].probe);
+    match parts.iter().find(|part| pictures(&part.probe) != first) {
+        Some(part) => Err(format!(
+            "{} is not the next part of the recording: it has a different picture size or frame rate",
+            part.input.display()
+        )
+        .into()),
+        None => Ok(()),
+    }
+}
+
+/// The data of all the parts as that of one file.
+fn joined_probe(parts: &[Part]) -> Probe {
     let mut probe = parts[0].probe.clone();
     let mut frames = parts[0].frames;
     for part in &parts[1..] {
         let next = &part.probe;
-        if pictures(next) != pictures(&probe) {
-            return Err(format!(
-                "{} is not the next part of the recording: it has a different picture size or frame rate",
-                part.input.display()
-            )
-            .into());
-        }
         let bits = |p: &Probe| p.file_bitrate as f64 * p.frame_count as f64;
         let bits = bits(&probe) + bits(next);
         probe.frame_count += next.frame_count;
@@ -1112,7 +1113,7 @@ fn joined_probe(parts: &[Part]) -> Result<Probe> {
         probe.duration_us = next.duration_us.map(|duration| before + duration);
         frames += part.frames;
     }
-    Ok(probe)
+    probe
 }
 
 /// The next file of a split recording, by the names of the camera: only the last number of the name changes.
@@ -1226,110 +1227,16 @@ fn denoise_settings_for(
         .scaled(requested.unwrap_or(1.0))
 }
 
-/// The first frame before `end` where the step from the frame before it in the video (`video_s`, s) and in the camera
-/// times (`camera_us`, µs) differ by more than half a frame. The frames of a video take the camera times in order,
-/// thus a frame that only one of them has moves the times of all frames after it by one frame. A step at or after
-/// `end` (the first frame that is not stitched) does not change the stitched frames.
-fn first_unmatched_frame(
-    video_s: &[f64],
-    camera_us: &[f64],
-    fps: f64,
-    end: usize,
-) -> Option<usize> {
-    let half = 0.5e6 / fps;
-    (1..video_s.len().min(camera_us.len()).min(end)).find(|&n| {
-        let video = (video_s[n] - video_s[n - 1]) * 1e6;
-        ((camera_us[n] - camera_us[n - 1]) - video).abs() > half
-    })
-}
-
-/// The tolerance of the time range, in seconds. Studio uses the same value.
-const RANGE_TOLERANCE: f64 = 0.001;
-
-/// The frames of the time range `start` to `end` (seconds) of a video with `fps` and `frame_count`: the numbers of
-/// the first frame and of the frames. Frame n is at the time n / fps. Studio keeps every frame with a time from
-/// `start` to `end`, with a tolerance of 1 ms, and it does not resample.
-fn frame_range(
-    fps: f64,
-    frame_count: usize,
-    start: Option<f64>,
-    end: Option<f64>,
-) -> Result<(usize, usize)> {
-    let first = start.map_or(0.0, |start| {
-        ((start - RANGE_TOLERANCE) * fps).ceil().max(0.0)
-    }) as usize;
-    let last = end.map_or(f64::INFINITY, |end| ((end + RANGE_TOLERANCE) * fps).floor());
-    let last = last.min(frame_count as f64 - 1.0);
-    if first as f64 > last {
-        return Err(format!(
-            "the time range has no frame: the video has {frame_count} frames at {fps:.3} fps ({:.3} s)",
-            frame_count as f64 / fps
-        )
-        .into());
-    }
-    Ok((first, last as usize - first + 1))
-}
-
-/// The frames to stitch, from the time range after the camera trim (`start`, `end`; `trimmed` if the trim changed it)
-/// and the Bullet Time cut (`cut`: the first and the last frame), in this order: the cut fills only the ends that
-/// have no time. Without an end time, Studio can export one frame more than the file has (`repeat_last`).
-fn plan_range(
-    probe: &Probe,
-    (start, end): (Option<f64>, Option<f64>),
-    trimmed: bool,
-    cut: Option<(usize, usize)>,
-) -> Result<FrameRange> {
-    let (start, end) = match cut {
-        Some((first, last)) => (
-            start.or(Some(first as f64 / probe.fps)),
-            end.or(Some(last as f64 / probe.fps)),
-        ),
-        None => (start, end),
+/// The message of an error of the recording: the reason, with the option that helps.
+fn recording_error(error: &insta360_stitch::Error) -> String {
+    use insta360_stitch::Error;
+    let (Error::Unsupported(why) | Error::InvalidArgument(why)) = error else {
+        return error.to_string();
     };
-    let (first, count) =
-        frame_range(probe.fps, probe.frame_count, start, end).map_err(|error| match trimmed {
-            true => format!(
-                "{error}. The camera trim of the file applies (--no-camera-trim keeps all frames)"
-            )
-            .into(),
-            false => error,
-        })?;
-    let repeat_last = match end {
-        // Studio adds at most one frame; a longer container (audio, the other lens) does not add more.
-        None => studio_frame_count(probe)
-            .saturating_sub(probe.frame_count)
-            .min(1),
-        Some(_) => 0,
-    };
-    Ok(FrameRange {
-        first,
-        count,
-        repeat_last,
-    })
-}
-
-/// The time range (`start`, `end`) with the trim of the camera (`trim_ms`, see `Trailer::trim_ms`) at each end that
-/// has no time. As Insta360 Studio, the first frame is (int)(start trim * fps / 1000) and the last frame is
-/// (int)((duration - end trim) * fps / 1000), with the times in ms. A trim that leaves no frame does not apply.
-fn camera_trim(
-    fps: f64,
-    frame_count: usize,
-    trim_ms: [u64; 2],
-    start: Option<f64>,
-    end: Option<f64>,
-) -> (Option<f64>, Option<f64>) {
-    let frame = |ms: f64| (ms * fps / 1000.0) as usize;
-    let duration_ms = frame_count as f64 * 1000.0 / fps;
-    let first = frame(trim_ms[0] as f64);
-    // Studio keeps the frame at the end time too.
-    let last = frame((duration_ms - trim_ms[1] as f64).max(0.0)).min(frame_count - 1);
-    if first > last {
-        return (start, end);
+    match why.ends_with("The camera trim of the file applies") {
+        true => format!("{why} (--no-camera-trim keeps all frames)"),
+        false => why.clone(),
     }
-    (
-        start.or((trim_ms[0] > 0).then_some(first as f64 / fps)),
-        end.or((trim_ms[1] > 0).then_some(last as f64 / fps)),
-    )
 }
 
 /// The number of frames of a Studio export to the end of the video. Studio takes the duration of the file (whole
@@ -1349,17 +1256,6 @@ fn studio_frame_count(probe: &Probe) -> usize {
         None => (duration_us as f64 * probe.fps / 1e6) as usize,
     };
     ticks + 1
-}
-
-/// The times (s, from the first frame) of the first motion sample at or after the first frame and of the last motion
-/// sample. shortcut: the trailer keeps the samples up to 120 s after the first frame; a Bullet Time clip is shorter.
-fn gyro_span(trailer: &Trailer) -> Option<(f64, f64)> {
-    let (imu, first_frame) = (trailer.imu.as_ref()?, trailer.first_frame_us?);
-    let first = imu.ts.iter().find(|&&t| t >= first_frame)?;
-    Some((
-        (first - first_frame) / 1e6,
-        (imu.ts.last()? - first_frame) / 1e6,
-    ))
 }
 
 /// The frames that the command stitches: the number of the first frame, and the number of frames.
@@ -1941,161 +1837,6 @@ fn encoder_stopped(error: &(dyn std::error::Error + 'static)) -> bool {
             .is_some_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe)
 }
 
-/// The requested stabilization, else the default of Insta360 Studio: follow for a TimeShift recording, else lock.
-fn stabilization_for(requested: Option<StabilizationArg>, time_shift: bool) -> Stabilization {
-    match requested {
-        Some(mode) => mode.into(),
-        None if time_shift => Stabilization::Follow,
-        None => Stabilization::Lock,
-    }
-}
-
-/// Gives the frame rotations of `mode`. Lock and follow need orientations from the IMU stream. Without them,
-/// the video uses off, with a warning.
-/// The IMU data, or no data if the file has none (the "unsupported" error). Other errors stop the command.
-fn imu_or_empty(imu: insta360_stitch::Result<Imu>) -> Result<Imu> {
-    match imu {
-        Err(insta360_stitch::Error::Unsupported(_)) => Ok(Imu::default()),
-        imu => Ok(imu?),
-    }
-}
-
-/// The full motion data of the parts of a recording.
-fn motion_data(files: &mut [(BufReader<File>, Trailer)]) -> insta360_stitch::Result<Imu> {
-    let mut parts: Vec<_> = files
-        .iter_mut()
-        .map(|(file, trailer)| (file, &*trailer))
-        .collect();
-    read_imu_of_parts(&mut parts)
-}
-
-fn stabilize<T>(
-    mode: Stabilization,
-    rotations: impl Fn(Stabilization) -> insta360_stitch::Result<Vec<T>>,
-) -> Result<(Stabilization, Vec<T>)> {
-    match rotations(mode) {
-        Err(insta360_stitch::Error::Unsupported(why)) if mode != Stabilization::Off => {
-            eprintln!("insta360-stitch: {why}. The video is not stabilized");
-            Ok((Stabilization::Off, rotations(Stabilization::Off)?))
-        }
-        rotations => Ok((mode, rotations?)),
-    }
-}
-
-/// The frame of the file that ffmpeg shows in each output frame. Output frame n is at the time n / `fps`: a frame that
-/// the camera did not write repeats the frame before it. `video_s`: the times of the frames of the file (s). `None` if
-/// each frame of the file is one output frame.
-fn timeline(video_s: &[f64], fps: f64) -> Result<Option<Vec<usize>>> {
-    let place = |time: f64| (time * fps).round() as usize;
-    if video_s.iter().enumerate().all(|(n, &t)| place(t) == n) {
-        return Ok(None);
-    }
-    let count = video_s.last().map_or(0, |&t| place(t) + 1);
-    // A wrong time in the file would give an output without end. `video` then does not use the times.
-    if count > 10 * video_s.len() {
-        return Err(format!(
-            "the recording has {} frames in the time of {count}: its frame times are not usable",
-            video_s.len()
-        )
-        .into());
-    }
-    let mut frame = 0;
-    let shown = (0..count).map(|n| {
-        while video_s.get(frame + 1).is_some_and(|&t| place(t) <= n) {
-            frame += 1;
-        }
-        frame
-    });
-    Ok(Some(shown.collect()))
-}
-
-/// Refuses the frame times `first` and `second` (s) of the two lens streams when one has a wrong time: that lens would
-/// stop for the time of the error. With the same number of frames, the two streams end at the same time, also when each
-/// of them misses other frames.
-fn lens_times_agree(first: Option<&[f64]>, second: Option<&[f64]>) -> Result<()> {
-    if let (Some(first), Some(second)) = (first, second) {
-        let ends = first.last().zip(second.last());
-        if first.len() == second.len() && ends.is_some_and(|(a, b)| (a - b).abs() > 1.0) {
-            return Err(
-                "the two lens streams have different frame times: they are not usable".into(),
-            );
-        }
-    }
-    Ok(())
-}
-
-/// Gives the frames at the start of `range` that are in a gap the rotation of the frame after the gap: ffmpeg starts at
-/// the range, thus it does not have the frame before the gap.
-fn start_after_gap<T: Clone>(rotations: &mut [T], timeline: &[usize], range: FrameRange) {
-    let first = range.first;
-    if first > 0 && timeline[first - 1] == timeline[first] && !rotations.is_empty() {
-        let next = timeline.partition_point(|&frame| frame <= timeline[first]);
-        let rotation = rotations[next].clone();
-        rotations[first..next].fill(rotation);
-    }
-}
-
-/// The output frames of `range` that have no motion sample within 0.1 s: the motion data starts late, ends early or has a
-/// gap. They get their rotation from the nearest samples. `times`: the time of each output frame (us).
-/// `motion_times`: the times of the samples, in time order.
-fn frames_without_motion(times: &[f64], motion_times: &[f64], range: FrameRange) -> Vec<usize> {
-    let near = |time: f64| {
-        let next = motion_times.partition_point(|&sample| sample < time - 100_000.0);
-        (motion_times.get(next)).is_some_and(|&sample| sample <= time + 100_000.0)
-    };
-    (range.first..range.first + range.count)
-        .filter(|&frame| !near(times[frame]))
-        .collect()
-}
-
-/// The value of each output frame, from the entries of the camera data (see `timeline` and `timeline_of_all_frames`).
-fn on_timeline<T: Clone>(values: Vec<T>, timeline: Option<&[usize]>) -> Vec<T> {
-    match timeline {
-        Some(timeline) if !values.is_empty() => {
-            timeline.iter().map(|&n| values[n].clone()).collect()
-        }
-        _ => values,
-    }
-}
-
-/// The number of entries of the camera data, and the entry for each output frame, when the camera data also has frames that
-/// are not in the video (all or some of them, see `timeline`). `None` if the entries fit the frames of the file, or if
-/// they do not fit at all.
-fn timeline_of_all_frames(
-    trailer: &Trailer,
-    video_s: &[f64],
-    timeline: &[usize],
-    fps: f64,
-) -> Option<(usize, Vec<usize>)> {
-    let frames = video_s.len();
-    let fits = |times: &[f64]| first_unmatched_frame(video_s, times, fps, frames).is_none();
-    // A TimeShift or timelapse has one time for each frame of the file.
-    if trailer.frame_times.is_some() || fits(&frame_times_us(trailer, frames, fps)) {
-        return None;
-    }
-    // The table can have fewer entries than there are output frames.
-    let recorded = |count: usize| uses_recorded_frame_times(trailer, count);
-    let counts: Vec<usize> = (frames..=timeline.len().max(frames)).collect();
-    let more = counts.partition_point(|&count| recorded(count) == recorded(frames));
-    let count = counts[more - 1];
-    let times = frame_times_us(trailer, count, fps);
-    // From the entry of one frame, the entry of the next frame is the one with the nearest time step.
-    let mut entries = vec![0];
-    for step in video_s.windows(2) {
-        let last = entries[entries.len() - 1];
-        let time = times[last] + (step[1] - step[0]) * 1e6;
-        let nearer = |pair: &&[f64]| (pair[1] - time).abs() < (pair[0] - time).abs();
-        entries.push(last + times[last..].windows(2).take_while(nearer).count());
-    }
-    let of_file: Vec<f64> = entries.iter().map(|&entry| times[entry]).collect();
-    fits(&of_file).then(|| {
-        (
-            count,
-            timeline.iter().map(|&frame| entries[frame]).collect(),
-        )
-    })
-}
-
 /// A running decoder. ffmpeg ends without an error after damage: it shows the nearest good picture. Only its messages tell
 /// that there was damage (with `-xerror`, ffmpeg 6.1 stops early, also without an error).
 struct Decoder {
@@ -2496,119 +2237,81 @@ fn video(
         .as_deref()
         .map(seam_model::open)
         .transpose()?;
-    let mut stitcher = Stitcher::new(trailer_of(input)?);
+    let stitcher = Stitcher::new(trailer_of(input)?);
     check_supported(input, &stitcher)?;
     if let Some(second_lens) = &options.second_lens {
         check_different_files(second_lens, output)?;
     }
-    let times_of = |file: &Path, stream: usize| {
-        let mut file = BufReader::new(File::open(file).ok()?);
-        video_sample_times(&mut file, stream).ok().flatten()
-    };
-    let mut same_times = Ok(());
+    if options.bullet_time_view && !stitcher.trailer.is_bullet_time() {
+        return Err("--bullet-time-view is only for a Bullet Time clip".into());
+    }
     let mut parts = Vec::with_capacity(inputs.len());
+    let mut files = Vec::with_capacity(inputs.len());
     for input in inputs {
         let probe = probe(&options.ffprobe, input, options.second_lens.as_deref())?;
-        let second = match &probe.second_lens {
-            Some(file) => times_of(file, 0),
-            None => times_of(input, 1),
-        };
-        let first = times_of(input, 0);
-        same_times = same_times.and(lens_times_agree(first.as_deref(), second.as_deref()));
-        let times = first.and_then(|times| Some(times.get(..probe.frame_count)?.to_vec()));
+        let second_lens = probe.second_lens.as_deref();
+        files.push(RecordingPart {
+            name: input.display().to_string(),
+            file: BufReader::new(open(input)?),
+            trailer: trailer_of(input)?,
+            second_lens: second_lens
+                .map(|file| open(file).map(BufReader::new))
+                .transpose()?,
+            frame_count: probe.frame_count,
+        });
         parts.push(Part {
             input: input.clone(),
             frames: probe.frame_count,
             probe,
-            times,
         });
     }
-    // The times of all frames on the clock of the first part: a part starts one frame after the end of the part before.
-    let mut video_times = Some(Vec::new());
-    let mut before = 0;
-    for part in &mut parts {
-        let fps = part.probe.fps;
-        if let Some(&last) = part.times.as_ref().and_then(|times| times.last()) {
-            part.frames = (last * fps).round() as usize + 1;
-        }
-        video_times = video_times.zip(part.times.take()).map(|(mut all, times)| {
-            all.extend(times.iter().map(|time| before as f64 / fps + time));
-            all
-        });
-        before += part.frames;
+    same_pictures(&parts)?;
+    let recording = Recording::open(
+        &mut files,
+        parts[0].probe.fps,
+        &RecordingOptions {
+            stabilization: options.stabilization.map(Stabilization::from),
+            rolling_shutter: !options.no_rolling_shutter,
+            start: options.start,
+            end: options.end,
+            camera_trim: !options.no_camera_trim,
+            bullet_time_view: options.bullet_time_view,
+        },
+    )
+    .map_err(|error| recording_error(&error))?;
+    drop(files);
+    for (part, &frames) in parts.iter_mut().zip(&recording.part_frames) {
+        part.frames = frames;
+        part.probe.wrong_times = !recording.file_times;
     }
-    let mut probe = joined_probe(&parts)?;
+    let mut probe = joined_probe(&parts);
+    // The duration of the file comes from the same times.
+    probe.duration_us = probe.duration_us.filter(|_| recording.file_times);
     // From here, `probe.frame_count` is the number of output frames.
-    let file_frames = probe.frame_count;
-    let timeline = match video_times
-        .as_deref()
-        .map(|times| same_times.and_then(|()| timeline(times, probe.fps)))
-    {
-        Some(Err(why)) => {
-            eprintln!("insta360-stitch: {why}. Each frame of the recording is one output frame");
-            // The duration of the file comes from the same times.
-            (probe.wrong_times, probe.duration_us, video_times) = (true, None, None);
-            for part in &mut parts {
-                part.probe.wrong_times = true;
-                part.frames = part.probe.frame_count;
-            }
-            None
-        }
-        Some(Ok(timeline)) => timeline,
-        None => None,
-    };
-    let timeline = timeline.as_deref();
-    if let Some(timeline) = timeline {
-        probe.frame_count = timeline.len();
-        eprintln!(
-            "insta360-stitch: the recording has {file_frames} frames in the time of {}. The frame before each gap is repeated",
-            timeline.len()
-        );
+    probe.frame_count = recording.frame_count;
+    for note in &recording.notes {
+        eprintln!("insta360-stitch: {note}");
     }
-    // The motion data of all parts, with the trailers of the files as they are.
-    let mut files = Vec::with_capacity(parts.len());
-    for part in &parts {
-        files.push((BufReader::new(open(&part.input)?), trailer_of(&part.input)?));
-    }
-    let mut before = parts[0].probe.frame_count;
-    for (part, (_, next)) in parts.iter().zip(&files).skip(1) {
-        stitcher
-            .trailer
-            .join_next_part(next, before, probe.fps)
-            .map_err(|e| format!("cannot join {}: {e}", part.input.display()))?;
-        before += part.probe.frame_count;
+    if let Some((first, last)) = recording.bullet_time_cut {
+        eprintln!("insta360-stitch: Bullet Time cut as Insta360 Studio: frames {first} to {last} (--no-camera-trim keeps all frames)");
     }
     if let Some(next) =
         (inputs.last().and_then(|last| next_part_of(last))).filter(|next| next.exists())
     {
         eprintln!("insta360-stitch: {} is the next part of this recording: give it as one more input to have it in the video", next.display());
     }
-    // The camera data has one entry for each frame of the file, or also entries of missing frames.
-    let all_frames = timeline
-        .zip(video_times.as_deref())
-        .and_then(|(timeline, times)| {
-            timeline_of_all_frames(&stitcher.trailer, times, timeline, probe.fps)
-        });
-    let (camera_frames, camera_timeline) = match &all_frames {
-        Some((count, entries)) => (*count, Some(entries.as_slice())),
-        None => (file_frames, timeline),
+    let range = FrameRange {
+        first: recording.first,
+        count: recording.rotations.len(),
+        // Studio adds at most one frame; a longer container (audio, the other lens) does not add more.
+        repeat_last: match recording.to_end {
+            true => studio_frame_count(&probe)
+                .saturating_sub(probe.frame_count)
+                .min(1),
+            false => 0,
+        },
     };
-    let trim_ms = if options.no_camera_trim {
-        [0, 0]
-    } else {
-        stitcher.trailer.trim_ms
-    };
-    let (start, end) = camera_trim(
-        probe.fps,
-        probe.frame_count,
-        trim_ms,
-        options.start,
-        options.end,
-    );
-    // Studio cuts a Bullet Time clip to the part where the camera turns (see `bullet_time_cut`).
-    let cut_bullet_time = !options.no_camera_trim
-        && stitcher.trailer.is_bullet_time()
-        && (start.is_none() || end.is_none());
+    let (stitcher, rotations) = (recording.stitcher, recording.rotations);
     // For an output that is narrower than two lens streams, ffmpeg scales the lenses down first (area filter).
     // Thus, the stitch does not alias, and the pipe moves less data.
     // The flat Bullet Time view comes from a stitch at the size of the lenses; --width is then the flat width.
@@ -2636,100 +2339,6 @@ fn video(
         None => frames,
     };
     let band = band_offset(&stitcher.trailer, probe.lens_size, probe.lens_height)?;
-    if options.bullet_time_view && !stitcher.trailer.is_bullet_time() {
-        return Err("--bullet-time-view is only for a Bullet Time clip".into());
-    }
-    let mode = match options.bullet_time_view {
-        true => Stabilization::Off,
-        false => stabilization_for(options.stabilization, stitcher.trailer.is_time_shift()),
-    };
-    let rolling = !options.no_rolling_shutter;
-    // Lock, follow and the rolling shutter correction need the full IMU stream. Off uses the IMU window of the
-    // trailer for its orientation.
-    let imu = match (mode, rolling) {
-        // The Bullet Time view needs the level of each frame.
-        _ if options.bullet_time_view => motion_data(&mut files)?,
-        (Stabilization::Off, false) if !cut_bullet_time => Imu::default(),
-        // Without IMU data, the video has no stabilization (`stabilize` shows a warning), no rolling shutter
-        // correction and no Bullet Time cut. A read error stops the command.
-        _ => imu_or_empty(motion_data(&mut files))?,
-    };
-    let (mode, mut rotations) = stabilize(mode, |mode| {
-        stitcher.frame_motions(&imu, camera_frames, probe.fps, mode, rolling)
-    })?;
-    rotations = on_timeline(rotations, camera_timeline);
-    let levels = match flat.is_some() || cut_bullet_time {
-        true => {
-            match stitcher.frame_rotations(&imu, camera_frames, probe.fps, Stabilization::Lock) {
-                // The cut is a default, not a request: without the level of the frames, the clip is not cut.
-                Err(insta360_stitch::Error::Unsupported(why)) if flat.is_none() => {
-                    eprintln!("insta360-stitch: {why}. The Bullet Time clip is not cut");
-                    Vec::new()
-                }
-                levels => levels?,
-            }
-        }
-        false => Vec::new(),
-    };
-    let levels = on_timeline(levels, camera_timeline);
-    if flat.is_some() {
-        bullet_time_rotations(&mut rotations, &levels, probe.fps);
-    }
-    let cut = cut_bullet_time
-        .then(|| gyro_span(&stitcher.trailer))
-        .flatten()
-        .and_then(|span| bullet_time_cut(&levels, probe.fps, span));
-    if let Some((first, last)) = cut {
-        eprintln!("insta360-stitch: Bullet Time cut as Insta360 Studio: frames {first} to {last} (--no-camera-trim keeps all frames)");
-    }
-    let trimmed = (start, end) != (options.start, options.end);
-    let range = plan_range(&probe, (start, end), trimmed, cut)?;
-    // Only the frames of the range are stitched. A rotation with the rolling shutter rows needs approximately 840
-    // bytes: 90 MB for each hour at 30 fps.
-    if let Some(timeline) = timeline {
-        start_after_gap(&mut rotations, timeline, range);
-    }
-    let rotations = rotations_of_range(rotations, range);
-    drop(levels);
-    if mode != Stabilization::Off && !uses_recorded_frame_times(&stitcher.trailer, camera_frames) {
-        eprintln!("insta360-stitch: the file does not have the time of all frames, the frame times use the frame rate");
-    }
-    let stabilized = mode != Stabilization::Off || flat.is_some();
-    let rows_corrected = (rotations.first()).is_some_and(|rotation| !rotation.rows[0].is_empty());
-    if stabilized || rows_corrected {
-        // A timelapse has the attitude of the camera in place of the IMU stream.
-        let attitude = stitcher.trailer.attitude.iter().flatten();
-        let attitude_times: Vec<f64> = attitude.map(|sample| sample.time_us).collect();
-        let motion_times = if imu.is_empty() {
-            &attitude_times
-        } else {
-            &imu.ts
-        };
-        let times = frame_times_us(&stitcher.trailer, camera_frames, probe.fps);
-        let times = on_timeline(times, camera_timeline);
-        let missing = frames_without_motion(&times, motion_times, range);
-        if let Some(first) = missing.first() {
-            let lost = match stabilized {
-                true => "The video is not stabilized there",
-                false => "The rolling shutter is not corrected there",
-            };
-            eprintln!("insta360-stitch: the motion data has no samples at {} of the {} frames, the first is frame {first}. {lost}", missing.len(), range.count);
-        }
-    }
-    // A TimeShift or timelapse has its own capture time for each frame, thus a step in the video is normal there.
-    if mode != Stabilization::Off && stitcher.trailer.frame_times.is_none() && all_frames.is_none()
-    {
-        let camera_times = frame_times_us(&stitcher.trailer, file_frames, probe.fps);
-        let end = range.first + range.count;
-        let end = timeline.map_or(end, |timeline| timeline[end - 1] + 1);
-        if let Some(frame) = video_times
-            .as_deref()
-            .and_then(|video| first_unmatched_frame(video, &camera_times, probe.fps, end))
-        {
-            eprintln!("insta360-stitch: the time step before frame {frame} of the video is not in the camera frame times (a dropped frame?). The stabilization from this frame can be one frame early or late");
-        }
-    }
-    drop(imu);
     let denoise = denoise_settings_for(
         options.denoise_strength,
         &stitcher.trailer,
@@ -3040,11 +2649,6 @@ fn video(
     Ok(())
 }
 
-/// The output direction -> camera rotation of the Bullet Time view when the world up is camera -z: the centre of the
-/// stitched frame (output -z) looks along the stick (camera -y), and its top (output +y) is camera -z. We fitted the
-/// Studio export of a Bullet Time clip: its view was 0.4 degrees from camera -y. Its top is the world up as seen
-/// along the stick (see `bullet_time_view`).
-const BULLET_TIME_VIEW: Mat3 = [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]];
 /// The horizontal field of view of the flat Bullet Time view, a stereographic projection. The Studio view is a
 /// virtual camera behind the centre of the sphere (its View panel shows 76.0 and 0.94). A fit of the Studio export:
 /// the stereographic projection (camera at distance 1) with 143 degrees is 0.06 dB from the best distance (Y PSNR
@@ -3052,81 +2656,11 @@ const BULLET_TIME_VIEW: Mat3 = [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.
 const BULLET_TIME_H_FOV: f64 = 143.0;
 /// The frame rate of a flat Bullet Time video, as the Studio export.
 const BULLET_TIME_RATE: &str = "30000/1001";
-/// The Studio view follows a smoothed stick direction: a Gaussian with this sigma (seconds) fitted the direction of
-/// the Studio export (pitch error 0.40 -> 0.15 degrees, correlation 0.92; yaw error 0.69 -> 0.53 degrees).
-const BULLET_TIME_SMOOTHING_S: f64 = 0.11;
-
 /// The vertical field of view of a stereographic view of `width` x `height` with `BULLET_TIME_H_FOV` (ffmpeg v360:
 /// the image is tan(fov / 4) wide).
 fn bullet_time_v_fov(width: usize, height: usize) -> f64 {
     let half = (BULLET_TIME_H_FOV / 4.0).to_radians().tan() * height as f64 / width as f64;
     4.0 * half.atan().to_degrees()
-}
-
-/// The Bullet Time view of a frame with the level rotation `level` (output -> camera, as `--stabilization lock`): it
-/// looks along `forward` (camera coordinates, approximately the stick: camera -y), and its top is the world up as
-/// seen along `forward`. Thus, the horizon does not turn in the image. In the Studio export of a Bullet Time clip,
-/// the roll of the image followed the tilt of the camera with a factor of 0.98 (correlation 0.90 on 181 frames). If
-/// the view is vertical, the top is camera -z.
-fn bullet_time_view(level: &Mat3, forward: &[f64; 3]) -> Mat3 {
-    let world_up = apply(level, &[0.0, 1.0, 0.0]);
-    let along = dot(&world_up, forward);
-    let up = std::array::from_fn(|i| world_up[i] - along * forward[i]);
-    if norm(&up) < 1e-6 {
-        return BULLET_TIME_VIEW;
-    }
-    let up = normalize(&up);
-    let right = cross(forward, &up);
-    std::array::from_fn(|i| [right[i], up[i], -forward[i]])
-}
-
-/// The view direction of each frame in camera coordinates: the stick direction (camera -y) in the world, smoothed
-/// with a Gaussian of `sigma` frames (the ends repeat).
-fn bullet_time_forwards(levels: &[Mat3], sigma: f64) -> Vec<[f64; 3]> {
-    let stick: Vec<[f64; 3]> = levels
-        .iter()
-        .map(|level| apply(&transpose(level), &[0.0, -1.0, 0.0]))
-        .collect();
-    let reach = (4.0 * sigma).ceil() as isize;
-    let last = stick.len() as isize - 1;
-    levels
-        .iter()
-        .enumerate()
-        .map(|(k, level)| {
-            let mut sum = [0.0; 3];
-            for d in -reach..=reach {
-                let w = (-0.5 * (d as f64 / sigma.max(1e-9)).powi(2)).exp();
-                let s = stick[(k as isize + d).clamp(0, last) as usize];
-                (0..3).for_each(|i| sum[i] += w * s[i]);
-            }
-            apply(level, &normalize(&sum))
-        })
-        .collect()
-}
-
-/// Keeps only the rotations of the frames of `range`. The rotation of the frame `range.first + i` is then at `i`.
-fn rotations_of_range<T>(mut rotations: Vec<T>, range: FrameRange) -> Vec<T> {
-    rotations.truncate(range.first + range.count);
-    rotations.drain(..range.first.min(rotations.len()));
-    rotations.shrink_to_fit();
-    rotations
-}
-
-/// Turns the rotations of `--stabilization off` into the Bullet Time view of each frame (`levels`: the rotations of
-/// `--stabilization lock`, `fps`: the frame rate of the clip). The rolling shutter rotations keep their change in the
-/// frame.
-fn bullet_time_rotations(rotations: &mut [FrameRotation], levels: &[Mat3], fps: f64) {
-    let forwards = bullet_time_forwards(levels, BULLET_TIME_SMOOTHING_S * fps);
-    for ((rotation, level), forward) in rotations.iter_mut().zip(levels).zip(&forwards) {
-        let view = bullet_time_view(level, forward);
-        let fix = mul(&transpose(&rotation.centre), &view);
-        rotation.centre = view;
-        for rows in &mut rotation.rows {
-            for row in rows.iter_mut() {
-                *row = mul(row, &fix);
-            }
-        }
-    }
 }
 
 /// Adds the 360 video metadata to the ffmpeg output `stitched`, in a new file in the same folder, and gives that
@@ -3216,24 +2750,6 @@ mod tests {
             blend: None,
         };
         (model, pixels)
-    }
-
-    #[test]
-    fn only_the_rotations_of_the_range_stay() {
-        let range = |first, count| FrameRange {
-            first,
-            count,
-            repeat_last: 1,
-        };
-        let kept = rotations_of_range((0..10).collect::<Vec<u32>>(), range(3, 4));
-        assert_eq!(
-            (kept.as_slice(), kept.capacity()),
-            ([3, 4, 5, 6].as_slice(), 4)
-        );
-        assert_eq!(
-            rotations_of_range((0..10).collect::<Vec<u32>>(), range(0, 10)),
-            (0..10).collect::<Vec<_>>()
-        );
     }
 
     #[test]
@@ -3858,25 +3374,6 @@ mod tests {
     }
 
     #[test]
-    fn the_timeline_repeats_the_frame_before_a_gap() {
-        let times = |places: &[f64]| -> Vec<f64> { places.iter().map(|p| p / 30.0).collect() };
-        // Each frame of the file is one output frame, also when a time is one tick late.
-        assert_eq!(
-            timeline(&times(&[0.0, 1.0, 2.001, 3.0]), 30.0).unwrap(),
-            None
-        );
-        assert_eq!(timeline(&[], 30.0).unwrap(), None);
-        let gap = timeline(&times(&[0.0, 1.0, 4.0, 5.0]), 30.0)
-            .unwrap()
-            .unwrap();
-        assert_eq!(gap, [0, 1, 1, 1, 2, 3]);
-        assert_eq!(on_timeline(vec!['a', 'b', 'c', 'd'], Some(&gap)).len(), 6);
-        assert!(on_timeline(Vec::<u8>::new(), Some(&gap)).is_empty());
-        // A wrong time in the file does not give an output without end.
-        assert!(timeline(&times(&[0.0, 1000.0]), 30.0).is_err());
-    }
-
-    #[test]
     fn a_band_stream_is_padded_to_a_square_at_its_row() {
         let line =
             |w: u32, h: u32| format!("width={w}|height={h}|r_frame_rate=120/1|nb_frames=9\n");
@@ -3898,80 +3395,6 @@ mod tests {
         assert!(filter.starts_with(pads), "{filter}");
         // A stream that is higher than wide is not a band.
         assert!(parse_probe(&line(1440, 2880).repeat(2)).is_err());
-    }
-
-    #[test]
-    fn the_bullet_time_view_looks_along_the_stick_with_the_world_up_on_top() {
-        use insta360_stitch::math::{apply, axis_rotation, IDENTITY};
-        let close = |x: &[f64], y: &[f64]| x.iter().zip(y).all(|(p, q)| (p - q).abs() < 1e-12);
-        // World up along camera -z: the fixed view.
-        let level_z = axis_rotation('x', -90.0);
-        assert!(close(&apply(&level_z, &[0.0, 1.0, 0.0]), &[0.0, 0.0, -1.0]));
-        assert!(close(
-            bullet_time_view(&level_z, &[0.0, -1.0, 0.0]).as_flattened(),
-            BULLET_TIME_VIEW.as_flattened()
-        ));
-        // A camera that rolls 10 degrees about the stick: the top of the view is the world up, not camera -z.
-        let level = mul(&axis_rotation('y', 10.0), &level_z);
-        let view = bullet_time_view(&level, &[0.0, -1.0, 0.0]);
-        let world_up = apply(&level, &[0.0, 1.0, 0.0]);
-        assert!(close(&apply(&view, &[0.0, 0.0, -1.0]), &[0.0, -1.0, 0.0]));
-        assert!(close(&apply(&view, &[0.0, 1.0, 0.0]), &world_up));
-        // A vertical stick has no world up in the image: camera -z is the top.
-        assert!(close(
-            bullet_time_view(&IDENTITY, &[0.0, -1.0, 0.0]).as_flattened(),
-            BULLET_TIME_VIEW.as_flattened()
-        ));
-        // The rolling rows keep their change in the frame: a row that turns by A in Off turns by A in the view.
-        let f = axis_rotation('x', 30.0);
-        let a = axis_rotation('z', 2.0);
-        let mut rotations = [FrameRotation {
-            centre: f,
-            rows: [vec![f, mul(&a, &f)], vec![]],
-        }];
-        bullet_time_rotations(&mut rotations, &[level], 120.0);
-        assert!(close(
-            rotations[0].centre.as_flattened(),
-            view.as_flattened()
-        ));
-        assert!(close(
-            rotations[0].rows[0][0].as_flattened(),
-            view.as_flattened()
-        ));
-        assert!(close(
-            rotations[0].rows[0][1].as_flattened(),
-            mul(&a, &view).as_flattened()
-        ));
-        assert!(rotations[0].rows[1].is_empty());
-    }
-
-    #[test]
-    fn the_bullet_time_view_follows_a_smoothed_stick() {
-        use insta360_stitch::math::{apply, axis_rotation};
-        let level_z = axis_rotation('x', -90.0);
-        // The camera turns about the world up by +1 and -1 degree in turn: the smoothed view looks to the middle.
-        let levels: Vec<Mat3> = (0..41)
-            .map(|k| {
-                mul(
-                    &level_z,
-                    &axis_rotation('y', if k % 2 == 0 { 1.0 } else { -1.0 }),
-                )
-            })
-            .collect();
-        let forwards = bullet_time_forwards(&levels, 5.0);
-        let middle = apply(&transpose(&levels[20]), &forwards[20]);
-        let stick = apply(&transpose(&levels[20]), &[0.0, -1.0, 0.0]);
-        let level_stick = apply(&transpose(&level_z), &[0.0, -1.0, 0.0]);
-        let angle = |a: &[f64; 3], b: &[f64; 3]| dot(a, b).clamp(-1.0, 1.0).acos().to_degrees();
-        assert!((angle(&stick, &level_stick) - 1.0).abs() < 1e-9);
-        assert!(
-            angle(&middle, &level_stick) < 0.01,
-            "{}",
-            angle(&middle, &level_stick)
-        );
-        // A camera that does not turn keeps its stick direction, also at the ends.
-        let still = bullet_time_forwards(&[level_z; 3], 5.0);
-        assert!(still.iter().all(|f| angle(f, &[0.0, -1.0, 0.0]) < 1e-6));
     }
 
     #[test]
@@ -4184,33 +3607,6 @@ mod tests {
         }
         // Without a duration, the frames of the file.
         assert_eq!(studio_frame_count(&probe_of("30000/1001")), 5);
-    }
-
-    #[test]
-    fn the_range_takes_the_cut_only_at_the_ends_without_a_time_and_repeats_only_to_the_end() {
-        // 90 frames at 30 fps, and Studio exports 91 (a duration of exactly 90 frames).
-        let mut probe = probe_of("30/1");
-        (probe.frame_count, probe.duration_us) = (90, Some(3_000_000));
-        let plan = |range, cut| plan_range(&probe, range, false, cut).unwrap();
-        let of = |r: FrameRange| (r.first, r.count, r.repeat_last);
-        // The whole file: the extra frame of Studio.
-        assert_eq!(of(plan((None, None), None)), (0, 90, 1));
-        // A Bullet Time cut with --start: the start stays, the end comes from the cut, no extra frame.
-        assert_eq!(of(plan((Some(1.0), None), Some((10, 59)))), (30, 30, 0));
-        // An end time (the user or the camera trim): no extra frame.
-        assert_eq!(of(plan((None, Some(2.0)), None)), (0, 61, 0));
-        // A container 2 frames longer than the lens streams (audio): still only one extra frame.
-        probe.duration_us = Some(3_066_667);
-        assert_eq!(
-            of(plan_range(&probe, (None, None), false, None).unwrap()),
-            (0, 90, 1)
-        );
-        probe.duration_us = Some(3_000_000);
-        // A range that the camera trim emptied tells it.
-        let error = plan_range(&probe, (Some(2.5), Some(0.5)), true, None).unwrap_err();
-        assert!(error.to_string().contains("--no-camera-trim"), "{error}");
-        let error = plan_range(&probe, (Some(2.5), Some(0.5)), false, None).unwrap_err();
-        assert!(!error.to_string().contains("--no-camera-trim"), "{error}");
     }
 
     #[test]
@@ -4434,29 +3830,6 @@ mod tests {
     }
 
     #[test]
-    fn a_step_of_the_video_that_the_camera_times_do_not_have_is_found() {
-        let fps = 30.0;
-        let video: Vec<f64> = [0, 1, 2, 4, 5].iter().map(|&n| n as f64 / fps).collect();
-        // The camera times have the same gap, with some jitter: the frames agree.
-        let camera = [0.0, 33_400.0, 66_600.0, 133_300.0, 166_700.0];
-        assert_eq!(first_unmatched_frame(&video, &camera, fps, 5), None);
-        // The camera times have no gap: from frame 3, each frame gets the times of the frame before it.
-        let camera = [0.0, 33_333.0, 66_667.0, 100_000.0, 133_333.0];
-        assert_eq!(first_unmatched_frame(&video, &camera, fps, 5), Some(3));
-        // A gap in the camera times only.
-        let video = [0.0, 1.0 / fps, 2.0 / fps];
-        assert_eq!(
-            first_unmatched_frame(&video, &[0.0, 66_667.0, 100_000.0], fps, 3),
-            Some(1)
-        );
-        // A step after the last stitched frame does not change the stitched frames.
-        let video = [0.0, 1.0 / fps, 2.0 / fps, 4.0 / fps];
-        let camera = [0.0, 33_333.0, 66_667.0, 100_000.0];
-        assert_eq!(first_unmatched_frame(&video, &camera, fps, 3), None);
-        assert_eq!(first_unmatched_frame(&video, &camera, fps, 4), Some(3));
-    }
-
-    #[test]
     fn the_denoise_strength_is_not_with_no_denoise_and_is_more_than_0_and_at_most_16() {
         use clap::Parser;
         let parse = |extra: &[&str]| {
@@ -4561,59 +3934,6 @@ mod tests {
         // A folder: the rename at the end of a long encode would fail.
         let error = check_output(&input, &dir).unwrap_err().to_string();
         assert!(error.contains("is a folder"), "{error}");
-    }
-
-    #[test]
-    fn the_time_range_keeps_the_frames_that_studio_keeps() {
-        let ntsc = 30000.0 / 1001.0;
-        // Studio exports of three clips: the trim of the project, the frames of the source, the frames that Studio wrote.
-        assert_eq!(
-            frame_range(ntsc, 2089, Some(2.96963), Some(66.7)).unwrap(),
-            (89, 1911)
-        );
-        assert_eq!(
-            frame_range(ntsc, 446, Some(2.96963), Some(11.8785)).unwrap(),
-            (89, 268)
-        );
-        assert_eq!(
-            frame_range(60000.0 / 1001.0, 233, Some(0.0), Some(3.88722)).unwrap(),
-            (0, 233)
-        );
-        assert_eq!(
-            frame_range(120000.0 / 1001.0, 392, None, Some(3.26159)).unwrap(),
-            (0, 392)
-        );
-        // No range is the whole video; a range after the end is an error; an end before the start too.
-        assert_eq!(frame_range(24.0, 80, None, None).unwrap(), (0, 80));
-        assert_eq!(frame_range(24.0, 80, Some(1.0), None).unwrap(), (24, 56));
-        assert!(frame_range(24.0, 80, Some(10.0), None).is_err());
-        assert!(frame_range(24.0, 80, Some(2.0), Some(1.0)).is_err());
-        // A frame a little before the start time (within 1 ms) is in the range.
-        assert_eq!(
-            frame_range(24.0, 80, Some(1.0004), Some(1.0)).unwrap(),
-            (24, 1)
-        );
-    }
-
-    #[test]
-    fn the_camera_trim_cuts_the_frames_that_studio_cuts_by_default() {
-        let range = |fps: f64, n: usize, trim: [u64; 2], start: Option<f64>, end: Option<f64>| {
-            let (start, end) = camera_trim(fps, n, trim, start, end);
-            frame_range(fps, n, start, end).unwrap()
-        };
-        // The frame counts of Studio exports of 3000/3000 ms clips: 451 frames at 25 fps give 302, 732 and 446
-        // frames at 29.97 fps give 554 and 268.
-        let ntsc = 30000.0 / 1001.0;
-        assert_eq!(range(25.0, 451, [3000, 3000], None, None), (75, 302));
-        assert_eq!(range(ntsc, 732, [3000, 3000], None, None), (89, 554));
-        assert_eq!(range(ntsc, 446, [3000, 3000], None, None), (89, 268));
-        assert_eq!(range(25.0, 750, [3000, 0], None, None), (75, 675));
-        assert_eq!(range(25.0, 750, [0, 0], None, None), (0, 750));
-        // A time that the user gives replaces the trim at that end.
-        assert_eq!(range(25.0, 750, [3000, 3000], Some(1.0), None), (25, 651));
-        assert_eq!(range(25.0, 750, [3000, 3000], None, Some(20.0)), (75, 426));
-        // A trim that leaves no frame does not apply.
-        assert_eq!(range(25.0, 100, [3000, 3000], None, None), (0, 100));
     }
 
     #[test]
@@ -5482,66 +4802,6 @@ mod tests {
             .to_string();
         assert!(error.contains("broken.insp"), "{error}");
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn the_stabilization_is_the_requested_one_else_follow_for_a_time_shift_else_lock() {
-        assert_eq!(stabilization_for(None, false), Stabilization::Lock);
-        assert_eq!(stabilization_for(None, true), Stabilization::Follow);
-        for time_shift in [false, true] {
-            let off = stabilization_for(Some(StabilizationArg::Off), time_shift);
-            assert_eq!(off, Stabilization::Off);
-            let lock = stabilization_for(Some(StabilizationArg::Lock), time_shift);
-            assert_eq!(lock, Stabilization::Lock);
-        }
-    }
-
-    #[test]
-    fn lock_without_orientations_uses_off_and_other_errors_stop() {
-        let rotations = |error: fn() -> insta360_stitch::Error| {
-            move |mode| match mode {
-                Stabilization::Off => Ok(vec![IDENTITY]),
-                _ => Err(error()),
-            }
-        };
-        let unsupported = || insta360_stitch::Error::Unsupported("too short".into());
-        let invalid = || insta360_stitch::Error::InvalidArgument("bad".into());
-        assert_eq!(
-            stabilize(Stabilization::Lock, rotations(unsupported)).unwrap(),
-            (Stabilization::Off, vec![IDENTITY])
-        );
-        assert!(stabilize(Stabilization::Follow, rotations(invalid)).is_err());
-        let lock = stabilize(Stabilization::Lock, |_| Ok(vec![IDENTITY; 2])).unwrap();
-        assert_eq!(lock.0, Stabilization::Lock);
-    }
-
-    #[test]
-    fn frames_without_motion_data_near_their_time_are_found() {
-        let second = |s: usize| s as f64 * 1e6;
-        let times: Vec<f64> = (0..10).map(second).collect();
-        // Samples each 50 ms from 1 s to 3 s and from 5 s to 7.95 s.
-        let samples: Vec<f64> = (20..=60).chain(100..160).map(|i| i as f64 * 5e4).collect();
-        let missing = |first, count| {
-            let range = FrameRange {
-                first,
-                count,
-                repeat_last: 0,
-            };
-            frames_without_motion(&times, &samples, range)
-        };
-        assert_eq!(missing(0, 10), [0, 4, 9]);
-        assert_eq!(missing(5, 4), [0; 0]);
-    }
-
-    #[test]
-    fn a_file_without_imu_data_gives_no_imu_data_and_other_errors_stop() {
-        let none = imu_or_empty(Err(insta360_stitch::Error::Unsupported(
-            "no IMU record in trailer".into(),
-        )))
-        .unwrap();
-        assert!(none.is_empty());
-        let io = std::io::Error::other("disk");
-        assert!(imu_or_empty(Err(insta360_stitch::Error::Io(io))).is_err());
     }
 
     #[test]
