@@ -1,8 +1,8 @@
 # This workflow builds each package for each platform, then runs the built files on their platforms.
 # A version tag (for example v0.0.1-rc.1) then publishes them: PyPI, npm, crates.io, Maven Central and a GitHub release. tag.yml
 # makes the tag when a version bump comes to main, and starts this workflow on it. A manual push of a tag also starts
-# it. A manual start on a branch only builds and checks. It does not publish. The GitHub release waits for PyPI, npm and
-# crates.io, not for Maven Central.
+# it. A manual start on a branch only builds and checks. It does not publish. The GitHub release waits for PyPI, npm,
+# crates.io and Maven Central.
 name: Release
 
 on:

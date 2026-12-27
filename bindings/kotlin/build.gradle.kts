@@ -255,7 +255,10 @@ mavenPublishing {
     coordinates("eu.gryta", "insta360-stitch", version.toString())
     pom {
         name.set("insta360-stitch")
-        description.set("Stitches Insta360 X5 photos and videos (Kotlin Multiplatform and Java)")
+        description.set(
+            "Stitches the photos and videos of the Insta360 X5, X4, X4 Air, X6, X3, ONE X2 and ONE X into " +
+                "equirectangular panoramas (Kotlin Multiplatform and Java)",
+        )
         inceptionYear.set("2026")
         url.set("https://github.com/rgryta/insta360-stitch")
         licenses {
