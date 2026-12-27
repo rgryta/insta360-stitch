@@ -66,7 +66,8 @@ pub use hdr::{merge_bracket, merge_bracket_owned, Merged};
 pub use lens::{band_offset, blend_weight, Lens, LensModel, Mei, RaySample, RowMaps};
 pub use metadata::{HdrMode, HdrProcessType, MctfProcessType, OffsetState, SubMediaType};
 pub use mp4::{
-    check_different_files, video_sample_times, write_spherical_mp4, write_spherical_mp4_file,
+    check_different_files, video_key_samples, video_sample_times, write_spherical_mp4,
+    write_spherical_mp4_file,
 };
 pub use orientation::{
     box_gravity_quats, butter2_lowpass, filtfilt2, frame_orientations, orientation,

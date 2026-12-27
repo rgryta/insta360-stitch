@@ -176,10 +176,17 @@ pub fn seam_dump(
             true => Some(Npy::create(work.join("flows.npy"), "<f4", &[4, 1080, 60])?),
             false => None,
         };
-        let mut decoder = decoder_command(options, &probe, probe.lens_size, None, input, range)
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("cannot start {}: {e}", options.ffmpeg))?;
+        let mut decoder = decoder_command(
+            &options.decoder(),
+            &probe,
+            probe.lens_size,
+            None,
+            input,
+            range,
+        )
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot start {}: {e}", options.ffmpeg))?;
         let mut decoded = decoder.stdout.take().expect("the pipe of the decoder");
         let mut frame = vec![0u8; frames.input_frame_bytes()];
         let (mut dumped, mut belt_frames, mut flow_seconds) = (Vec::new(), Vec::new(), 0.0);

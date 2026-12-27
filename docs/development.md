@@ -1,18 +1,18 @@
 # Development
 
-The core and the CLI need Rust 1.91 or later. Run these commands from the root of the repository:
+The core and the CLI need Rust 1.91 or later, the viewer needs Rust 1.95 or later. Run these commands from the root of the repository:
 
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test -p insta360-stitch -p insta360-stitch-cli -p insta360-stitch-jni --locked
+cargo test -p insta360-stitch -p insta360-stitch-cli -p insta360-stitch-viewer -p insta360-stitch-jni --locked
 (cd bindings/node && npm ci && npm run build && npm test)
 (cd bindings/python && uv run pytest)
 ```
 
 CI runs the same commands. It runs the Node.js tests on Node.js 26 (the active LTS) and 18 (the lowest version that the
 package supports). It runs the Python tests on Python 3.12 and on the free-threaded Python 3.14t
-(`uv run --python 3.14t pytest`). The video tests of the CLI need `ffmpeg` and `ffprobe`, and some tests need a GPU.
+(`uv run --python 3.14t pytest`). The video tests of the CLI and the viewer need `ffmpeg` and `ffprobe`, and some tests need a GPU.
 Without them, these tests do not run, and the output of `cargo test` has a line `SKIPPED` for each of them. If you set
 `INSTA360_EXPECT_FFMPEG`, `INSTA360_EXPECT_GPU` or `INSTA360_EXPECT_REAL_GPU` (a GPU that is not a software adapter),
 such a test fails. CI sets the variables of the tools that its computers have.

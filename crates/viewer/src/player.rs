@@ -1,0 +1,554 @@
+//! The thread that does the work: it opens files, decodes, stitches and keeps the time. The window only asks.
+
+use std::io::Read;
+use std::path::PathBuf;
+use std::process::{Child, Stdio};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use crate::media::{is_photo, photo, Decode, Picture, Video};
+use crate::Result;
+
+/// The time without a new drag after which the sharp picture comes.
+const PAUSE: Duration = Duration::from_millis(150);
+
+/// What the window asks for.
+#[derive(Debug, PartialEq)]
+pub enum Want {
+    Open(PathBuf),
+    /// One picture. A `drag` first gives a fast one, and the sharp one when no new drag comes.
+    Jump {
+        time: f64,
+        drag: bool,
+    },
+    /// `original`: from the recording, also when there is a small copy.
+    Play {
+        time: f64,
+        original: bool,
+    },
+}
+
+/// What the window shows. The window takes `picture`.
+#[derive(Default)]
+pub struct Shown {
+    pub picture: Option<Picture>,
+    pub media: Option<MediaInfo>,
+    /// The time of the last picture.
+    pub time: f64,
+    pub playing: bool,
+    /// Why there is no picture.
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Default)]
+pub struct MediaInfo {
+    /// The time of the last frame and the frame rate. `None`: a photo.
+    pub video: Option<(f64, f64)>,
+    pub has_small: bool,
+    pub notes: Vec<String>,
+}
+
+#[derive(Default)]
+struct Queue {
+    want: Option<Want>,
+    /// The worker makes the fast picture of a drag. A new drag then waits for it: else no picture shows while the mouse
+    /// moves.
+    dragging: bool,
+    /// The worker must stop what it does.
+    stop: bool,
+    /// The decoder that runs.
+    decoder: Option<Child>,
+    closed: bool,
+}
+
+struct Shared {
+    queue: Mutex<Queue>,
+    changed: Condvar,
+    shown: Mutex<Shown>,
+    /// Tells the window that there is something new.
+    repaint: Box<dyn Fn() + Send + Sync>,
+}
+
+/// The side of the window.
+pub struct Player(Arc<Shared>);
+
+impl Player {
+    /// `limit`: the largest width of a texture.
+    pub fn start(limit: usize, repaint: impl Fn() + Send + Sync + 'static) -> Self {
+        let shared = Arc::new(Shared {
+            queue: Default::default(),
+            changed: Condvar::new(),
+            shown: Default::default(),
+            repaint: Box::new(repaint),
+        });
+        let worker = shared.clone();
+        std::thread::spawn(move || worker.work(limit));
+        Player(shared)
+    }
+
+    /// Asks for something new. It replaces what the window asked before. Without an open file, only `Open` has a result.
+    pub fn ask(&self, want: Want) {
+        let mut queue = self.0.queue.lock().unwrap();
+        let mut shown = self.0.shown.lock().unwrap();
+        if shown.media.is_none() && !matches!(want, Want::Open(_)) {
+            return;
+        }
+        if !(queue.dragging && matches!(want, Want::Jump { drag: true, .. })) {
+            queue.stop();
+        }
+        shown.playing = matches!(want, Want::Play { .. });
+        match want {
+            Want::Open(_) => *shown = Shown::default(),
+            Want::Jump { time, .. } | Want::Play { time, .. } => shown.time = time,
+        }
+        queue.want = Some(want);
+        self.0.changed.notify_all();
+    }
+
+    pub fn shown(&self) -> MutexGuard<'_, Shown> {
+        self.0.shown.lock().unwrap()
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        let mut queue = self.0.queue.lock().unwrap();
+        queue.stop();
+        queue.closed = true;
+        self.0.changed.notify_all();
+    }
+}
+
+impl Queue {
+    fn stop(&mut self) {
+        self.stop = true;
+        if let Some(decoder) = &mut self.decoder {
+            decoder.kill().ok();
+        }
+    }
+}
+
+impl Shared {
+    fn work(&self, limit: usize) {
+        let mut video = None;
+        while let Some(want) = self.next() {
+            let result = match (want, &mut video) {
+                (Want::Open(path), video) => {
+                    // The memory of the old one goes first.
+                    *video = None;
+                    self.open(path, limit).map(|opened| *video = opened)
+                }
+                (Want::Jump { time, drag }, Some(video)) => self.jump(video, time, drag),
+                (Want::Play { time, original }, Some(video)) => self.play(video, time, original),
+                (_, None) => Ok(()),
+            };
+            let error = result.err().map(|error| error.to_string());
+            self.show(|shown| {
+                shown.playing = false;
+                shown.error = error;
+            });
+        }
+    }
+
+    /// Waits for the next wish. `None`: the window is closed.
+    fn next(&self) -> Option<Want> {
+        let mut queue = self.queue.lock().unwrap();
+        loop {
+            if queue.closed {
+                return None;
+            }
+            if let Some(want) = queue.want.take() {
+                queue.stop = false;
+                queue.dragging = matches!(want, Want::Jump { drag: true, .. });
+                return Some(want);
+            }
+            queue = self.changed.wait(queue).unwrap();
+        }
+    }
+
+    /// Waits for `time`. Tells if the worker can go on.
+    fn wait(&self, time: Duration) -> bool {
+        let queue = self.queue.lock().unwrap();
+        let (queue, _) = self
+            .changed
+            .wait_timeout_while(queue, time, |queue| !queue.stop && queue.want.is_none())
+            .unwrap();
+        !queue.stop && queue.want.is_none()
+    }
+
+    /// Changes what the window shows, if the window did not ask for something else.
+    fn show(&self, change: impl FnOnce(&mut Shown)) {
+        let queue = self.queue.lock().unwrap();
+        if !queue.stop {
+            change(&mut self.shown.lock().unwrap());
+            (self.repaint)();
+        }
+    }
+
+    /// `time`: that of the picture. `None` keeps the time that the window asked for.
+    fn show_picture(&self, picture: Picture, time: Option<f64>) {
+        self.show(|shown| {
+            shown.picture = Some(picture);
+            shown.time = time.unwrap_or(shown.time);
+        });
+    }
+
+    /// `None`: a photo.
+    fn open(&self, path: PathBuf, limit: usize) -> Result<Option<Video>> {
+        if is_photo(&path) {
+            let picture = photo(&path, limit)?;
+            self.show(|shown| shown.media = Some(MediaInfo::default()));
+            self.show_picture(picture, None);
+            return Ok(None);
+        }
+        let mut video = Video::open(&path)?;
+        self.show(|shown| {
+            shown.media = Some(MediaInfo {
+                video: Some((video.end, video.fps)),
+                has_small: video.small.is_some(),
+                notes: video.notes.clone(),
+            });
+        });
+        self.jump(&mut video, 0.0, true)?;
+        Ok(Some(video))
+    }
+
+    fn jump(&self, video: &mut Video, time: f64, drag: bool) -> Result<()> {
+        if drag {
+            let small = video.small.is_some();
+            let track = video.small.as_mut().unwrap_or(&mut video.play);
+            let n = track.frame_at(time);
+            let decode = match small {
+                true => track.decode(n, 1)?,
+                false => track.decode_key(n)?,
+            };
+            let n = decode.first;
+            let frame = self.one_frame(decode)?;
+            if let Some(frame) = frame {
+                // The time stays that of the mouse: the picture can be a key frame before it, and the mouse can move on.
+                self.show_picture(track.stitch(n, &frame)?, None);
+            }
+            if !self.wait(PAUSE) {
+                return Ok(());
+            }
+            self.queue.lock().unwrap().dragging = false;
+        }
+        let track = &mut video.sharp;
+        let n = track.frame_at(time);
+        let decode = track.decode(n, 1)?;
+        if let Some(frame) = self.one_frame(decode)? {
+            self.show_picture(track.stitch(n, &frame)?, Some(track.time_of(n)));
+        }
+        Ok(())
+    }
+
+    fn play(&self, video: &mut Video, time: f64, original: bool) -> Result<()> {
+        let small = video.small.as_mut().filter(|_| !original);
+        let track = small.unwrap_or(&mut video.play);
+        let decode = track.decode(track.frame_at(time), usize::MAX)?;
+        let (first, step) = (decode.first, track.time_of(1));
+        self.show(|shown| shown.error = None);
+        let (mut n, mut skipped) = (first, 0);
+        let mut start: Option<Instant> = None;
+        self.frames(decode, |frame| {
+            let time = track.time_of(n);
+            let due = Duration::from_secs_f64(track.time_of(n - first));
+            let begin = *start.get_or_insert_with(Instant::now);
+            let late = begin.elapsed().saturating_sub(due).as_secs_f64();
+            // The PC is too slow: the time stays correct, and the picture jumps. But a picture shows now and then, and the
+            // last one always.
+            if late > step && skipped < 5 && n < track.last() {
+                (n, skipped) = (n + 1, skipped + 1);
+                return Ok(true);
+            }
+            if late > 1.0 {
+                // Also the decoder is too slow. The video then plays more slowly.
+                start = Instant::now().checked_sub(due);
+            }
+            let picture = track.stitch(n, &frame)?;
+            (n, skipped) = (n + 1, 0);
+            let go_on = self.wait(due.saturating_sub(begin.elapsed()));
+            self.show_picture(picture, Some(time));
+            Ok(go_on)
+        })
+    }
+
+    /// The first frame of a decoder. `None`: the window asked for something else.
+    fn one_frame(&self, decode: Decode) -> Result<Option<Vec<u8>>> {
+        let mut first = None;
+        self.frames(decode, |frame| {
+            first = Some(frame);
+            Ok(false)
+        })?;
+        let stopped = self.queue.lock().unwrap().stop;
+        match first {
+            None if !stopped => Err("ffmpeg gives no picture at this time of the video".into()),
+            first => Ok(first.filter(|_| !stopped)),
+        }
+    }
+
+    /// Runs the decoders. `each` gets the frames in order, until it gives `false`, or the window asks for something else.
+    fn frames(&self, decode: Decode, mut each: impl FnMut(Vec<u8>) -> Result<bool>) -> Result<()> {
+        for mut command in decode.commands {
+            command.stdout(Stdio::piped()).stderr(Stdio::null());
+            let mut decoder = command
+                .spawn()
+                .map_err(|e| format!("cannot start ffmpeg: {e}"))?;
+            let mut output = decoder.stdout.take().expect("the output is a pipe");
+            {
+                let mut queue = self.queue.lock().unwrap();
+                queue.decoder = Some(decoder);
+                if queue.stop {
+                    queue.stop();
+                }
+            }
+            let mut go_on = Ok(true);
+            while let Ok(true) = go_on {
+                let mut frame = vec![0; decode.frame_bytes];
+                if output.read_exact(&mut frame).is_err() {
+                    break;
+                }
+                go_on = each(frame);
+            }
+            let decoder = self.queue.lock().unwrap().decoder.take();
+            if let Some(mut decoder) = decoder {
+                decoder.kill().ok();
+                decoder.wait().ok();
+            }
+            if !go_on? || self.queue.lock().unwrap().stop {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::trailer;
+
+    /// Makes a recording of 2 s at 30 fps with a key frame each 10 frames, and its small copy if `small`. The grey level
+    /// of frame n is 4 n. The output of the recording is 512 pixels wide, that of the small copy 256.
+    fn recording(name: &str, small: bool) -> Option<(PathBuf, PathBuf)> {
+        let has = |tool| {
+            std::process::Command::new(tool)
+                .arg("-version")
+                .output()
+                .is_ok()
+        };
+        if !has("ffmpeg") || !has("ffprobe") {
+            trailer::skipped("INSTA360_EXPECT_FFMPEG", "no ffmpeg");
+            return None;
+        }
+        let folder = std::env::temp_dir().join(format!("i360-play-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = |name: &str| folder.join(name);
+        let make = |output: &PathBuf, size: usize, lenses: &str, maps: &[&str]| {
+            let video = folder.join("video.mp4");
+            let status = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+                .arg(format!("color=size={size}x{size}:rate=30:duration=2,format=yuv420p,geq=lum=16+4*N*219/255:cb=128:cr=128,scale=out_range=pc,format=yuvj420p,{lenses}"))
+                .args(maps)
+                .args(["-c:v", "libx264", "-qp", "0", "-bf", "0", "-g", "10", "-color_range", "pc"])
+                .arg(&video)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let mut bytes = std::fs::read(&video).unwrap();
+            let imu = trailer::imu_samples(4000, 1000, [-4096, 0, 0], 1_000_000);
+            bytes.extend(trailer::trailer(&[
+                trailer::record(0x300, &imu),
+                trailer::metadata(&[
+                    trailer::field_bytes(5, trailer::OFFSET.as_bytes()),
+                    trailer::field_varint(24, 2_000_000),
+                ]),
+            ]));
+            std::fs::write(output, bytes).unwrap();
+        };
+        let input = file("VID_20260101_120000_00_001.insv");
+        make(&input, 256, "null", &["-map", "0", "-map", "0"]);
+        if small {
+            let copy = file("LRV_20260101_120000_01_001.lrv");
+            make(&copy, 128, "split,hstack", &[]);
+        }
+        Some((folder, input))
+    }
+
+    /// Waits for the next picture: its width, the frame that it shows, and the time of the window.
+    fn picture(player: &Player) -> (usize, usize, f64) {
+        let start = Instant::now();
+        loop {
+            {
+                let mut shown = player.shown();
+                assert_eq!(shown.error, None);
+                if let Some(picture) = shown.picture.take() {
+                    let middle = picture.width * picture.height / 2 + picture.width / 2;
+                    // The level of the grey can be 1 different after the stitch.
+                    let level = usize::from(picture.data[middle]);
+                    return (picture.width, (level + 2) / 4, shown.time);
+                }
+            }
+            assert!(start.elapsed().as_secs() < 60, "no picture");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Opens a file and waits until its length is known.
+    fn open(player: &Player, input: PathBuf) {
+        player.ask(Want::Open(input));
+        // Too early: the player does not take it, and the file still opens.
+        player.ask(Want::Play {
+            time: 1.0,
+            original: false,
+        });
+        let start = Instant::now();
+        while player.shown().media.is_none() {
+            assert!(start.elapsed().as_secs() < 60, "the file does not open");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn error_of(player: &Player) -> String {
+        let start = Instant::now();
+        loop {
+            if let Some(error) = player.shown().error.clone() {
+                return error;
+            }
+            assert!(start.elapsed().as_secs() < 60, "no error");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn a_drag_gives_the_small_copy_and_then_the_sharp_picture_of_the_same_frame() {
+        let Some((folder, input)) = recording("small", true) else {
+            return;
+        };
+        let player = Player::start(8192, || {});
+        open(&player, input);
+        assert_eq!(picture(&player), (256, 0, 0.0));
+        assert_eq!(picture(&player), (512, 0, 0.0));
+        let media = player.shown().media.clone().unwrap();
+        assert_eq!(
+            (media.video, media.has_small),
+            (Some((59.0 / 30.0, 30.0)), true)
+        );
+        player.ask(Want::Jump {
+            time: 1.24,
+            drag: true,
+        });
+        // The time of the mouse stays, then the time is that of the frame.
+        assert_eq!(picture(&player), (256, 37, 1.24));
+        assert_eq!(picture(&player), (512, 37, 37.0 / 30.0));
+        // Without a drag: only the sharp picture.
+        player.ask(Want::Jump {
+            time: 0.5,
+            drag: false,
+        });
+        assert_eq!(picture(&player), (512, 15, 0.5));
+        drop(player);
+        std::fs::remove_dir_all(folder).ok();
+    }
+
+    #[test]
+    fn a_drag_without_a_small_copy_gives_the_key_frame_before_and_then_the_frame() {
+        let Some((folder, input)) = recording("key", false) else {
+            return;
+        };
+        let player = Player::start(8192, || {});
+        open(&player, input);
+        assert_eq!(picture(&player).1, 0);
+        assert_eq!(picture(&player).1, 0);
+        for (frame, key) in [(37, 30), (40, 40), (59, 50)] {
+            let time = frame as f64 / 30.0;
+            player.ask(Want::Jump { time, drag: true });
+            assert_eq!(picture(&player), (512, key, time));
+            assert_eq!(picture(&player), (512, frame, time));
+        }
+        drop(player);
+        std::fs::remove_dir_all(folder).ok();
+    }
+
+    #[test]
+    fn only_the_newest_position_counts() {
+        let Some((folder, input)) = recording("newest", true) else {
+            return;
+        };
+        let player = Player::start(8192, || {});
+        open(&player, input);
+        for frame in 0..60 {
+            let time = f64::from(frame) / 30.0;
+            player.ask(Want::Jump { time, drag: true });
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut pictures: Vec<(usize, usize, f64)> = Vec::new();
+        while pictures.last().is_none_or(|&(width, ..)| width != 512) {
+            pictures.push(picture(&player));
+        }
+        // The last one is sharp. Most of the others did not come at all.
+        assert_eq!(pictures.last(), Some(&(512, 59, 59.0 / 30.0)));
+        assert!(pictures.len() < 30, "{pictures:?}");
+        drop(player);
+        std::fs::remove_dir_all(folder).ok();
+    }
+
+    #[test]
+    fn the_play_keeps_the_time_of_the_video_and_stops_at_its_end() {
+        let Some((folder, input)) = recording("play", true) else {
+            return;
+        };
+        let player = Player::start(8192, || {});
+        open(&player, input);
+        for (original, width) in [(false, 256), (true, 512)] {
+            player.ask(Want::Play {
+                time: 1.0,
+                original,
+            });
+            let mut last = picture(&player);
+            let start = Instant::now();
+            assert_eq!(last, (width, 30, 1.0));
+            assert!(player.shown().playing);
+            while last.1 < 59 {
+                let next = picture(&player);
+                assert!(next.0 == width && next.1 > last.1, "{last:?} {next:?}");
+                assert_eq!(next.2, next.1 as f64 / 30.0);
+                last = next;
+            }
+            let seconds = start.elapsed().as_secs_f64();
+            assert!(seconds > 0.8, "{seconds}");
+            while player.shown().playing {
+                assert!(start.elapsed().as_secs() < 60);
+            }
+        }
+        // A stop during the play.
+        player.ask(Want::Play {
+            time: 0.0,
+            original: false,
+        });
+        picture(&player);
+        player.ask(Want::Jump {
+            time: 0.5,
+            drag: false,
+        });
+        assert!(!player.shown().playing);
+        assert_eq!(picture(&player), (512, 15, 0.5));
+        drop(player);
+        std::fs::remove_dir_all(folder).ok();
+    }
+
+    #[test]
+    fn a_file_that_cannot_open_gives_the_reason_and_the_next_file_opens() {
+        let player = Player::start(8192, || {});
+        for name in ["not-there.insv", "not-there.insp"] {
+            player.ask(Want::Open(name.into()));
+            let error = error_of(&player);
+            assert!(error.contains("cannot open not-there"), "{error}");
+            // Nothing is open: these do nothing.
+            player.ask(Want::Play {
+                time: 0.0,
+                original: false,
+            });
+        }
+    }
+}

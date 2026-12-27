@@ -142,6 +142,8 @@ stitched = file.stitch_photo(rgb, width, height)  # decoded pixels in, stitched 
 - [Comparison](https://github.com/rgryta/insta360-stitch/blob/main/docs/comparison.md): pictures from this library and from Insta360 Studio, side by side.
 - [CLI](https://github.com/rgryta/insta360-stitch/blob/main/docs/cli.md): the commands, the GPX track, the HDR
   bracket, the video options, the denoise and the output.
+- [Viewer](https://github.com/rgryta/insta360-stitch/blob/main/docs/viewer.md): a window that shows the photos and the
+  videos of the camera without an export.
 - [Seam model](https://github.com/rgryta/insta360-stitch/blob/main/docs/seam-model.md): the neural network
   of this project for the seam flow of a video, and the ONNX file that you can supply in its place.
 - [Hardware encoding](https://github.com/rgryta/insta360-stitch/blob/main/docs/hardware-encoding.md):

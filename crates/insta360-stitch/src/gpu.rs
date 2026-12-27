@@ -21,12 +21,19 @@ impl std::fmt::Display for Fail {
     }
 }
 
+/// Vulkan, DirectX 12 or Metal. Never OpenGL, which wgpu has when another crate of the program asks for it: the OpenGL
+/// driver of NVIDIA on Windows can stop all threads when the instance drops.
+fn instance() -> wgpu::InstanceDescriptor {
+    let mut instance = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+    instance.backends &= wgpu::Backends::PRIMARY;
+    instance
+}
+
 /// The adapter of the fastest GPU. A GPU that is a processor (a software adapter) is used only if `software`.
 /// Only the tests use it, but not on Windows on Arm: its shader compiler (d3d10warp.dll) sometimes reads invalid memory
 /// and stops the process.
 pub(crate) fn adapter(software: bool) -> Result<(wgpu::Adapter, wgpu::AdapterInfo), Fail> {
-    let instance =
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let instance = wgpu::Instance::new(instance());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         force_fallback_adapter: false,
@@ -131,4 +138,12 @@ pub(crate) fn wait(device: &wgpu::Device, poll: wgpu::PollType) -> std::io::Resu
 /// the process.
 pub(crate) fn lost(e: &dyn std::fmt::Display) -> std::io::Error {
     std::io::Error::other(format!("the GPU stopped: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn opengl_is_not_used() {
+        assert!(!super::instance().backends.contains(wgpu::Backends::GL));
+    }
 }
