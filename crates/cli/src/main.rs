@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -7,16 +7,17 @@ use std::sync::mpsc::{channel, sync_channel, Receiver, RecvError, SendError, Sen
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{error::ErrorKind, CommandFactory, Parser, Subcommand, ValueEnum};
 use image::{ImageFormat, ImageReader};
 use insta360_stitch::math::IDENTITY;
 #[cfg(feature = "gpu")]
 use insta360_stitch::GpuStitcher;
 use insta360_stitch::{
     band_offset, check_different_files, check_photo_layout, gps_track, merge_bracket_owned,
-    preview_rgb, read_preview, stitch_photo_band_with, write_spherical_mp4_file, Defringer,
-    DenoiseSettings, Denoiser, FrameFlow, FrameFusion, FrameOptions, GpuMode, Image, LensModel,
-    PhotoSeam, RecordingOptions, SeamModel, Stabilization, Stitcher, Trailer, MAX_VIDEO_WIDTH,
+    preview_rgb, read_preview, stitch_photo_band_with, trailer_length, write_spherical_mp4_file,
+    Defringer, DenoiseSettings, Denoiser, FrameFlow, FrameFusion, FrameOptions, GpuMode, Image,
+    LensModel, PhotoSeam, RecordingOptions, SeamModel, Stabilization, Stitcher, Trailer,
+    MAX_VIDEO_WIDTH, TAIL_LENGTH,
 };
 use jpeg_encoder::{ColorType, Encoder, EncodingError};
 use rayon::prelude::*;
@@ -105,12 +106,13 @@ enum Commands {
     /// Writes the small preview that the camera stitched, as a JPEG
     Preview { input: PathBuf, output: PathBuf },
     /// Stitches a .insv video into an equirectangular MP4 with 360 video metadata. This command needs ffmpeg and ffprobe
+    #[command(override_usage = "insta360-stitch video [OPTIONS] <INPUT>... <OUTPUT>")]
     Video {
-        /// The recording. The camera splits a long recording into more files (`..._001.insv`, `..._002.insv`): give all
-        /// of them, in this order, to get one video
-        #[arg(required = true)]
-        input: Vec<PathBuf>,
-        output: PathBuf,
+        /// The recording. The last file is the output, the new video. The camera splits a long recording into more files
+        /// (`..._001.insv`, `..._002.insv`): give all of them, in this order, before the output, to get one video
+        // One list: with a second argument for the output, clap ends the list at the first option.
+        #[arg(required = true, value_name = "INPUT")]
+        files: Vec<PathBuf>,
         #[command(flatten)]
         options: VideoOptions,
     },
@@ -363,11 +365,12 @@ fn main() -> ExitCode {
             gpu,
         ),
         Commands::Preview { input, output } => preview(&input, &output),
-        Commands::Video {
-            input,
-            output,
-            options,
-        } => video(&input, &output, &options, flow_threads, gpu),
+        Commands::Video { files, options } => match files.split_last() {
+            Some((output, inputs)) if !inputs.is_empty() => {
+                video(inputs, output, &options, flow_threads, gpu)
+            }
+            _ => no_output_file().exit(),
+        },
         #[cfg(feature = "seam-dump")]
         Commands::SeamDump {
             input,
@@ -383,6 +386,16 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// The usage error of `video` with one file.
+fn no_output_file() -> clap::Error {
+    let mut cli = Cli::command();
+    let video = cli.find_subcommand_mut("video").expect("it is a command");
+    video.error(
+        ErrorKind::MissingRequiredArgument,
+        "the output file is missing: give it after the files of the recording",
+    )
 }
 
 fn gpx(input: &Path, output: &Path, smooth: bool) -> Result<()> {
@@ -773,8 +786,31 @@ fn decode_photo(path: &Path, damaged: &mut Vec<String>) -> Result<image::RgbImag
     Ok(decoded)
 }
 
-/// Refuses an output that is the input, or that has the extension of a camera file: a slip of the keyboard must not
-/// replace a recording. It also refuses a folder: the output cannot replace it.
+/// Tells if the file ends as each file of the camera, also when its data is damaged. An error if it cannot be read: it can
+/// be a recording. A device or a pipe is not read.
+fn is_recording(path: &Path) -> Result<bool> {
+    if !path.exists() || is_stream(path) {
+        return Ok(false);
+    }
+    let mut file = open(path)?;
+    let size = file.metadata()?.len();
+    let mut tail = [0; TAIL_LENGTH];
+    if size < tail.len() as u64 {
+        return Ok(false);
+    }
+    file.seek(SeekFrom::End(-(TAIL_LENGTH as i64)))?;
+    file.read_exact(&mut tail)?;
+    Ok(trailer_length(&tail, size).is_ok())
+}
+
+/// The file with lens 0 of a `_10_` file, which has no trailer (see `second_lens_of`).
+fn first_lens_of(path: &Path) -> Option<PathBuf> {
+    let (start, end) = path.file_name()?.to_str()?.rsplit_once("_10_")?;
+    Some(path.with_file_name(format!("{start}_00_{end}")))
+}
+
+/// Refuses an output that is the input, that has the extension of a camera file, or that is a recording with another
+/// name: a slip of the keyboard must not replace a recording. It also refuses a folder: the output cannot replace it.
 fn check_output(input: &Path, output: &Path) -> Result<()> {
     check_different_files(input, output)?;
     if output.is_dir() {
@@ -791,16 +827,25 @@ fn check_output(input: &Path, output: &Path) -> Result<()> {
             .any(|e| extension.eq_ignore_ascii_case(e))
     };
     // The output of a link is the file of the link.
-    if is_camera_file(output)
-        || output
-            .canonicalize()
-            .is_ok_and(|file| is_camera_file(&file))
-    {
+    let target = output.canonicalize().ok();
+    let paths = || std::iter::once(output).chain(target.as_deref());
+    if paths().any(is_camera_file) {
         return Err(format!(
             "the output {} has the extension of a camera file; give another output file",
             output.display()
         )
         .into());
+    }
+    // A file of the second lens has no trailer: the file of the first lens next to it tells what it is.
+    let files = paths().flat_map(|path| [Some(path.to_path_buf()), first_lens_of(path)]);
+    for file in files.flatten().filter(|_| output.exists()) {
+        if is_recording(&file)? {
+            return Err(format!(
+                "the output {} is a recording of the camera; give another output file",
+                output.display()
+            )
+            .into());
+        }
     }
     Ok(())
 }
@@ -1753,6 +1798,21 @@ fn encoder_command(
     command
 }
 
+/// Refuses two lens files with a different length. A range that ends before the shorter file is good: thus, the user can
+/// keep that part of a recording with an incomplete file. `start`: the time of the first frame of this part (s). `end`:
+/// the time of `--end`.
+fn check_lens_lengths(input: &Path, probe: &Probe, start: f64, end: Option<f64>) -> Result<()> {
+    // One frame before the last common frame: the range is then shorter than the video, and the sound is cut too.
+    let last = start + probe.frame_count.saturating_sub(2) as f64 / probe.fps;
+    match different_lengths(input, probe) {
+        Some(why) if end.is_none_or(|end| end >= last + 0.001) => Err(format!(
+            "{why}. For a video of the part that both have, use --end {last:.3}"
+        )
+        .into()),
+        _ => Ok(()),
+    }
+}
+
 fn video(
     inputs: &[PathBuf],
     output: &Path,
@@ -1793,6 +1853,12 @@ fn video(
     let second_lens = options.second_lens.as_deref();
     let (parts, recording) =
         open_recording(&options.ffprobe, inputs, second_lens, &recording_options)?;
+    let mut before = 0;
+    for part in &parts {
+        let start = before as f64 / part.probe.fps;
+        check_lens_lengths(&part.input, &part.probe, start, options.end)?;
+        before += part.frames;
+    }
     let mut probe = joined_probe(&parts);
     // The duration of the file comes from the same times.
     probe.duration_us = probe.duration_us.filter(|_| recording.file_times);
@@ -3039,6 +3105,7 @@ mod tests {
                 rate: "24/1".into(),
                 fps: 24.0,
                 frame_count: 80,
+                stream_frames: [80, 81],
                 colour_args: [
                     "-colorspace",
                     "bt709",
@@ -3233,8 +3300,13 @@ mod tests {
         };
         assert!(parse(&["--studio-encode", "--preset", "fast"]).is_ok());
         assert!(parse(&["--studio-encode=hevc_nvenc"]).is_ok());
-        // Without "=", the option does not take the next argument, for example the input file.
-        assert!(parse(&["--studio-encode", "libx265"]).is_err());
+        // Without "=", the option does not take the next argument: it is a file.
+        let cli = parse(&["--studio-encode", "hevc_nvenc"]).unwrap();
+        let Commands::Video { files, options } = cli.command else {
+            panic!("not the video command")
+        };
+        assert_eq!(options.studio_encode, Some(StudioEncoder::Libx265));
+        assert_eq!(files.len(), 3);
         let file_after = [
             "insta360-stitch",
             "video",
@@ -3606,6 +3678,24 @@ mod tests {
         assert!(parse(&["--start", "-1"]).is_err());
         assert!(parse(&["--end", "nan"]).is_err());
         assert!(parse(&["--start", "abc"]).is_err());
+    }
+
+    #[test]
+    fn the_options_of_a_video_can_stand_before_between_and_after_the_files() {
+        for args in [
+            &["--no-denoise", "a", "b", "c"][..],
+            &["a", "--no-denoise", "b", "c"],
+            &["a", "b", "--width", "256", "c"],
+            &["a", "--gpu", "off", "b", "--width", "256", "c"],
+            &["a", "b", "c", "--no-denoise"],
+        ] {
+            let cli = Cli::try_parse_from([&["insta360-stitch", "video"], args].concat());
+            let cli = cli.unwrap_or_else(|error| panic!("{args:?}: {error}"));
+            let Commands::Video { files, .. } = cli.command else {
+                panic!("not the video command")
+            };
+            assert_eq!(files, ["a", "b", "c"].map(PathBuf::from), "{args:?}");
+        }
     }
 
     #[test]

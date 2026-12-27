@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use insta360_stitch::{
-    read_trailer, Recording, RecordingOptions, RecordingPart, Stitcher, Trailer,
+    check_different_files, read_trailer, Recording, RecordingOptions, RecordingPart, Stitcher,
+    Trailer,
 };
 
 use crate::{program, Result};
@@ -88,7 +89,10 @@ pub struct Probe {
     /// The frame rate as ffprobe gives it (for example 60000/1001), and as a number.
     pub rate: String,
     pub fps: f64,
+    /// The frames that the two lens streams have.
     pub frame_count: usize,
+    /// The frames of each lens stream, in the order of `parse_probe`.
+    pub stream_frames: [usize; 2],
     /// The colour tags of the source, as ffmpeg options for the raw pipe input. A raw pipe does not keep them.
     pub colour_args: Vec<String>,
     /// The source is full range (pc), as all supported cameras except the X6 record.
@@ -139,6 +143,22 @@ pub fn same_pictures(parts: &[Part]) -> Result<()> {
         .into()),
         None => Ok(()),
     }
+}
+
+/// Tells that the two lens files of a recording have a different length: one is of another recording, or it is not
+/// complete. The files of a recording can differ by a frame, or by some lost frames. From half a second, it is not the
+/// same recording (the viewer has this limit for a small copy).
+pub fn different_lengths(input: &Path, probe: &Probe) -> Option<String> {
+    let second_lens = probe.second_lens.as_deref()?;
+    let [a, b] = probe.stream_frames;
+    (a.abs_diff(b) as f64 >= 0.5 * probe.fps).then(|| {
+        format!(
+            "the files of the two lenses do not have the same length: {} has {a} frames, {} has {b} frames. One of them \
+             is of another recording, or it is not complete",
+            input.display(),
+            second_lens.display()
+        )
+    })
 }
 
 /// The next file of a split recording, by the names of the camera: only the last number of the name changes.
@@ -217,6 +237,13 @@ pub fn probe(ffprobe: &str, input: &Path, second_lens: Option<&Path>) -> Result<
         None => None,
     };
     if let Some(file) = &second_file {
+        if check_different_files(input, file).is_err() {
+            return Err(format!(
+                "the file of the second lens is the input {}: give the file with the other lens",
+                input.display()
+            )
+            .into());
+        }
         let other = streams_of(ffprobe, file)?;
         text.push('\n');
         text.push_str(other.lines().find(is_stream).unwrap_or(""));
@@ -229,7 +256,7 @@ pub fn probe(ffprobe: &str, input: &Path, second_lens: Option<&Path>) -> Result<
                 file.display()
             )
             .into(),
-            None => error,
+            None => format!("{}: {error}", input.display()).into(),
         }
     })?;
     probe.second_lens = second_file;
@@ -341,10 +368,11 @@ pub fn parse_probe(text: &str) -> Result<Probe> {
         return Err(format!("invalid frame rate {rate}").into());
     }
     // The two streams can differ by a frame. The CLI stitches the frames that both streams have.
-    let frame_count = match (number(first, "nb_frames"), number(second, "nb_frames")) {
-        (Some(a), Some(b)) => a.min(b),
+    let stream_frames = match (number(first, "nb_frames"), number(second, "nb_frames")) {
+        (Some(a), Some(b)) => [a, b],
         _ => return Err("ffprobe gives no frame count for the lens streams".into()),
     };
+    let frame_count = stream_frames[0].min(stream_frames[1]);
     if frame_count == 0 {
         return Err("the lens streams have no frames".into());
     }
@@ -368,6 +396,7 @@ pub fn parse_probe(text: &str) -> Result<Probe> {
         rate,
         fps,
         frame_count,
+        stream_frames,
         colour_args,
         full_range: first.get("color_range") == Some(&"pc"),
         file_bitrate: 0,

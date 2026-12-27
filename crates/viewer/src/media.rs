@@ -181,7 +181,10 @@ impl Source {
             first: recording.first,
             fps,
         };
-        Ok((source, recording.notes))
+        let lengths = |part: &Part| different_lengths(&part.input, &part.probe);
+        let mut notes = recording.notes;
+        notes.extend(source.parts.iter().filter_map(lengths));
+        Ok((source, notes))
     }
 
     fn time_of(&self, n: usize) -> f64 {
@@ -414,6 +417,49 @@ mod tests {
         // One small copy is not there: no small copies.
         assert_eq!(small_copies_of(&parts), None);
         assert_eq!(small_copies_of(&[small]), None);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_short_file_of_the_second_lens_gives_the_common_frames_and_a_note() {
+        use crate::trailer;
+        let has = |tool| Command::new(tool).arg("-version").output().is_ok();
+        if !has("ffmpeg") || !has("ffprobe") {
+            return trailer::skipped("INSTA360_EXPECT_FFMPEG", "no ffmpeg");
+        }
+        let folder = std::env::temp_dir().join(format!("i360-lenses-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let lens = |name: &str, frames: &str| {
+            let file = folder.join(name);
+            let status = Command::new("ffmpeg")
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+                .args(["testsrc=size=64x64:rate=30", "-frames:v", frames])
+                .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-f", "mp4"])
+                .arg(&file)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            file
+        };
+        let first = lens("VID_20260101_120000_00_001.insv", "30");
+        lens("VID_20260101_120000_10_001.insv", "15");
+        let mut bytes = std::fs::read(&first).unwrap();
+        let imu = trailer::imu_samples(3000, 1000, [-4096, 0, 0], 1_000_000);
+        bytes.extend(trailer::trailer(&[
+            trailer::record(0x300, &imu),
+            trailer::metadata(&[
+                trailer::field_bytes(5, trailer::OFFSET.as_bytes()),
+                trailer::field_varint(24, 2_000_000),
+            ]),
+        ]));
+        std::fs::write(&first, bytes).unwrap();
+        let video = Video::open(&first).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(video.end, 14.0 / 30.0);
+        let notes = video.notes.join("\n");
+        assert!(
+            notes.contains("30 frames") && notes.contains("15 frames"),
+            "{notes}"
+        );
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
