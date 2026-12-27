@@ -662,6 +662,24 @@ def test_each_option_of_a_video_changes_the_frames():
         assert len(out) == len(usual) and out != usual, (recording_options, options)
 
 
+def test_each_option_of_a_bullet_time_recording_does_its_work():
+    picture = video_frame(64, 0)
+
+    def stitched(**options):
+        """The values of the recording, and its frame 120."""
+        recording = Recording([(VIDEO.with_name("synthetic_bullet_time.insv"), 240)], 30, **options)
+        frame = VideoStitcher(recording, 64, gpu="off").frame(120 - recording.first, picture)
+        return (recording.first, recording.count, recording.to_end, recording.bullet_time_cut), frame
+
+    cut, usual = stitched()
+    assert cut == (65, 138, False, (65, 202))
+    # Without the cut, frame 120 is the same.
+    assert stitched(camera_trim=False) == ((0, 240, True, None), usual)
+    for options in ({"rolling_shutter": False}, {"bullet_time_view": True}):
+        values, frame = stitched(**options)
+        assert values == cut and frame != usual, options
+
+
 @each_camera
 def test_stitches_a_video_of_each_camera(tmp_path, name, lens_type):
     path = write_camera(tmp_path, name, lens_type)

@@ -1554,6 +1554,75 @@ mod tests {
         unsafe { i360_free(file) };
     }
 
+    #[test]
+    fn each_option_of_a_bullet_time_recording_and_the_small_copy_work_through_the_c_api() {
+        let path = c(&FIXTURE.replace("synthetic_x5.insp", "synthetic_bullet_time.insv"));
+        let part = I360RecordingPart {
+            path: path.as_ptr(),
+            frame_count: 240,
+            second_lens: std::ptr::null(),
+        };
+        let none = std::ptr::null_mut();
+        // The first 7 values of the recording, and its frame 120.
+        let stitched = |rolling_shutter, camera_trim, bullet_time_view, small_copy| unsafe {
+            let options = I360RecordingOptions {
+                stabilization: std::ptr::null(),
+                start: f64::NAN,
+                end: f64::NAN,
+                rolling_shutter,
+                camera_trim,
+                bullet_time_view,
+            };
+            let mut recording = std::ptr::null_mut();
+            let code = i360_recording_open(&part, 1, 30.0, &options, &mut recording, none);
+            assert_eq!(code, I360_OK);
+            let mut info = [0; 7];
+            i360_recording_info(recording, info.as_mut_ptr(), 7);
+            let options = I360VideoOptions {
+                seam_model: std::ptr::null(),
+                width: -1,
+                scaled_lens_size: -1,
+                small_copy,
+                ten_bits: false,
+                seam_flow: false,
+                color_fusion: false,
+                seam_mix: false,
+            };
+            let mut video = std::ptr::null_mut();
+            let code = i360_video_new(recording, 64, &options, &mut video, none);
+            assert_eq!(code, I360_OK);
+            let picture: Vec<u8> = (0..64 * 128 * 3 / 2).map(|k| (k % 64 * 3) as u8).collect();
+            let (data, len) = (picture.as_ptr(), picture.len());
+            let mut out = std::mem::MaybeUninit::<I360Buffer>::uninit();
+            let code = i360_video_frame(video, 120 - info[1], data, len, out.as_mut_ptr(), none);
+            assert_eq!(code, I360_OK);
+            let out = out.assume_init();
+            let frame = std::slice::from_raw_parts(out.data, out.len).to_vec();
+            i360_buffer_free(out);
+            i360_video_free(video);
+            i360_recording_free(recording);
+            (info, frame)
+        };
+        let (info, usual) = stitched(true, true, false, false);
+        assert_eq!(info, [240, 65, 138, 1, 0, 65, 202]);
+        // Without the cut, frame 120 is the same.
+        let (all, same) = stitched(true, false, false, false);
+        assert_eq!(all, [240, 0, 240, 1, 1, -1, -1]);
+        assert!(same == usual, "camera_trim");
+        for (rolling_shutter, bullet_time_view, small_copy) in [
+            (false, false, false),
+            (true, true, false),
+            (true, false, true),
+        ] {
+            let (same, frame) = stitched(rolling_shutter, true, bullet_time_view, small_copy);
+            assert_eq!(same, info);
+            assert!(
+                frame != usual,
+                "{rolling_shutter} {bullet_time_view} {small_copy}"
+            );
+        }
+    }
+
     /// A failed open writes NULL: the caller must never see an old or random pointer as a file.
     #[test]
     fn failed_open_writes_null() {

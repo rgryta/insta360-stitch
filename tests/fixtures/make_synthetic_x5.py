@@ -4,6 +4,7 @@ synthetic_iso400.insp: the same file with ExtraMetadata field 109 (its field 3 i
 synthetic_marks.insp: the same file as a TimeShift recording with two highlight marks, a GPS track and the flag for
 the fringe filter, and synthetic_video.insv: the same file with the motion data of a camera that turns, for 0.3 s from its
 first frame at 1 s. The test `the_frames_of_the_bindings_are_those_of_the_library` makes synthetic_video.yuv from it.
+synthetic_bullet_time.insv is a Bullet Time clip of 8 s: the camera turns about the vertical axis, 360 degrees each second.
 
 It contains no image or motion data from a camera. The calibration string is from a real X5. Run it with: uv run --no-project --with pillow python make_synthetic_x5.py
 """
@@ -28,6 +29,8 @@ def varint(value):
 def field(number, value):
     if isinstance(value, bytes):
         return varint(number * 8 + 2) + varint(len(value)) + value
+    if isinstance(value, float):
+        return varint(number * 8 + 1) + struct.pack("<d", value)
     return varint(number * 8) + varint(value)
 
 
@@ -76,4 +79,11 @@ write(
     "synthetic_video.insv",
     field(24, 1_000_000),
     imu=b"".join(struct.pack("<Q6H", 1_000_000 + i * 1000, *sample) for i, sample in enumerate(turning)),
+)
+# Field 25: the sensor reads its rows in 20 ms. Field 26: Bullet Time. 50 motion samples each second keep the file small.
+spinning = (32768, 32768, 32768 - 1024, 32768, 32768, 32768 + 5900)
+write(
+    "synthetic_bullet_time.insv",
+    field(24, 1_000_000) + field(25, 20.0) + field(26, field(1, 1)),
+    imu=b"".join(struct.pack("<Q6H", 1_000_000 + i * 20_000, *spinning) for i in range(400)),
 )
