@@ -61,6 +61,28 @@ class JavaApiTest {
     }
 
     @Test
+    void recordingBracketAndFringeFilter() throws Exception {
+        String marks = TestSupport_jvmAndroidKt.tempFile("VID_1.insv", FixturesKt.getSYNTHETIC_MARKS());
+        try (Insta360File file = Insta360File.open(marks)) {
+            assertTrue(file.isTimeShift());
+            assertEquals(java.util.List.of(500.0, 3033.333), file.getHighlightsMs());
+            assertEquals(1_787_280_787_000L, file.gpsTrack().get(0).timeMs());
+            assertNotNull(file.gpx());
+            byte[][] photos = new byte[3][128 * 64 * 3];
+            for (int i = 0; i < 3; i++) java.util.Arrays.fill(photos[i], (byte) (40 + i * 40));
+            var bracket = java.util.List.of(photos);
+            assertArrayEquals(file.stitchBracket(bracket, 128, 64), file.stitchBracketAsync(bracket, 128, 64).get());
+        }
+        byte[] frame = new byte[64 * 64 * 3 / 2];
+        try (Defringer filter = new Defringer(64, 64)) {
+            assertArrayEquals(filter.apply(frame), filter.applyAsync(frame).get());
+        }
+        try (Defringer filter = new Defringer(64, 64, true)) {
+            assertEquals(2 * frame.length, filter.getFrameBytes());
+        }
+    }
+
+    @Test
     void denoiserBlockingFuturesAndTryWithResources() throws Exception {
         byte[] frame = new byte[64 * 64 * 3 / 2];
         java.util.Arrays.fill(frame, (byte) 100);

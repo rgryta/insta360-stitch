@@ -22,6 +22,7 @@
 #define I360_PANIC 4
 
 typedef struct I360File I360File;
+typedef struct I360Defringer I360Defringer;
 
 /* Bytes that the library allocated. Free them with i360_buffer_free. */
 typedef struct I360Buffer {
@@ -55,6 +56,17 @@ int32_t i360_offset_state(const I360File *file);
 bool i360_is_pure_video(const I360File *file);
 /* True when Insta360 Studio denoises this video (not when the camera chip already filtered it in time). */
 bool i360_studio_denoises(const I360File *file);
+/* True when Insta360 Studio removes the purple fringes of this video: the camera asks for it. */
+bool i360_studio_defringes(const I360File *file);
+bool i360_is_time_shift(const I360File *file);
+bool i360_is_bullet_time(const I360File *file);
+/* These write at most len values to out and give the number of values. A NULL out only gives the number.
+ * The highlight marks are in ms from the first frame. A GPS point has 4 values: the UTC time in ms, the latitude, the
+ * longitude and the altitude in m. */
+size_t i360_highlights_ms(const I360File *file, double *out, size_t len);
+size_t i360_gps_track(const I360File *file, bool smooth, double *out, size_t len);
+/* Writes the text of a GPX file, to free with i360_string_free, or NULL for a file without GPS data. */
+int32_t i360_gpx(const I360File *file, bool smooth, char **out, char **error);
 /* The ISO that was set by hand, or 0 for auto exposure. */
 uint32_t i360_iso(const I360File *file);
 bool i360_preview_size(const I360File *file, uint32_t *width, uint32_t *height);
@@ -65,6 +77,9 @@ int32_t i360_preview(const I360File *file, I360Buffer *out, char **error);
 int32_t i360_stitch_into(const I360File *file, const uint8_t *raw, size_t raw_len, int32_t width, int32_t height,
                          int32_t channels, int32_t first_row, int32_t rows, uint8_t *out, size_t out_len,
                          char **error);
+/* Merges the count photos of an HDR bracket (RGB) and stitches the result. */
+int32_t i360_stitch_bracket(const I360File *file, const uint8_t *const *raws, const size_t *raw_lens, int32_t count,
+                            int32_t width, int32_t height, I360Buffer *out, char **error);
 /* width -1 is the default width (2 * lens_width). */
 int32_t i360_video_maps(const I360File *file, int32_t lens_width, int32_t lens_height, int32_t width,
                         I360VideoMaps *out, char **error);
@@ -72,6 +87,13 @@ int32_t i360_add_spherical_metadata(const char *input, const char *output, char 
 bool i360_camera_utc_offset_minutes(const char *local_time, int64_t utc_unix_seconds, int32_t *minutes);
 /* Do not free this string. */
 const char *i360_ffmpeg_filter(void);
+
+/* The filter for the purple fringes of a video (planar YUV 4:2:0). After a failure, *out is NULL. */
+int32_t i360_defringer_new(int32_t width, int32_t height, bool ten_bits, I360Defringer **out, char **error);
+/* Filters the next frame in its buffer. */
+int32_t i360_defringer_apply(const I360Defringer *filter, uint8_t *frame, size_t len, char **error);
+/* Free a filter one time, after all other calls on it are complete. */
+void i360_defringer_free(I360Defringer *filter);
 
 void i360_string_free(char *value);
 void i360_buffer_free(I360Buffer buffer);

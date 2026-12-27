@@ -381,6 +381,9 @@ impl Defringer {
                 "the fringe filter needs an even frame size, not {width} x {height}"
             ));
         }
+        if width.max(height) > crate::MAX_VIDEO_WIDTH {
+            return invalid(format!("a frame of {width} x {height} is too large"));
+        }
         let weights = WEIGHTS.as_chunks::<4>().0;
         Ok(Defringer {
             width,
@@ -671,6 +674,7 @@ mod tests {
     fn a_wrong_size_gives_an_error() {
         assert!(Defringer::new(0, 0).is_err());
         assert!(Defringer::new(641, 320).is_err());
+        assert!(Defringer::new(usize::MAX - 1, 320).is_err());
         assert!(Defringer::new(640, 320)
             .unwrap()
             .apply(&mut [0; 9])

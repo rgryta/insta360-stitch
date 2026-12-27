@@ -54,7 +54,7 @@ have it, and Windows on ARM needs clang.
 
 `Defringer` removes the purple fringes from the frames of a stitched video, in place: `Defringer::new(width, height)`,
 then `apply(frame)` for each frame in order, after the denoise. `Trailer::studio_defringes` tells whether the camera asks
-for it. For frames with 10 bits, call `with_ten_bits`. The packages for Node.js, Python, Kotlin and Java do not have it.
+for it. For frames with 10 bits, call `with_ten_bits`. All packages have it, also the iOS library.
 
 The main entry points: `read_trailer` reads the trailer from a seekable source, and `Stitcher::new` makes the stitcher.
 Then use `Stitcher::photo`, `photo_into` or `photo_bands` for a photo, `Stitcher::frame_stitcher` for a stabilized
@@ -85,9 +85,10 @@ Java do not have it.
 `video_key_samples` gives the numbers of the key frames of a video track. A decoder gives such a frame faster than the
 other frames: use it for a fast picture while a user moves along the timeline.
 
-`read_preview` and `preview_rgb` give the camera preview. The Rust library also has functions that the packages do not
-have: the merge of an HDR bracket (`merge_bracket`, and `merge_bracket_owned`, which needs less memory) and the GPS
-track (`gps_track`, `gpx`). See the API documentation on docs.rs. It shows only the default features. `cargo doc --open`
+`read_preview` and `preview_rgb` give the camera preview. `Stitcher::photo_of_bracket` merges the photos of an HDR
+bracket and stitches the result (`merge_bracket` and `merge_bracket_owned` only merge them). `Trailer::gps_track` and
+`Trailer::gpx` give the GPS track, and `Trailer::highlights_ms` gives the highlight marks. All packages have these
+functions. See the API documentation on docs.rs. It shows only the default features. `cargo doc --open`
 in your project also shows the parts of `gpu`, `wind-filter` and `seam-model`, if your project uses these features.
 
 ## Node.js
@@ -135,6 +136,43 @@ To make it larger, set `UV_THREADPOOL_SIZE`.
 The package needs Node.js 18 or later. Other members of `Insta360File`: `localTime`, `offsetState`, `isPureVideo` and
 `iso`. `videoMaps` has an optional third argument, the output width (a multiple of 4, at most 16384). The module also
 has `cameraUtcOffsetMinutes(localTime, utcUnixSeconds)`. A `Denoiser` has `frameBytes`, the size of one frame.
+
+### The data of a recording
+
+```js
+file.isTimeShift; // true for a TimeShift (hyperlapse) recording
+file.isBulletTime;
+file.highlightsMs; // The highlight marks, in ms from the first frame: [500, 3033.333]
+file.gpsTrack(); // [{ timeMs, latitude, longitude, altitude }, ...]: one point for each second, empty without GPS data
+await writeFile('track.gpx', file.gpx()); // null without GPS data
+```
+
+`timeMs` is the UTC time in ms from 1970-01-01. The positions are smooth, as in the GPX file of Insta360 Studio. For the
+positions as the camera recorded them, use `gpsTrack(false)` and `gpx(false)`.
+
+### HDR bracket
+
+`stitchBracket` merges the photos of an HDR bracket (3 or more exposures) and stitches the result, as Insta360 Studio.
+Give the decoded RGB pixels (3 channels) of all the photos, in any order. Use the file of the first photo: the output has
+its level. A bracket of 2 photos gives the "unsupported" error.
+
+```js
+const file = await Insta360File.open(paths[0]);
+const raws = await Promise.all(paths.map((path) => sharp(path).removeAlpha().raw().toBuffer()));
+const stitched = await file.stitchBracket(raws, width, height);
+```
+
+### Purple fringes
+
+`Defringer` removes the purple fringes at bright edges from the frames of a stitched video. Use it after the denoise when
+`file.studioDefringes` is `true`: then Insta360 Studio does it too. The frames are as for the `Denoiser`, and each call
+gives the frame that you pushed. The input does not change. For frames with 10 bits (`yuv420p10le`), set the third argument to `true`.
+
+```js
+const defringer = new Defringer(7680, 3840);
+for (const frame of frames) encode(await defringer.apply(frame));
+defringer.close();
+```
 
 ### Denoise
 
@@ -218,6 +256,43 @@ Other members of `Insta360File`: `preview()` and `preview_size` (the small previ
 `x1`, `y1` and `mask`; give the planes to ffmpeg with `FFMPEG_FILTER`. Its arguments are the size of the lens
 streams in the file: do not scale the streams before the filter. The module also has
 `camera_utc_offset_minutes(local_time, utc_unix_seconds)`. A `Denoiser` has `frame_bytes`, the size of one frame.
+
+### The data of a recording
+
+```python
+file.is_time_shift  # True for a TimeShift (hyperlapse) recording
+file.is_bullet_time
+file.highlights_ms  # The highlight marks, in ms from the first frame: [500.0, 3033.333]
+file.gps_track()  # [(time_ms, latitude, longitude, altitude), ...]: one point for each second, empty without GPS data
+file.gpx()  # The text of a GPX file, or None without GPS data
+```
+
+`time_ms` is the UTC time in ms from 1970-01-01. The positions are smooth, as in the GPX file of Insta360 Studio. For the
+positions as the camera recorded them, use `gps_track(smooth=False)` and `gpx(smooth=False)`.
+
+### HDR bracket
+
+`stitch_bracket` merges the photos of an HDR bracket (3 or more exposures) and stitches the result, as Insta360 Studio.
+Give the decoded RGB pixels (3 channels) of all the photos, in any order. Use the file of the first photo: the output has
+its level. A bracket of 2 photos gives the "unsupported" error. `stitch_bracket_async` is the async form.
+
+```python
+file = Insta360File(paths[0])
+stitched = file.stitch_bracket([np.asarray(Image.open(path)) for path in paths], width, height)
+```
+
+### Purple fringes
+
+`Defringer` removes the purple fringes at bright edges from the frames of a stitched video. Use it after the denoise when
+`file.studio_defringes` is `True`: then Insta360 Studio does it too. The frames are as for the `Denoiser`, and each call
+gives the frame that you pushed. The input does not change. For frames with 10 bits (`yuv420p10le`), use `ten_bits=True`. `apply_async` is
+the async form.
+
+```python
+defringer = Defringer(7680, 3840)
+for frame in frames:
+    encode(defringer.apply(frame))
+```
 
 ### Denoise
 
@@ -378,6 +453,42 @@ also has `cameraUtcOffsetMinutes(localTime, utcUnixSeconds)`. `Insta360Unsupport
 reason. `photoGpu`, `photoGpuReason` and `denoiseSettings` are only on the JVM and Android, thus common
 (multiplatform) code cannot use them.
 
+### The data of a recording
+
+These members and the two parts below are on iOS too.
+
+```kotlin
+file.isTimeShift // true for a TimeShift (hyperlapse) recording
+file.isBulletTime
+file.highlightsMs // The highlight marks, in ms from the first frame: [500.0, 3033.333]
+file.gpsTrack() // GpsPoint(timeMs, latitude, longitude, altitude): one point for each second, empty without GPS data
+file.gpx() // The text of a GPX file, or null without GPS data
+```
+
+`timeMs` is the UTC time in ms from 1970-01-01. The positions are smooth, as in the GPX file of Insta360 Studio. For the
+positions as the camera recorded them, use `gpsTrack(false)` and `gpx(false)`.
+
+### HDR bracket
+
+`stitchBracket` merges the photos of an HDR bracket (3 or more exposures) and stitches the result, as Insta360 Studio.
+Give the decoded RGB pixels (3 channels) of all the photos, in any order. Use the file of the first photo: the output has
+its level. A bracket of 2 photos gives `Insta360UnsupportedException`. The photos stay on the Java heap during the call,
+and the merge copies them into native memory.
+
+```kotlin
+val stitched = file.stitchBracket(listOf(normal, dark, bright), width, height)
+```
+
+### Purple fringes
+
+`Defringer` removes the purple fringes at bright edges from the frames of a stitched video. Use it after the denoise when
+`file.studioDefringes` is `true`: then Insta360 Studio does it too. The frames are as for the `Denoiser`, and each call
+gives the frame that you pushed. The input does not change. For frames with 10 bits (`yuv420p10le`), set the third argument to `true`.
+
+```kotlin
+Defringer(7680, 3840).use { defringer -> for (frame in frames) encode(defringer.apply(frame)) }
+```
+
 The jar needs Java 21 or later. The Android library needs Android 16 (API level 36) or later. Its native libraries
 are for arm64-v8a and x86_64, aligned to 16 KB pages.
 
@@ -423,6 +534,9 @@ try (Denoiser denoiser = new Denoiser(7680, 3840)) { // push and finish throw IO
     for (byte[] last = denoiser.finish(); last != null; last = denoiser.finish()) encode(last);
 }
 ```
+
+`stitchBracket` and `Defringer.apply` block, and `stitchBracketAsync` and `applyAsync` give a
+`CompletableFuture<byte[]>`. `GpsPoint` is a Java record.
 
 The jar contains the native library for each desktop platform. At the first use, the library copies it to the
 temporary folder (`java.io.tmpdir`) and loads it. Java 24 and later show a warning for this. To stop the warning,

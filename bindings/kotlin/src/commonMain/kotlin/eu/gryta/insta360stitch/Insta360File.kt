@@ -40,6 +40,36 @@ expect class Insta360File : AutoCloseable {
      */
     val studioDenoises: Boolean
 
+    /** Is `true` when Insta360 Studio removes the purple fringes of this video: the camera asks for it. See [Defringer]. */
+    val studioDefringes: Boolean
+
+    /** Is `true` for a TimeShift (hyperlapse) recording. */
+    val isTimeShift: Boolean
+
+    /** Is `true` for a Bullet Time recording. */
+    val isBulletTime: Boolean
+
+    /** The highlight marks that the user set during the recording, in ms from the first frame. */
+    val highlightsMs: List<Double>
+
+    /**
+     * The GPS track of the recording, one point for each second. Empty if the file has no GPS data. [smooth] smooths
+     * the positions as Insta360 Studio.
+     */
+    fun gpsTrack(smooth: Boolean): List<GpsPoint>
+
+    /** [gpsTrack] with the smooth positions. */
+    fun gpsTrack(): List<GpsPoint>
+
+    /**
+     * The GPS track as the text of a GPX file, as "Export GPX file" of Insta360 Studio, or null if the file has no GPS
+     * data. [smooth] is as in [gpsTrack].
+     */
+    fun gpx(smooth: Boolean): String?
+
+    /** [gpx] with the smooth positions. */
+    fun gpx(): String?
+
     /** The ISO that was set by hand on the camera, or null for auto exposure (the camera does not write the ISO then). */
     val iso: Int?
 
@@ -71,6 +101,15 @@ expect class Insta360File : AutoCloseable {
      * The other arguments are the same as for [stitchPhoto].
      */
     suspend fun stitchPhotoBands(raw: ByteArray, width: Int, height: Int, channels: Int, rowsPerBand: Int, onBand: PhotoBandHandler)
+
+    /**
+     * Merges the photos of an HDR bracket (3 or more exposures) and stitches the result, as Insta360 Studio. Use the
+     * file of the first photo of the bracket: the output has the level of that photo.
+     * [exposures] has the decoded RGB pixels (3 channels) of each photo, in any order. The output has the size of one
+     * photo.
+     * @throws Insta360UnsupportedException for a bracket of 2 photos.
+     */
+    suspend fun stitchBracket(exposures: List<ByteArray>, width: Int, height: Int): ByteArray
 
     /**
      * Makes the remap planes for a .insv file with lens streams of [lensWidth] x [lensHeight].

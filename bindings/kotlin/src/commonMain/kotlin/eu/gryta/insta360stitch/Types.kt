@@ -14,6 +14,21 @@ expect class Size(width: Int, height: Int) {
     val height: Int
 }
 
+/**
+ * A point of the GPS track. [timeMs] is the UTC time in ms from 1970-01-01. [latitude] (+ north) and [longitude]
+ * (+ east) are in degrees, [altitude] is in metres.
+ */
+expect class GpsPoint(timeMs: Long, latitude: Double, longitude: Double, altitude: Double) {
+    val timeMs: Long
+    val latitude: Double
+    val longitude: Double
+    val altitude: Double
+}
+
+/** The points of the flat array of the bridge: 4 values for each point. */
+internal fun gpsPoints(values: DoubleArray): List<GpsPoint> =
+    values.asList().chunked(4) { (time, latitude, longitude, altitude) -> GpsPoint(time.toLong(), latitude, longitude, altitude) }
+
 /** The preview that the camera stitched. [rgb] is packed RGB. `equals` compares the array by identity. */
 expect class PreviewImage(width: Int, height: Int, rgb: ByteArray) {
     val width: Int
