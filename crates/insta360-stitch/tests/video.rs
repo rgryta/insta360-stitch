@@ -1293,3 +1293,233 @@ fn a_recording_refuses_wrong_arguments() {
         "{error}"
     );
 }
+
+/// The number of frames of the videos below.
+const VIDEO: usize = 6;
+
+/// A stitcher with the Studio blend, `count` frames with a moving texture, and a rotation for each of them.
+fn moving_video(ten_bits: bool, count: usize) -> (FrameStitcher, Vec<Vec<u8>>, Vec<FrameRotation>) {
+    let size = 256;
+    let frames = stitcher().frame_stitcher(size, None).unwrap();
+    let frames = match ten_bits {
+        true => frames.with_ten_bits(),
+        false => frames,
+    };
+    let sample = |n: usize, k: usize| {
+        let (x, y) = ((k % size) as f64, (k / size) as f64);
+        let lens = if y < size as f64 { 0.0 } else { 9.0 };
+        118.0 + lens + 90.0 * smooth_wave(x + 3.0 * n as f64, y)
+    };
+    let pictures = (0..count).map(|n| {
+        let values = (0..3 * size * size).map(|k| match k < 2 * size * size {
+            true => sample(n, k),
+            false => 120.0 + (k % 11 + n) as f64,
+        });
+        match ten_bits {
+            true => values
+                .flat_map(|v| ((v * 4.0) as u16).to_le_bytes())
+                .collect(),
+            false => values.map(|v| v as u8).collect(),
+        }
+    });
+    let pictures = pictures.collect();
+    let turn = |n: usize| insta360_stitch::math::axis_rotation('z', 2.0 * n as f64);
+    let rotations = (0..count).map(|n| FrameRotation::fixed(turn(n))).collect();
+    (frames, pictures, rotations)
+}
+
+fn smooth_wave(x: f64, y: f64) -> f64 {
+    (x * 0.21 + y * 0.13).sin()
+}
+
+/// The pictures of the sequence from frame `first`, from the functions for one frame: the seam flow of frame t is the
+/// mean of the frames t - 2 to t + 2, and the colour fusion goes from frame to frame.
+fn expected(
+    frames: &FrameStitcher,
+    pictures: &[Vec<u8>],
+    rotations: &[FrameRotation],
+    range: std::ops::Range<usize>,
+    (seam_flow, color_fusion): (bool, bool),
+) -> Vec<Vec<u8>> {
+    // A flow takes a second in a debug build. That of a frame with 10 bits is the same: it uses the upper 8 bits.
+    static FLOWS: std::sync::OnceLock<Vec<FrameFlow>> = std::sync::OnceLock::new();
+    let flows = FLOWS.get_or_init(|| {
+        let (frames, pictures, _) = moving_video(false, VIDEO);
+        let flow = |picture: &Vec<u8>| frames.frame_flow(picture).unwrap().unwrap();
+        pictures.iter().map(flow).collect()
+    });
+    let mut history = FusionHistory::default();
+    let mut stitch = |n: usize| {
+        let near = n.saturating_sub(2).max(range.start)..(n + 3).min(range.end);
+        let near: Vec<&FrameFlow> = flows[near].iter().collect();
+        let flow = seam_flow.then(|| FrameFlow::mean(&near));
+        let fusion = color_fusion.then(|| {
+            let fusion = frames.frame_fusion_after(&pictures[n], &mut history);
+            fusion.unwrap()
+        });
+        let mut out = vec![0; frames.output_frame_bytes()];
+        let (rotation, picture) = (&rotations[n], &pictures[n]);
+        frames
+            .stitch_yuv420_full(rotation, flow.as_ref(), fusion.as_ref(), picture, &mut out)
+            .unwrap();
+        out
+    };
+    range.clone().map(&mut stitch).collect()
+}
+
+fn on_processor() -> VideoStitcherOptions {
+    VideoStitcherOptions {
+        gpu: GpuMode::Off,
+        ..Default::default()
+    }
+}
+
+/// Pushes the pictures from frame `first` and takes all the outputs.
+fn sequence(video: &mut VideoStitcher, pictures: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    for picture in pictures {
+        out.extend(video.push(picture.clone()).unwrap());
+    }
+    while let Some(last) = video.finish().unwrap() {
+        out.push(last);
+    }
+    out
+}
+
+#[test]
+fn a_video_stitcher_gives_each_frame_with_the_flow_of_5_frames_and_the_fusion_of_the_frames_before()
+{
+    let (frames, pictures, rotations) = moving_video(false, VIDEO);
+    let all = expected(&frames, &pictures, &rotations, 0..VIDEO, (true, true));
+    let mut video = VideoStitcher::new(frames, rotations.clone(), &on_processor());
+    assert_eq!((video.gpu(), video.gpu_reason().is_some()), (None, true));
+    // Frame t needs the frames to t + 2.
+    for (n, picture) in pictures.iter().enumerate() {
+        let out = video.push(picture.clone()).unwrap();
+        assert!(
+            out.as_ref() == n.checked_sub(2).map(|n| &all[n]),
+            "frame {n}"
+        );
+    }
+    for want in &all[VIDEO - 2..] {
+        assert!(video.finish().unwrap().as_ref() == Some(want));
+    }
+    assert!(video.finish().unwrap().is_none());
+    // A video that is shorter than the 5 frames.
+    for count in 0..3 {
+        video.seek(0);
+        let want = expected(
+            video.frames(),
+            &pictures,
+            &rotations,
+            0..count,
+            (true, true),
+        );
+        assert!(
+            sequence(&mut video, &pictures[..count]) == want,
+            "{count} frames"
+        );
+    }
+}
+
+#[test]
+fn a_video_stitcher_without_a_part_or_with_ten_bits_gives_the_frames_of_that_stitch() {
+    for (ten_bits, seam_flow, color_fusion) in [
+        (false, false, true),
+        (false, false, false),
+        (true, true, false),
+    ] {
+        let (frames, pictures, rotations) = moving_video(ten_bits, 3);
+        let parts = (seam_flow, color_fusion);
+        let want = expected(&frames, &pictures, &rotations, 0..3, parts);
+        let options = VideoStitcherOptions {
+            seam_flow,
+            color_fusion,
+            ..on_processor()
+        };
+        let mut video = VideoStitcher::new(frames, rotations, &options);
+        assert!(sequence(&mut video, &pictures) == want);
+        // Without the seam flow, a frame does not wait for the frames after it.
+        if !seam_flow {
+            video.seek(0);
+            assert!(video.push(pictures[0].clone()).unwrap().is_some());
+        }
+    }
+}
+
+#[test]
+fn a_jump_gives_one_frame_at_once_and_does_not_change_the_sequence() {
+    let (frames, pictures, rotations) = moving_video(false, VIDEO);
+    let want = |range| expected(&frames, &pictures, &rotations, range, (true, true));
+    let (from_0, from_3, alone) = (want(0..4), want(3..VIDEO), want(5..6));
+    let mut video = VideoStitcher::new(frames, rotations.clone(), &on_processor());
+    let mut out = Vec::new();
+    for picture in &pictures[..3] {
+        out.extend(video.push(picture.clone()).unwrap());
+    }
+    assert!(video.frame(5, &pictures[5]).unwrap() == alone[0]);
+    out.extend(sequence(&mut video, &pictures[3..4]));
+    assert!(out == from_0);
+    // A new start does not know the frames before it, also when the sequence before it did not end.
+    video.seek(0);
+    video.push(pictures[0].clone()).unwrap();
+    video.seek(3);
+    assert!(sequence(&mut video, &pictures[3..]) == from_3);
+}
+
+#[test]
+fn a_video_stitcher_refuses_wrong_frames_and_goes_on() {
+    let (frames, pictures, rotations) = moving_video(false, 3);
+    let all = expected(&frames, &pictures, &rotations, 0..3, (true, true));
+    let mut video = VideoStitcher::new(frames, rotations, &on_processor());
+    let refused = |result: Result<Option<Vec<u8>>>, text: &str| match result {
+        Err(Error::InvalidArgument(why)) => assert!(why.contains(text), "{why}"),
+        other => panic!("{:?}", other.map(|out| out.map(|out| out.len()))),
+    };
+    let mut out = Vec::new();
+    for picture in &pictures {
+        refused(video.push(Vec::new()), "input bytes");
+        refused(video.frame(0, &picture[1..]).map(Some), "input bytes");
+        refused(video.frame(3, picture).map(Some), "3 frames");
+        out.extend(video.push(picture.clone()).unwrap());
+    }
+    refused(video.push(pictures[0].clone()), "3 frames");
+    out.extend(sequence(&mut video, &[]));
+    assert!(out == all);
+    refused(video.push(pictures[0].clone()), "seek");
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+fn a_video_stitcher_on_the_gpu_gives_the_frames_in_order_also_with_a_jump() {
+    let (frames, pictures, rotations) = moving_video(false, VIDEO);
+    let want = |range| expected(&frames, &pictures, &rotations, range, (true, true));
+    let (all, alone) = (want(0..5), want(5..6));
+    let mut video = VideoStitcher::new(frames, rotations, &VideoStitcherOptions::default());
+    if video.gpu().is_none() {
+        return skipped("INSTA360_EXPECT_REAL_GPU", video.gpu_reason().unwrap());
+    }
+    // The rounding of a GPU is different: at most 1 level, in few bytes.
+    let near = |a: &[u8], b: &[u8]| {
+        let far = a.iter().zip(b).filter(|(a, b)| a.abs_diff(**b) > 1).count();
+        a.len() == b.len() && far * 1000 < a.len()
+    };
+    assert!(!near(&all[1], &all[2]));
+    for jump in [false, true] {
+        video.seek(0);
+        let mut out = Vec::new();
+        for picture in &pictures[..3] {
+            out.extend(video.push(picture.clone()).unwrap());
+        }
+        // Frame 0 is on the GPU now.
+        if jump {
+            assert!(near(&video.frame(5, &pictures[5]).unwrap(), &alone[0]));
+        }
+        out.extend(sequence(&mut video, &pictures[3..5]));
+        assert_eq!(out.len(), 5);
+        assert!(
+            out.iter().zip(&all).all(|(a, b)| near(a, b)),
+            "jump: {jump}"
+        );
+    }
+}

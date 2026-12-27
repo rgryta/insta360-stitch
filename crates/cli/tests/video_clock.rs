@@ -769,3 +769,72 @@ fn files_that_are_not_the_parts_of_one_recording_are_refused_and_a_part_names_th
     assert!(text.contains(&path(&second)), "{text}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn the_video_stitcher_of_the_library_gives_the_frames_of_the_program() {
+    use insta360_stitch::{read_trailer, GpuMode, Recording, RecordingOptions, RecordingPart};
+    use insta360_stitch::{VideoStitcher, VideoStitcherOptions};
+    if no_ffmpeg() {
+        return;
+    }
+    // The sensor reads its rows in 20 ms: each lens has more rotations for a frame.
+    let sweep = [trailer::field_f64(25, 20.0)];
+    let encoder = ["libx264", "-qp", "0"];
+    let streams = ["setpts=N*1000,hue=h=20", "setpts=N*1000"];
+    let (dir, input) = recording_of(&encoder, "library", streams, |_| true, &sweep);
+    let raw = |file: &Path, options: &[&str], bytes: usize| -> Vec<Vec<u8>> {
+        let mut ffmpeg = Command::new("ffmpeg");
+        ffmpeg.args(["-v", "error", "-i"]).arg(file).args(options);
+        ffmpeg.args(["-f", "rawvideo", "-pix_fmt", "yuvj420p", "pipe:1"]);
+        let bytes_of_all = ffmpeg.output().unwrap().stdout;
+        bytes_of_all.chunks(bytes).map(<[u8]>::to_vec).collect()
+    };
+    let (run, _) = stitch_on(
+        "off",
+        &input,
+        &["--no-denoise", "--start", "0.2", "--end", "0.4"],
+    );
+    assert!(run.status.success());
+    let program = raw(
+        &input.with_file_name("out.mp4"),
+        &["-map", "0:v"],
+        OUT * 3 / 2,
+    );
+
+    let mut file = std::fs::File::open(&input).unwrap();
+    let part = RecordingPart {
+        name: "in.insv".into(),
+        trailer: read_trailer(&mut file).unwrap(),
+        file,
+        second_lens: None,
+        frame_count: FRAMES,
+    };
+    let range = RecordingOptions {
+        start: Some(0.2),
+        end: Some(0.4),
+        ..Default::default()
+    };
+    let recording = Recording::open(&mut [part], 30.0, &range).unwrap();
+    let options = VideoStitcherOptions {
+        gpu: GpuMode::Off,
+        ..Default::default()
+    };
+    let frames = recording.stitcher.frame_stitcher(SIZE, None).unwrap();
+    let mut video = VideoStitcher::new(frames, recording.rotations, &options);
+    let lenses = "[0:v:1][0:v:0]vstack,format=yuvj420p";
+    let pictures = raw(
+        &input,
+        &["-filter_complex", lenses],
+        video.frames().input_frame_bytes(),
+    );
+    let mut library = Vec::new();
+    for picture in &pictures[recording.first..][..program.len()] {
+        library.extend(video.push(picture.clone()).unwrap());
+    }
+    while let Some(last) = video.finish().unwrap() {
+        library.push(last);
+    }
+    assert_eq!((recording.first, library.len()), (6, 7));
+    assert!(library == program);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

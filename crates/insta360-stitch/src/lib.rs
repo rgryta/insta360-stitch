@@ -4,7 +4,8 @@
 //! The crate does not decode or encode images, and it does not run ffmpeg.
 //! It reads the trailer from a seekable source and stitches decoded pixels.
 //! For videos, [`FrameStitcher`] stitches decoded frames with a stabilization rotation for each frame
-//! ([`frame_orientations`]), and [`video_maps`] makes remap planes for an ffmpeg-only pipeline.
+//! ([`frame_orientations`]), [`VideoStitcher`] stitches a sequence of frames, and [`video_maps`] makes remap planes for
+//! an ffmpeg-only pipeline.
 //!
 //! ```no_run
 //! use insta360_stitch::{read_trailer, orientation, LensModel, stitch_photo, Image};
@@ -88,7 +89,9 @@ pub use trailer::{
 };
 #[cfg(feature = "gpu")]
 pub use video::GpuVideo;
-pub use video::{FrameFlow, FrameFusion, FrameRotation, FrameStitcher};
+pub use video::{
+    FrameFlow, FrameFusion, FrameRotation, FrameStitcher, VideoStitcher, VideoStitcherOptions,
+};
 #[cfg(feature = "seam-dump")]
 #[doc(hidden)]
 pub use video::{SeamDump, SeamDumpMasks};
