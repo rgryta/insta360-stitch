@@ -957,10 +957,12 @@ pub struct VideoStitcherOptions {
 /// The camera data of a video recording of one or more files: the frames that Insta360 Studio keeps, and the rotation
 /// of each one. Output frame n is at the time n / fps. A frame that the camera did not write repeats the frame before
 /// it, as the filter `fps` of ffmpeg does.
-#[napi]
+#[napi(custom_finalize)]
 pub struct Recording {
     stitcher: Arc<core::Stitcher>,
     rotations: Arc<[core::FrameRotation]>,
+    /// The memory of the rotations, for the garbage collector.
+    bytes: i64,
     /// The number of output frames of the whole recording.
     #[napi(readonly)]
     pub frame_count: u32,
@@ -984,6 +986,12 @@ pub struct Recording {
     /// What is not as usual with this recording, for the user.
     #[napi(readonly)]
     pub notes: Vec<String>,
+}
+
+impl ObjectFinalize for Recording {
+    fn finalize(self, mut env: Env) -> Result<()> {
+        env.adjust_external_memory(-self.bytes).map(drop)
+    }
 }
 
 #[napi]
@@ -1044,7 +1052,7 @@ pub struct OpenRecording {
 }
 
 impl Task for OpenRecording {
-    type Output = core::Recording;
+    type Output = Recording;
     type JsValue = Recording;
 
     fn compute(&mut self) -> Result<Self::Output> {
@@ -1064,27 +1072,36 @@ impl Task for OpenRecording {
                 core::RecordingPart::open(&part.path, second_lens, part.frame_count as usize)
             };
             let parts: core::Result<Vec<_>> = self.parts.iter().map(open).collect();
-            core::Recording::open(&mut parts.map_err(to_js)?, self.fps, &options).map_err(to_js)
+            let recording = core::Recording::open(&mut parts.map_err(to_js)?, self.fps, &options)
+                .map_err(to_js)?;
+            let bytes = |rotation: &core::FrameRotation| {
+                let rows = rotation.rows.iter().map(|rows| size_of_val(&rows[..]));
+                size_of_val(rotation) + rows.sum::<usize>()
+            };
+            let count = |frames: usize| frames as u32;
+            Ok(Recording {
+                frame_count: count(recording.frame_count),
+                part_frames: recording.part_frames.into_iter().map(count).collect(),
+                file_times: recording.file_times,
+                first: count(recording.first),
+                count: count(recording.rotations.len()),
+                to_end: recording.to_end,
+                bullet_time_cut: (recording.bullet_time_cut)
+                    .map(|(first, last)| (count(first), count(last))),
+                notes: recording.notes,
+                stitcher: Arc::new(recording.stitcher),
+                bytes: recording.rotations.iter().map(bytes).sum::<usize>() as i64,
+                rotations: recording.rotations.into(),
+            })
         })
     }
 
-    fn resolve(&mut self, env: Env, recording: Self::Output) -> Result<Self::JsValue> {
-        // An error in a Worker that ended, see `Native::new`: the rotations can have 90 MB for each hour.
+    fn resolve(&mut self, mut env: Env, recording: Self::Output) -> Result<Self::JsValue> {
+        // An error in a Worker that ended, see `Native::new`: the rotations can have 90 MB for each hour. Nothing slow
+        // comes after it: the Worker can end in that time.
         output_buffer(env, Vec::new())?;
-        let count = |frames: usize| frames as u32;
-        Ok(Recording {
-            frame_count: count(recording.frame_count),
-            part_frames: recording.part_frames.into_iter().map(count).collect(),
-            file_times: recording.file_times,
-            first: count(recording.first),
-            count: count(recording.rotations.len()),
-            to_end: recording.to_end,
-            bullet_time_cut: (recording.bullet_time_cut)
-                .map(|(first, last)| (count(first), count(last))),
-            notes: recording.notes,
-            stitcher: Arc::new(recording.stitcher),
-            rotations: recording.rotations.into(),
-        })
+        env.adjust_external_memory(recording.bytes)?;
+        Ok(recording)
     }
 }
 
@@ -1139,6 +1156,16 @@ impl Task for CreateVideoStitcher {
     }
 }
 
+/// The number of a frame from JS. A conversion to `u32` makes 0 of NaN and of 2^32.
+fn frame_number(n: f64) -> core::Result<usize> {
+    if n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&n) {
+        Ok(n as usize)
+    } else {
+        let reason = format!("{n} is not the number of a frame");
+        Err(core::Error::InvalidArgument(reason))
+    }
+}
+
 /// Stitches the frames of a video, from `Recording.videoStitcher`. Push the decoded frames in order and take the
 /// stitched frames in the same order. An input frame is planar YUV 4:2:0 in full range, with the two lens pictures
 /// stacked (lens 0 on top): the samples of Y, then U, then V. An output frame has the same form.
@@ -1157,16 +1184,6 @@ pub struct VideoStitcher {
     #[napi(readonly)]
     pub output_frame_bytes: u32,
     gpu: Option<String>,
-/// The number of a frame from JS. A conversion to `u32` makes 0 of NaN and of 2^32.
-fn frame_number(n: f64) -> core::Result<usize> {
-    if n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&n) {
-        Ok(n as usize)
-    } else {
-        let reason = format!("{n} is not the number of a frame");
-        Err(core::Error::InvalidArgument(reason))
-    }
-}
-
     gpu_reason: Option<String>,
 }
 

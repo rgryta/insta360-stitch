@@ -382,6 +382,16 @@ test('close frees the video stitcher, not during a call, and a later call is an 
   await assert.rejects(video.seek(0), /invalid argument: the video stitcher is closed/);
 });
 
+// The garbage collector starts by the memory that it knows, and the size of a class of napi-rs is not in it.
+test('the garbage collector knows the size of a recording', async () => {
+  const recordings = [];
+  for (let i = 0; i < 30; i++) {
+    recordings.push(new WeakRef(await Recording.open([{ path: videoFixture('synthetic_video.insv'), frameCount: 100_000 }], 10)));
+  }
+  const left = recordings.filter((recording) => recording.deref()).length;
+  assert.ok(left < 20, `${left} of 30 recordings are left`);
+});
+
 test('joins the parts of a recording, and refuses wrong files and options', async () => {
   const part = (start) => ({ path: syntheticX5(field(24, start), 'VID_1.insv', undefined, start), frameCount: 3 });
   const [first, second] = [part(1_000_000), part(1_300_000)];
@@ -395,6 +405,9 @@ test('joins the parts of a recording, and refuses wrong files and options', asyn
   await assert.rejects(Recording.open([{ path: videoFixture('synthetic_video.yuv'), frameCount: 3 }], 10), /unsupported: .*synthetic_video/);
   await assert.rejects(Recording.open([], 10), /invalid argument/);
   await assert.rejects(openVideo({ stabilization: 'on' }), /invalid argument: stabilization/);
+  await assert.rejects(openVideo({ start: NaN }), /invalid argument: a time of the range is not a number$/);
+  await assert.rejects(openVideo({ end: NaN }), /invalid argument/);
+  assert.equal((await openVideo({ end: Infinity })).count, 3);
   await assert.rejects(openVideo({ bulletTimeView: true }), /invalid argument: .*Bullet Time/);
   await assert.rejects(joined.videoStitcher(64, { seamMix: true }), /invalid argument: .*seam model/);
   await assert.rejects(joined.videoStitcher(64, { seamModel: '/not/there.onnx' }), /i\/o error: .*there\.onnx/);
@@ -405,9 +418,6 @@ test('joins the parts of a recording, and refuses wrong files and options', asyn
 test('gives the row of the band streams of a Bullet Time recording', async () => {
   // Field 27: the streams show the lower half of each lens.
   const crop = field(27, Buffer.concat([5376, 5376, 5312, 2656, 0, 1328].map((value, i) => field(i + 1, value))));
-  await assert.rejects(openVideo({ start: NaN }), /invalid argument: a time of the range is not a number$/);
-  await assert.rejects(openVideo({ end: NaN }), /invalid argument/);
-  assert.equal((await openVideo({ end: Infinity })).count, 3);
   const path = syntheticX5(Buffer.concat([crop, field(26, field(1, 1))]), 'VID_1.insv');
   const recording = await Recording.open([{ path, frameCount: 3 }], 10);
   assert.deepEqual([recording.bandOffset(2880, 1440), recording.bandOffset(2880, 2880)], [1440, null]);
@@ -604,6 +614,44 @@ test('a worker does not keep the frames after the first worker ends', () => {
   const { stdout, stderr } = spawnSync(process.execPath, ['-e', script, script, module], { encoding: 'utf8' });
   // `again` can still be there.
   assert.ok(Number(stdout.trim() || NaN) <= 2, `${stdout.trim()} frames are left ${stderr}`);
+});
+
+test('a worker that ends at the end of Recording.open does not keep the recording', () => {
+  const module = Object.keys(require.cache).find((path) => path.endsWith('.node'));
+  const script = `
+    const { Worker, isMainThread, workerData } = require('node:worker_threads');
+    if (isMainThread) (async () => {
+      const [, script, module, path] = process.argv;
+      require(module);
+      const run = () => new Promise((done) => {
+        const turns = new Int32Array(new SharedArrayBuffer(4));
+        const worker = new Worker(script, { eval: true, workerData: { module, path, turns } });
+        let [ended, last, since] = [false, 0, 0];
+        worker.on('exit', () => { ended = true; done(); });
+        // A stop of the event loop is the end of the call, which makes the object: the worker ends in that time.
+        const watch = () => {
+          const turn = Atomics.load(turns, 0);
+          if (turn !== last) [last, since] = [turn, performance.now()];
+          else if (turn > 0 && performance.now() - since > 10) return worker.terminate();
+          if (!ended) setImmediate(watch);
+        };
+        watch();
+      });
+      await run();
+      const before = process.memoryUsage().rss;
+      for (let i = 0; i < 6; i++) await run();
+      console.log(Math.round((process.memoryUsage().rss - before) / 2 ** 20));
+    })(); else {
+      const { module, path, turns } = workerData;
+      const { Recording } = require(module);
+      const turn = () => { Atomics.add(turns, 0, 1); setImmediate(turn); };
+      turn();
+      Recording.open([{ path, frameCount: 1_000_000 }], 30).then(() => process.exit());
+    }`;
+  const { stdout, stderr } = spawnSync(process.execPath, ['-e', script, script, module, videoFixture('synthetic_video.insv')], { encoding: 'utf8' });
+  const megabytes = Number(stdout.trim() || NaN);
+  // One recording has about 115 MB.
+  assert.ok(megabytes < 200, `${megabytes} MB are left after 6 workers ${stderr}`);
 });
 
 test('a worker that ends during a call does not keep the output', () => {
