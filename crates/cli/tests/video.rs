@@ -219,6 +219,71 @@ fn a_video_without_an_output_file_is_a_usage_error() {
     assert!(text.contains("[OPTIONS] <INPUT>... <OUTPUT>"), "{text}");
 }
 
+/// A recording of an older camera in a new folder: the file of lens 0 with a tone, and the file of lens 1, with the
+/// names of the camera and the extension `.mp4`. `frames`: the frames of each file, at 30 fps.
+fn two_lens_files(name: &str, frames: [u32; 2]) -> (std::path::PathBuf, [std::path::PathBuf; 2]) {
+    let (dir, _) = synthetic_insv(name, false);
+    let lens = |frames: u32, sound: &[&str], output: &Path| {
+        let status = Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+            .arg(format!(
+                "testsrc=s=64x64:r=30:d={}",
+                f64::from(frames) / 30.0
+            ))
+            .args(sound)
+            .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+            .arg(output)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    let files = ["00", "10"].map(|lens| dir.join(format!("VID_20230101_100000_{lens}_001.mp4")));
+    let source = format!("sine=sample_rate=48000:d={}", f64::from(frames[0]) / 30.0);
+    let plain = dir.join("lens.mp4");
+    lens(frames[0], &["-f", "lavfi", "-i", &source], &plain);
+    add_trailer(&plain, &files[0]);
+    lens(frames[1], &[], &files[1]);
+    (dir, files)
+}
+
+/// The exit code and the messages of `video` with the arguments `args`.
+fn video(args: &[&Path]) -> (Option<i32>, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+        .args(["video", "--gpu", "off", "--no-denoise"])
+        .args(["--no-seam-flow", "--no-color-fusion"])
+        .args(args)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stderr).into_owned();
+    (out.status.code(), text)
+}
+
+#[test]
+fn the_video_does_not_replace_a_file_of_the_recording() {
+    if !has("ffmpeg") || !has("ffprobe") {
+        return;
+    }
+    let (dir, [first, second]) = two_lens_files("own-files", [6, 6]);
+    let next = dir.join("VID_20230101_100000_00_002.mp4");
+    std::fs::write(&next, b"the next part").unwrap();
+    // The person forgot the output: the last file is the other lens, or the next part.
+    for file in [&second, &next] {
+        let before = std::fs::read(file).unwrap();
+        let (code, text) = video(&[&first, file]);
+        assert!(std::fs::read(file).unwrap() == before, "{text}");
+        assert_eq!(code, Some(1), "{text}");
+        assert!(text.contains("belongs to the recording"), "{text}");
+    }
+    let (code, text) = video(&["--second-lens".as_ref(), &second, &first, &second]);
+    assert_eq!(code, Some(1), "{text}");
+    // Another file is replaced, as always.
+    let output = dir.join("out.mp4");
+    std::fs::write(&output, b"an older video").unwrap();
+    let (code, text) = video(&[&first, &output]);
+    assert_eq!((code, frames(&output)), (Some(0), 7), "{text}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn a_finished_video_that_cannot_move_to_the_output_is_not_deleted() {
     if !has("ffmpeg") || !has("ffprobe") {

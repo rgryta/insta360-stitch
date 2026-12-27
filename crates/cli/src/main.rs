@@ -1788,9 +1788,6 @@ fn video(
     let seam_model = seam_model_of(options.seam_model.as_deref())?;
     let stitcher = Stitcher::new(trailer_of(input)?);
     check_supported(input, &stitcher)?;
-    if let Some(second_lens) = &options.second_lens {
-        check_different_files(second_lens, output)?;
-    }
     if options.bullet_time_view && !stitcher.trailer.is_bullet_time() {
         return Err("--bullet-time-view is only for a Bullet Time clip".into());
     }
@@ -1805,6 +1802,19 @@ fn video(
     let second_lens = options.second_lens.as_deref();
     let (parts, recording) =
         open_recording(&options.ffprobe, inputs, second_lens, &recording_options)?;
+    let next = (inputs.last().and_then(|last| next_part_of(last))).filter(|next| next.exists());
+    // Without an output file, the last file of the recording is in its place.
+    let lenses = parts
+        .iter()
+        .filter_map(|part| part.probe.second_lens.as_ref());
+    for file in lenses.chain(&next) {
+        check_different_files(file, output).map_err(|_| {
+            format!(
+                "the output {} belongs to the recording: give another output file, after the files of the recording",
+                output.display()
+            )
+        })?;
+    }
     let mut probe = joined_probe(&parts);
     // The duration of the file comes from the same times.
     probe.duration_us = probe.duration_us.filter(|_| recording.file_times);
@@ -1816,9 +1826,7 @@ fn video(
     if let Some((first, last)) = recording.bullet_time_cut {
         eprintln!("insta360-stitch: Bullet Time cut as Insta360 Studio: frames {first} to {last} (--no-camera-trim keeps all frames)");
     }
-    if let Some(next) =
-        (inputs.last().and_then(|last| next_part_of(last))).filter(|next| next.exists())
-    {
+    if let Some(next) = next {
         eprintln!("insta360-stitch: {} is the next part of this recording: give it as one more input to have it in the video", next.display());
     }
     let range = FrameRange {

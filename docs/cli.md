@@ -182,7 +182,7 @@ value).
 The X3, the ONE X2 and the ONE X write one file for each lens: `VID_..._00_001.insv` has lens 0 and the metadata, and
 `VID_..._10_001.insv` has lens 1. Give the `_00_` file: the CLI uses the `_10_` file that is next to it. If that file has a
 different name or folder, give its path with `--second-lens <FILE>`. The CLI refuses the `_10_` file as the input,
-because it has no metadata.
+because it has no metadata. It also refuses a file of the recording as the output: the second lens, or the next part.
 
 ### Long recordings in more parts
 
