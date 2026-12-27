@@ -264,18 +264,17 @@ fn the_video_does_not_replace_a_file_of_a_recording() {
         return;
     }
     let (dir, [first, second]) = two_lens_files("own-files", [6, 6]);
-    // The next part and its second lens, an earlier part, a later part, and a recording with another name.
+    // Other parts of the recording and their second lenses, and a recording with another name.
     let file = |name: &str| dir.join(name);
-    let next = file("VID_20230101_100000_00_002.mp4");
-    let next_lens = file("VID_20230101_100000_10_002.mp4");
-    std::fs::copy(&second, &next_lens).unwrap();
-    let earlier = file("VID_20230101_100000_00_000.mp4");
-    let later = file("VID_20230101_100000_00_003.mp4");
-    let other = file("holiday.mp4");
-    for recording in [&next, &earlier, &later, &other] {
-        std::fs::copy(&first, recording).unwrap();
+    let mut outputs = vec![second.clone(), file("holiday.mp4")];
+    std::fs::copy(&first, &outputs[1]).unwrap();
+    for part in [0, 2, 3] {
+        for (lens, source) in [("00", &first), ("10", &second)] {
+            outputs.push(file(&format!("VID_20230101_100000_{lens}_00{part}.mp4")));
+            std::fs::copy(source, outputs.last().unwrap()).unwrap();
+        }
     }
-    for output in [&second, &next, &next_lens, &earlier, &later, &other] {
+    for output in &outputs {
         let before = std::fs::read(output).unwrap();
         let (code, text) = video(&[&first, output]);
         let name = output.display();
@@ -289,6 +288,16 @@ fn the_video_does_not_replace_a_file_of_a_recording() {
     // Another video is replaced, also one of this program.
     let output = file("out.mp4");
     std::fs::copy(&second, &output).unwrap();
+    // One word too many: the old video is then an input, and the error gives its name.
+    let (code, text) = video(&[
+        &first,
+        &output,
+        "--end".as_ref(),
+        "0.1".as_ref(),
+        "0.2".as_ref(),
+    ]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains(&*output.to_string_lossy()), "{text}");
     for options in [&[][..], &["--studio-encode"], &[]] {
         let options = options.iter().map(Path::new);
         let args: Vec<&Path> = options.chain([&*first, &*output]).collect();
@@ -308,9 +317,19 @@ fn a_photo_a_track_and_a_preview_do_not_replace_a_recording() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/fixtures/synthetic_x5.insp"
     );
-    // A photo of the camera with another name.
-    let recording = dir.join("holiday.jpg");
-    std::fs::copy(input, &recording).unwrap();
+    // Photos of the camera with another name, one of them with damaged metadata, and a file of the second lens.
+    let photo = std::fs::read(input).unwrap();
+    let mut damaged = photo.clone();
+    let end = damaged.len();
+    damaged[end - 98..end - 78].fill(0);
+    let recordings = [
+        ("VID_1_00_001.jpg", &photo[..]),
+        ("damaged.jpg", &damaged),
+        ("VID_1_10_001.jpg", b"the pictures of lens 1"),
+    ];
+    for (name, bytes) in recordings {
+        std::fs::write(dir.join(name), bytes).unwrap();
+    }
     let run = |command: &str, output: &Path| {
         let out = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
             .args([command, "--gpu", "off", input])
@@ -321,13 +340,26 @@ fn a_photo_a_track_and_a_preview_do_not_replace_a_recording() {
         (out.status.code(), text)
     };
     for command in ["photo", "gpx", "preview"] {
-        let (code, text) = run(command, &recording);
-        assert_eq!(code, Some(1), "{command}: {text}");
-        assert!(text.contains("is a recording of the camera"), "{text}");
-        assert!(std::fs::read(&recording).unwrap() == std::fs::read(input).unwrap());
+        for (name, bytes) in recordings {
+            let (code, text) = run(command, &dir.join(name));
+            assert!(std::fs::read(dir.join(name)).unwrap() == bytes, "{name}");
+            assert_eq!(code, Some(1), "{command} {name}: {text}");
+            assert!(text.contains("is a recording of the camera"), "{text}");
+        }
     }
-    // A photo of this program is replaced.
-    let output = dir.join("out.jpg");
+    // A file that the program cannot read can be a recording.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let path = dir.join("locked.jpg");
+        let mut options = std::fs::File::options();
+        let _locked = (options.write(true).create(true).share_mode(0).open(&path)).unwrap();
+        let (code, text) = run("preview", &path);
+        assert_eq!(code, Some(1), "{text}");
+        assert!(text.contains("cannot open"), "{text}");
+    }
+    // A photo of this program is replaced, also with the name of a second lens when there is no first one.
+    let output = dir.join("VID_2_10_001.jpg");
     for _ in 0..2 {
         let (code, text) = run("photo", &output);
         assert_eq!(code, Some(0), "{text}");

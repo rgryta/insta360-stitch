@@ -256,7 +256,7 @@ pub fn probe(ffprobe: &str, input: &Path, second_lens: Option<&Path>) -> Result<
                 file.display()
             )
             .into(),
-            None => error,
+            None => format!("{}: {error}", input.display()).into(),
         }
     })?;
     probe.second_lens = second_file;

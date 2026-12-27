@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -14,9 +14,10 @@ use insta360_stitch::math::IDENTITY;
 use insta360_stitch::GpuStitcher;
 use insta360_stitch::{
     band_offset, check_different_files, check_photo_layout, gps_track, merge_bracket_owned,
-    preview_rgb, read_preview, stitch_photo_band_with, write_spherical_mp4_file, Defringer,
-    DenoiseSettings, Denoiser, FrameFlow, FrameFusion, FrameOptions, GpuMode, Image, LensModel,
-    PhotoSeam, RecordingOptions, SeamModel, Stabilization, Stitcher, Trailer, MAX_VIDEO_WIDTH,
+    preview_rgb, read_preview, stitch_photo_band_with, trailer_length, write_spherical_mp4_file,
+    Defringer, DenoiseSettings, Denoiser, FrameFlow, FrameFusion, FrameOptions, GpuMode, Image,
+    LensModel, PhotoSeam, RecordingOptions, SeamModel, Stabilization, Stitcher, Trailer,
+    MAX_VIDEO_WIDTH, TAIL_LENGTH,
 };
 use jpeg_encoder::{ColorType, Encoder, EncodingError};
 use rayon::prelude::*;
@@ -785,6 +786,29 @@ fn decode_photo(path: &Path, damaged: &mut Vec<String>) -> Result<image::RgbImag
     Ok(decoded)
 }
 
+/// Tells if the file ends as each file of the camera, also when its data is damaged. An error if it cannot be read: it can
+/// be a recording. A device or a pipe is not read.
+fn is_recording(path: &Path) -> Result<bool> {
+    if !path.exists() || is_stream(path) {
+        return Ok(false);
+    }
+    let mut file = open(path)?;
+    let size = file.metadata()?.len();
+    let mut tail = [0; TAIL_LENGTH];
+    if size < tail.len() as u64 {
+        return Ok(false);
+    }
+    file.seek(SeekFrom::End(-(TAIL_LENGTH as i64)))?;
+    file.read_exact(&mut tail)?;
+    Ok(trailer_length(&tail, size).is_ok())
+}
+
+/// The file with lens 0 of a `_10_` file, which has no trailer (see `second_lens_of`).
+fn first_lens_of(path: &Path) -> Option<PathBuf> {
+    let (start, end) = path.file_name()?.to_str()?.rsplit_once("_10_")?;
+    Some(path.with_file_name(format!("{start}_00_{end}")))
+}
+
 /// Refuses an output that is the input, that has the extension of a camera file, or that is a recording with another
 /// name: a slip of the keyboard must not replace a recording. It also refuses a folder: the output cannot replace it.
 fn check_output(input: &Path, output: &Path) -> Result<()> {
@@ -803,24 +827,25 @@ fn check_output(input: &Path, output: &Path) -> Result<()> {
             .any(|e| extension.eq_ignore_ascii_case(e))
     };
     // The output of a link is the file of the link.
-    if is_camera_file(output)
-        || output
-            .canonicalize()
-            .is_ok_and(|file| is_camera_file(&file))
-    {
+    let target = output.canonicalize().ok();
+    let paths = || std::iter::once(output).chain(target.as_deref());
+    if paths().any(is_camera_file) {
         return Err(format!(
             "the output {} has the extension of a camera file; give another output file",
             output.display()
         )
         .into());
     }
-    // A file of this program has no trailer. Not for a pipe: the read would wait.
-    if output.is_file() && trailer_of(output).is_ok() {
-        return Err(format!(
-            "the output {} is a recording of the camera; give another output file",
-            output.display()
-        )
-        .into());
+    // A file of the second lens has no trailer: the file of the first lens next to it tells what it is.
+    let files = paths().flat_map(|path| [Some(path.to_path_buf()), first_lens_of(path)]);
+    for file in files.flatten().filter(|_| output.exists()) {
+        if is_recording(&file)? {
+            return Err(format!(
+                "the output {} is a recording of the camera; give another output file",
+                output.display()
+            )
+            .into());
+        }
     }
     Ok(())
 }
@@ -1774,13 +1799,14 @@ fn encoder_command(
 }
 
 /// Refuses two lens files with a different length. A range that ends before the shorter file is good: thus, the user can
-/// keep that part of a recording with an incomplete file. `end`: the time of `--end`, for a recording of one part.
-fn check_lens_lengths(input: &Path, probe: &Probe, end: Option<f64>) -> Result<()> {
+/// keep that part of a recording with an incomplete file. `start`: the time of the first frame of this part (s). `end`:
+/// the time of `--end`.
+fn check_lens_lengths(input: &Path, probe: &Probe, start: f64, end: Option<f64>) -> Result<()> {
     // One frame before the last common frame: the range is then shorter than the video, and the sound is cut too.
-    let last = probe.frame_count.saturating_sub(2) as f64 / probe.fps;
+    let last = start + probe.frame_count.saturating_sub(2) as f64 / probe.fps;
     match different_lengths(input, probe) {
         Some(why) if end.is_none_or(|end| end >= last + 0.001) => Err(format!(
-            "{why}. For a video of the part that both have, stitch this recording alone with --end {last:.3}"
+            "{why}. For a video of the part that both have, use --end {last:.3}"
         )
         .into()),
         _ => Ok(()),
@@ -1810,6 +1836,9 @@ fn video(
     let seam_model = seam_model_of(options.seam_model.as_deref())?;
     let stitcher = Stitcher::new(trailer_of(input)?);
     check_supported(input, &stitcher)?;
+    if let Some(second_lens) = &options.second_lens {
+        check_different_files(second_lens, output)?;
+    }
     if options.bullet_time_view && !stitcher.trailer.is_bullet_time() {
         return Err("--bullet-time-view is only for a Bullet Time clip".into());
     }
@@ -1824,24 +1853,11 @@ fn video(
     let second_lens = options.second_lens.as_deref();
     let (parts, recording) =
         open_recording(&options.ffprobe, inputs, second_lens, &recording_options)?;
-    // The end is a time of the whole recording: it does not tell the end in one of more parts.
-    let end = options.end.filter(|_| parts.len() == 1);
+    let mut before = 0;
     for part in &parts {
-        check_lens_lengths(&part.input, &part.probe, end)?;
-    }
-    let next = (inputs.last().and_then(|last| next_part_of(last))).filter(|next| next.exists());
-    // A file of the second lens has no trailer: `check_output` does not know it.
-    let next_lens = next.as_deref().and_then(second_lens_of);
-    let lenses = parts
-        .iter()
-        .filter_map(|part| part.probe.second_lens.as_ref());
-    for file in lenses.chain(&next_lens) {
-        check_different_files(file, output).map_err(|_| {
-            format!(
-                "the output {} belongs to the recording: give another output file, after the files of the recording",
-                output.display()
-            )
-        })?;
+        let start = before as f64 / part.probe.fps;
+        check_lens_lengths(&part.input, &part.probe, start, options.end)?;
+        before += part.frames;
     }
     let mut probe = joined_probe(&parts);
     // The duration of the file comes from the same times.
@@ -1854,7 +1870,9 @@ fn video(
     if let Some((first, last)) = recording.bullet_time_cut {
         eprintln!("insta360-stitch: Bullet Time cut as Insta360 Studio: frames {first} to {last} (--no-camera-trim keeps all frames)");
     }
-    if let Some(next) = next {
+    if let Some(next) =
+        (inputs.last().and_then(|last| next_part_of(last))).filter(|next| next.exists())
+    {
         eprintln!("insta360-stitch: {} is the next part of this recording: give it as one more input to have it in the video", next.display());
     }
     let range = FrameRange {

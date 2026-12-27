@@ -122,7 +122,7 @@ pub fn seam_dump(
     let trailer = read_trailer(&mut BufReader::new(File::open(input)?))?;
     let second_lens = options.second_lens.as_deref();
     let probe = probe(&options.ffprobe, input, second_lens)?;
-    check_lens_lengths(input, &probe, options.end)?;
+    check_lens_lengths(input, &probe, 0.0, options.end)?;
     if probe.lens_height != probe.lens_size || probe.side_by_side {
         return Err(format!(
             "the dump needs square lens streams, one for each lens, not {}x{}{}",
