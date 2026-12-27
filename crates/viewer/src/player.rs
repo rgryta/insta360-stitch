@@ -380,6 +380,7 @@ impl Shared {
                 n += 1;
             }
             // Another program can have started the real ffmpeg. The kill does not stop it, but the closed pipe does.
+            // shortcut: a stop then still waits for the next frame, use a job object or a process group if that is too slow.
             drop(output);
             let decoder = self.queue.lock().unwrap().decoder.take();
             if let Some(mut decoder) = decoder {
@@ -496,18 +497,63 @@ mod tests {
         Some((one, folder, input))
     }
 
-    /// Waits for the next picture: its width, the frame that it shows, and the time of the window.
+    /// Takes the picture: its width, the frame that it shows, and the time of the window.
+    fn take(shown: &mut Shown) -> Option<(usize, usize, f64)> {
+        let picture = shown.picture.take()?;
+        let middle = picture.width * picture.height / 2 + picture.width / 2;
+        // The level of the grey can be 1 different after the stitch.
+        let level = usize::from(picture.data[middle]);
+        Some((picture.width, (level + 2) / 4, shown.time))
+    }
+
+    /// What the window shows at the moment of a new picture.
+    struct Seen {
+        picture: (usize, usize, f64),
+        playing: bool,
+        error: Option<String>,
+        at: Instant,
+    }
+
+    struct Pictures(std::sync::mpsc::Receiver<Seen>);
+
+    impl Pictures {
+        fn next(&self) -> Seen {
+            let next = self.0.recv_timeout(Duration::from_secs(60));
+            next.expect("no picture")
+        }
+    }
+
+    /// A player, and all its pictures. It loses no picture: thus a slow test sees the same as a fast one.
+    fn recorded() -> (Player, Pictures) {
+        let (send, pictures) = std::sync::mpsc::channel();
+        let shared = Arc::new(std::sync::OnceLock::<Arc<Shared>>::new());
+        let of_player = shared.clone();
+        let player = Player::start(8192, move || {
+            let Some(shared) = shared.get() else { return };
+            let mut shown = shared.shown.lock().unwrap();
+            if let Some(picture) = take(&mut shown) {
+                let seen = Seen {
+                    picture,
+                    playing: shown.playing,
+                    error: shown.error.clone(),
+                    at: Instant::now(),
+                };
+                send.send(seen).ok();
+            }
+        });
+        of_player.set(player.0.clone()).ok();
+        (player, Pictures(pictures))
+    }
+
+    /// Waits for the next picture (see `take`).
     fn picture(player: &Player) -> (usize, usize, f64) {
         let start = Instant::now();
         loop {
             {
                 let mut shown = player.shown();
                 assert_eq!(shown.error, None);
-                if let Some(picture) = shown.picture.take() {
-                    let middle = picture.width * picture.height / 2 + picture.width / 2;
-                    // The level of the grey can be 1 different after the stitch.
-                    let level = usize::from(picture.data[middle]);
-                    return (picture.width, (level + 2) / 4, shown.time);
+                if let Some(picture) = take(&mut shown) {
+                    return picture;
                 }
             }
             assert!(start.elapsed().as_secs() < 60, "no picture");
@@ -619,43 +665,49 @@ mod tests {
         let Some((_one, folder, input)) = recording("play", true) else {
             return;
         };
-        let player = Player::start(8192, || {});
+        let (player, pictures) = recorded();
         open(&player, input);
-        // The pictures of the open: else the first one of the play can be one of them.
-        assert_eq!((picture(&player).0, picture(&player).0), (256, 512));
+        assert_eq!(pictures.next().picture, (256, 0, 0.0));
+        assert_eq!(pictures.next().picture, (512, 0, 0.0));
         for (original, width) in [(false, 256), (true, 512)] {
             player.ask(Want::Play {
                 time: 1.0,
                 original,
             });
-            let mut last = picture(&player);
-            let start = Instant::now();
-            assert_eq!(last, (width, 30, 1.0));
-            assert!(player.shown().playing);
-            while last.1 < 59 {
-                let next = picture(&player);
-                assert!(next.0 == width && next.1 > last.1, "{last:?} {next:?}");
-                assert_eq!(next.2, next.1 as f64 / 30.0);
+            let first = pictures.next();
+            assert_eq!((first.picture, first.playing), ((width, 30, 1.0), true));
+            let mut last = pictures.next();
+            while last.picture.1 < 59 {
+                let next = pictures.next();
+                let (old, new) = (last.picture, next.picture);
+                assert!(new.0 == width && new.1 > old.1, "{old:?} {new:?}");
+                assert_eq!(new.2, new.1 as f64 / 30.0);
                 last = next;
             }
-            let seconds = start.elapsed().as_secs_f64();
-            assert!(seconds > 0.8, "{seconds}");
-            // Then the sharp picture of the last frame.
-            assert_eq!(picture(&player), (512, 59, 59.0 / 30.0));
-            assert!(!player.shown().playing);
+            assert!(last.playing);
+            let seconds = (last.at - first.at).as_secs_f64();
+            assert!(seconds > 0.9, "{seconds}");
+            // Then the sharp picture of the last frame. The play is over before it: Space starts it again.
+            let sharp = pictures.next();
+            let want = ((512, 59, 59.0 / 30.0), false);
+            assert_eq!((sharp.picture, sharp.playing), want);
         }
         // A stop during the play.
         player.ask(Want::Play {
             time: 0.0,
             original: false,
         });
-        picture(&player);
+        pictures.next();
         player.ask(Want::Jump {
             time: 0.5,
             drag: false,
         });
         assert!(!player.shown().playing);
-        assert_eq!(picture(&player), (512, 15, 0.5));
+        let mut last = pictures.next();
+        while last.picture.0 == 256 {
+            last = pictures.next();
+        }
+        assert_eq!(last.picture, (512, 15, 0.5));
         drop(player);
         std::fs::remove_dir_all(folder).ok();
     }
@@ -743,18 +795,16 @@ mod tests {
             return;
         };
         damage(&input, 0);
-        let player = Player::start(8192, || {});
+        let (player, pictures) = recorded();
         open(&player, input);
+        assert_eq!(pictures.next().picture, (256, 0, 0.0));
         error_of(&player);
-        player.shown().picture = None;
         player.ask(Want::Play {
             time: 1.0,
             original: false,
         });
-        while player.shown().error.is_some() {
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        assert_eq!(picture(&player), (256, 30, 1.0));
+        let first = pictures.next();
+        assert_eq!((first.picture, first.error), ((256, 30, 1.0), None));
         drop(player);
         std::fs::remove_dir_all(folder).ok();
     }
@@ -766,21 +816,23 @@ mod tests {
         };
         for frames in [55, 65] {
             make(&small_copy_of(&input), frames, 2, &[]);
-            let player = Player::start(8192, || {});
+            let (player, pictures) = recorded();
             open(&player, input.clone());
-            assert_eq!((picture(&player).0, picture(&player).0), (256, 512));
+            assert_eq!(
+                (pictures.next().picture.0, pictures.next().picture.0),
+                (256, 512)
+            );
             player.ask(Want::Play {
                 time: 1.5,
                 original: false,
             });
             let end = 59.0 / 30.0;
-            let mut last = picture(&player);
-            while last.0 == 256 {
-                assert!(last.2 <= end, "{last:?}");
-                last = picture(&player);
+            let mut last = pictures.next();
+            while last.picture.0 == 256 {
+                assert!(last.picture.2 <= end, "{:?}", last.picture);
+                last = pictures.next();
             }
-            assert_eq!(last, (512, 59, end));
-            assert!(!player.shown().playing);
+            assert_eq!((last.picture, last.playing), ((512, 59, end), false));
         }
         std::fs::remove_dir_all(folder).ok();
     }
