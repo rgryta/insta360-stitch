@@ -96,16 +96,20 @@ pub struct Video {
 impl Video {
     pub fn open(path: &Path) -> Result<Video> {
         let mut parts = parts_of(path);
-        let (source, notes) = match Source::open(&parts) {
-            // The user asked only for the first file.
-            Err(error) if parts.len() > 1 => {
-                parts.truncate(1);
-                let (source, mut notes) = Source::open(&parts)?;
-                notes.push(format!("This is only the first file: {error}"));
-                (source, notes)
+        let mut without = None;
+        let (source, mut notes) = loop {
+            match Source::open(&parts) {
+                // The user asked only for the first file: the others are there as long as they fit.
+                Err(error) if parts.len() > 1 => without = parts.pop().zip(Some(error)),
+                opened => break opened?,
             }
-            opened => opened?,
         };
+        if let Some((part, error)) = without {
+            let name = part.file_name().unwrap_or_default().to_string_lossy();
+            notes.push(format!(
+                "The video has only the files before {name}: {error}"
+            ));
+        }
         let source = Rc::new(source);
         let end = source.time_of(source.rotations.len() - 1);
         // A small copy that is not of this recording, or that is damaged, is not necessary for the view.

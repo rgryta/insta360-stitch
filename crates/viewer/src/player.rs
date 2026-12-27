@@ -722,29 +722,34 @@ mod tests {
     }
 
     #[test]
-    fn a_file_opens_alone_when_the_next_one_cannot_be_joined() {
-        let Some((_one, folder, input)) = recording("alone", false) else {
+    fn the_files_before_one_that_cannot_be_joined_open() {
+        let Some((_one, folder, input)) = recording("join", false) else {
             return;
         };
-        let next = folder.join("VID_20260101_120000_00_002.insv");
-        let alone = |reason: &str| {
+        let file = |n: usize| folder.join(format!("VID_20260101_120000_00_00{n}.insv"));
+        // `bad`: the number of the first file that is not in the video.
+        let check = |bad: usize, reason: &str| {
             let player = Player::start(8192, || {});
             open(&player, input.clone());
             let media = player.shown().media.clone().unwrap();
-            assert_eq!(media.video, Some((59.0 / 30.0, 30.0)));
-            let note = media.notes.concat();
-            assert!(
-                note.contains("_002.insv") && note.contains(reason),
-                "{note}"
-            );
+            let end = (60 * (bad - 1) - 1) as f64 / 30.0;
+            assert_eq!(media.video, Some((end, 30.0)), "{:?}", media.notes);
+            let note = media.notes.last().unwrap();
+            let name = format!("before VID_20260101_120000_00_00{bad}.insv: ");
+            assert!(note.contains(&name) && note.contains(reason), "{note}");
             assert_eq!(picture(&player).1, 0);
         };
-        std::fs::write(&next, "not complete").unwrap();
-        alone("Invalid data");
+        make(&file(2), 60, 4, &[]);
+        std::fs::write(file(3), "not complete").unwrap();
+        make(&file(4), 60, 8, &[]);
+        check(3, "Invalid data");
+        std::fs::write(file(2), "not complete").unwrap();
+        check(2, "Invalid data");
+        std::fs::remove_file(file(3)).unwrap();
         let time_shift = [trailer::field_bytes(26, &trailer::field_varint(1, 9))];
         make(&input, 60, 2, &time_shift);
-        make(&next, 60, 4, &time_shift);
-        alone("a TimeShift");
+        make(&file(2), 60, 4, &time_shift);
+        check(2, "a TimeShift");
         std::fs::remove_dir_all(folder).ok();
     }
 
