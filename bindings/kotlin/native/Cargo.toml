@@ -12,7 +12,7 @@ name = "insta360_stitch_jni"
 crate-type = ["cdylib", "staticlib"]
 
 [dependencies]
-insta360-stitch.workspace = true
+insta360-stitch = { workspace = true, features = ["seam-model"] }
 
 # iOS uses the C API through Kotlin/Native cinterop, not JNI, and has no denoiser, thus no GPU.
 [target.'cfg(not(target_os = "ios"))'.dependencies]

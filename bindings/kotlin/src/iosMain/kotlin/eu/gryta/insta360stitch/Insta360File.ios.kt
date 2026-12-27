@@ -54,7 +54,7 @@ import kotlin.native.ref.Cleaner
 import kotlin.native.ref.createCleaner
 
 @OptIn(ExperimentalForeignApi::class)
-private fun I360Buffer.bytes(): ByteArray = data?.reinterpret<ByteVar>()?.readBytes(len.toInt()) ?: ByteArray(0)
+internal fun I360Buffer.bytes(): ByteArray = data?.reinterpret<ByteVar>()?.readBytes(len.toInt()) ?: ByteArray(0)
 
 /** Asks [read] for the number of values, then for the values. */
 @OptIn(ExperimentalForeignApi::class)

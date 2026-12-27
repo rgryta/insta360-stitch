@@ -4,8 +4,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executor
-import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.coroutines.cancellation.CancellationException
 
 /** The setting of [Denoiser]: the knee and the limit, in levels. See [Insta360File.denoiseSettings]. */
 data class DenoiseSettings(val knee: Float, val limit: Int)
@@ -14,7 +12,7 @@ data class DenoiseSettings(val knee: Float, val limit: Int)
  * The block denoise of a stitched video: the temporal filter of Insta360 Studio. Push the frames in order and take
  * the filtered frames in the same order.
  *
- * A frame is planar YUV 4:2:0 with 8 bit samples: `width x height` bytes of Y, then U, then V ([frameBytes] bytes).
+ * A frame is planar YUV 4:2:0: `width x height` samples of Y, then U, then V ([frameBytes] bytes).
  * Each frame is averaged with the 3 frames before and after it, along the motion of each block of 16 x 16 pixels.
  * The filtered frame n is ready when the frame n + 3 has been pushed, and the last 3 frames come out of [finish].
  *
@@ -37,6 +35,7 @@ data class DenoiseSettings(val knee: Float, val limit: Int)
  * @param settings the setting of Insta360 Studio ([Insta360File.denoiseSettings]); without it, a fixed setting near
  *   Studio for a normal 8K video.
  * @param gpu the use of the GPU ([GpuMode]); the default is [GpuMode.AUTO].
+ * @param tenBits a sample has 10 bits in two bytes, the low byte first (`yuv420p10le`); the default is 8 bits.
  * @throws IllegalArgumentException if the size, the strength or the setting is wrong. `push` and `finish` throw
  *   [IOException] if the GPU stops during the filter.
  */
@@ -46,20 +45,22 @@ class Denoiser @JvmOverloads constructor(
     strength: Float = 1.0f,
     settings: DenoiseSettings? = null,
     gpu: GpuMode = GpuMode.AUTO,
+    tenBits: Boolean = false,
 ) : AutoCloseable {
     private val handle = NativeHandle(
         when (settings) {
-            null -> Native.denoiserNew(width, height, strength, gpu == GpuMode.OFF)
-            else -> Native.denoiserWithSettings(width, height, strength, settings.knee, settings.limit, gpu == GpuMode.OFF)
+            null -> Native.denoiserNew(width, height, strength, gpu == GpuMode.OFF, tenBits)
+            else -> Native.denoiserWithSettings(
+                width, height, strength, settings.knee, settings.limit, gpu == GpuMode.OFF, tenBits,
+            )
         },
         "denoiser",
         Native::denoiserFree,
     )
     private val cleanable = cleaner.register(this, handle)
-    private val busy = AtomicBoolean(false)
 
-    /** The number of bytes of a frame: `width * height * 3 / 2`. */
-    val frameBytes: Int = Math.toIntExact(width.toLong() * height * 3 / 2)
+    /** The number of bytes of a frame: `width * height * 3 / 2`, two times that for 10 bits. */
+    val frameBytes: Int = Math.toIntExact(width.toLong() * height * 3 / 2 * if (tenBits) 2 else 1)
 
     /** The name of the GPU that filters the frames, or null when the processor filters them. */
     val gpu: String? = handle.use(Native::denoiserGpu)
@@ -77,7 +78,7 @@ class Denoiser @JvmOverloads constructor(
     /** See the `suspend` form. */
     @JvmName("push")
     @Throws(IOException::class)
-    fun pushBlocking(frame: ByteArray): ByteArray? = step { Native.denoiserPush(it, frame) }
+    fun pushBlocking(frame: ByteArray): ByteArray? = handle.useAlone { Native.denoiserPush(it, frame) }
 
     @JvmOverloads
     fun pushAsync(frame: ByteArray, executor: Executor = defaultExecutor): CompletableFuture<ByteArray?> =
@@ -90,22 +91,11 @@ class Denoiser @JvmOverloads constructor(
     /** See the `suspend` form. */
     @JvmName("finish")
     @Throws(IOException::class)
-    fun finishBlocking(): ByteArray? = step { Native.denoiserFinish(it) }
+    fun finishBlocking(): ByteArray? = handle.useAlone { Native.denoiserFinish(it) }
 
     @JvmOverloads
     fun finishAsync(executor: Executor = defaultExecutor): CompletableFuture<ByteArray?> =
         CompletableFuture.supplyAsync({ finishBlocking() }, executor)
-
-    private fun step(block: (Long) -> ByteArray?): ByteArray? {
-        check(busy.compareAndSet(false, true)) {
-            "the previous call of the denoiser has not finished; await each call"
-        }
-        try {
-            return handle.use(block)
-        } finally {
-            busy.set(false)
-        }
-    }
 
     /** Frees the native memory. It waits for the call that runs. A second `close()` does nothing. */
     override fun close() = cleanable.clean()
@@ -122,15 +112,8 @@ class Denoiser @JvmOverloads constructor(
             strength: Float = 1.0f,
             settings: DenoiseSettings? = null,
             gpu: GpuMode = GpuMode.AUTO,
-        ): Denoiser {
-            var made: Denoiser? = null
-            try {
-                return withContext(Dispatchers.IO) { Denoiser(width, height, strength, settings, gpu).also { made = it } }
-            } catch (e: CancellationException) {
-                made?.close()
-                throw e
-            }
-        }
+            tenBits: Boolean = false,
+        ): Denoiser = createOnIo { Denoiser(width, height, strength, settings, gpu, tenBits) }
 
         /**
          * The constructor, on [executor]. If the future is cancelled, the start continues to its end, and the new
@@ -145,18 +128,7 @@ class Denoiser @JvmOverloads constructor(
             settings: DenoiseSettings? = null,
             executor: Executor = defaultExecutor,
             gpu: GpuMode = GpuMode.AUTO,
-        ): CompletableFuture<Denoiser> {
-            val future = CompletableFuture<Denoiser>()
-            executor.execute {
-                try {
-                    val made = Denoiser(width, height, strength, settings, gpu)
-                    // A cancelled future does not take the denoiser.
-                    if (!future.complete(made)) made.close()
-                } catch (e: Throwable) {
-                    future.completeExceptionally(e)
-                }
-            }
-            return future
-        }
+            tenBits: Boolean = false,
+        ): CompletableFuture<Denoiser> = createAsync(executor) { Denoiser(width, height, strength, settings, gpu, tenBits) }
     }
 }

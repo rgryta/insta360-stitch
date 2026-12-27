@@ -20,8 +20,9 @@ fn gpu_mode(off: jboolean) -> core::GpuMode {
 }
 
 use crate::{
-    add_spherical_metadata, core, guarded, photo_band, size, DefringeHandle, DenoiseHandle,
-    Failure, Handle,
+    add_spherical_metadata, core, guarded, photo_band, size,
+    video::{seconds, Part, RecordingHandle, VideoArgs, VideoHandle},
+    DefringeHandle, DenoiseHandle, Failure, Handle,
 };
 
 /// The rows of one band in `stitch`.
@@ -572,10 +573,12 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_denoiserNew<'local>(
     height: jint,
     strength: jfloat,
     gpu_off: jboolean,
+    ten_bits: jboolean,
 ) -> jlong {
     env.with_env(|_env| -> JniResult<jlong> {
+        let gpu = gpu_mode(gpu_off);
         let denoiser =
-            guarded(|| DenoiseHandle::new(width, height, strength, None, gpu_mode(gpu_off)))?;
+            guarded(|| DenoiseHandle::new(width, height, strength, None, gpu, ten_bits))?;
         Ok(Box::into_raw(Box::new(denoiser)) as jlong)
     })
     .resolve::<ThrowJava>()
@@ -583,6 +586,7 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_denoiserNew<'local>(
 
 /// A denoiser with the setting `knee` and `limit` (from `denoiseSettings`), times `strength`.
 #[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_eu_gryta_insta360stitch_Native_denoiserWithSettings<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
@@ -592,11 +596,12 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_denoiserWithSettings<
     knee: jfloat,
     limit: jint,
     gpu_off: jboolean,
+    ten_bits: jboolean,
 ) -> jlong {
     env.with_env(|_env| -> JniResult<jlong> {
-        let settings = Some((knee, limit));
+        let (settings, gpu) = (Some((knee, limit)), gpu_mode(gpu_off));
         let denoiser =
-            guarded(|| DenoiseHandle::new(width, height, strength, settings, gpu_mode(gpu_off)))?;
+            guarded(|| DenoiseHandle::new(width, height, strength, settings, gpu, ten_bits))?;
         Ok(Box::into_raw(Box::new(denoiser)) as jlong)
     })
     .resolve::<ThrowJava>()
@@ -647,10 +652,8 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_denoiserPush<'local>(
     env.with_env(|env| -> JniResult<_> {
         // One copy into Rust. A critical section would stop the garbage collector during the filter.
         let frame = env.convert_byte_array(&frame)?;
-        Ok(match guarded(|| denoiser(handle).step(Some(&frame)))? {
-            Some(out) => env.byte_array_from_slice(&out)?,
-            None => Default::default(),
-        })
+        let out = guarded(|| denoiser(handle).step(Some(&frame)))?;
+        optional_bytes(env, out)
     })
     .resolve::<ThrowJava>()
 }
@@ -663,10 +666,8 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_denoiserFinish<'local
     handle: jlong,
 ) -> JByteArray<'local> {
     env.with_env(|env| -> JniResult<_> {
-        Ok(match guarded(|| denoiser(handle).step(None))? {
-            Some(out) => env.byte_array_from_slice(&out)?,
-            None => Default::default(),
-        })
+        let out = guarded(|| denoiser(handle).step(None))?;
+        optional_bytes(env, out)
     })
     .resolve::<ThrowJava>()
 }
@@ -765,4 +766,289 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_defringerApply<'local
         Ok(env.byte_array_from_slice(&frame)?)
     })
     .resolve::<ThrowJava>()
+}
+
+/// Gives the recording that Kotlin keeps. Kotlin guarantees that it is not freed during the call.
+fn recording<'a>(handle: jlong) -> &'a RecordingHandle {
+    // SAFETY: `handle` comes from `recordingOpen`, and Kotlin frees it only after all calls on it are complete.
+    unsafe { &*(handle as *const RecordingHandle) }
+}
+
+/// Gives the video stitcher that Kotlin keeps. Kotlin guarantees that it is not freed during the call.
+fn video<'a>(handle: jlong) -> &'a VideoHandle {
+    // SAFETY: `handle` comes from `videoNew`, and Kotlin frees it only after all calls on it are complete.
+    unsafe { &*(handle as *const VideoHandle) }
+}
+
+fn string_or_none(env: &mut Env, value: &JString) -> JniResult<Option<String>> {
+    Ok(match value.is_null() {
+        true => None,
+        false => Some(value.try_to_string(env)?),
+    })
+}
+
+fn int_array<'local>(env: &mut Env<'local>, values: &[i32]) -> JniResult<JIntArray<'local>> {
+    let array = env.new_int_array(values.len())?;
+    array.set_region(env, 0, values)?;
+    Ok(array)
+}
+
+fn optional_bytes<'local>(
+    env: &mut Env<'local>,
+    value: Option<Vec<u8>>,
+) -> JniResult<JByteArray<'local>> {
+    Ok(match value {
+        Some(value) => env.byte_array_from_slice(&value)?,
+        None => Default::default(),
+    })
+}
+
+/// Reads a recording. The three arrays have one element for each file. `start` and `end` are NaN for no value.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_recordingOpen<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    paths: JObjectArray<'local, JString<'local>>,
+    frame_counts: JIntArray<'local>,
+    second_lenses: JObjectArray<'local, JString<'local>>,
+    fps: jdouble,
+    stabilization: JString<'local>,
+    rolling_shutter: jboolean,
+    start: jdouble,
+    end: jdouble,
+    camera_trim: jboolean,
+    bullet_time_view: jboolean,
+) -> jlong {
+    env.with_env(|env| -> JniResult<jlong> {
+        let mut frames = vec![0; paths.len(env)?];
+        frame_counts.get_region(env, 0, &mut frames)?;
+        let mut parts: Vec<Part> = Vec::new();
+        for (i, frames) in frames.into_iter().enumerate() {
+            let (path, second) = (
+                paths.get_element(env, i)?,
+                second_lenses.get_element(env, i)?,
+            );
+            parts.push((
+                path.try_to_string(env)?,
+                frames,
+                string_or_none(env, &second)?,
+            ));
+            // A recording can have many files: do not collect the references until the return.
+            env.delete_local_ref(path);
+            env.delete_local_ref(second);
+        }
+        let stabilization = string_or_none(env, &stabilization)?;
+        let options = core::RecordingOptions {
+            stabilization: None,
+            rolling_shutter,
+            start: seconds(start),
+            end: seconds(end),
+            camera_trim,
+            bullet_time_view,
+        };
+        let recording =
+            guarded(|| RecordingHandle::open(parts, fps, stabilization.as_deref(), options))?;
+        Ok(Box::into_raw(Box::new(recording)) as jlong)
+    })
+    .resolve::<ThrowJava>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_recordingFree<'local>(
+    _env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) {
+    if handle != 0 {
+        // SAFETY: `handle` comes from `recordingOpen`, and Kotlin calls this one time, after all other calls.
+        drop(unsafe { Box::from_raw(handle as *mut RecordingHandle) });
+    }
+}
+
+/// See `RecordingHandle::info`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_recordingInfo<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> JIntArray<'local> {
+    env.with_env(|env| int_array(env, &recording(handle).info))
+        .resolve::<ThrowJava>()
+}
+
+/// Gives the message `index` for the user, or null after the last one.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_recordingNote<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    index: jint,
+) -> JString<'local> {
+    let note = recording(handle).notes.get(index as usize);
+    env.with_env(|env| optional_string(env, note.map(String::as_str)))
+        .resolve::<ThrowJava>()
+}
+
+/// Gives the row of a lens stream in its square, or -1 for a square stream.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_recordingBandOffset<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    lens_width: jint,
+    lens_height: jint,
+) -> jint {
+    env.with_env(|_env| -> JniResult<jint> {
+        Ok(guarded(|| {
+            recording(handle).band_offset(lens_width, lens_height)
+        })?)
+    })
+    .resolve::<ThrowJava>()
+}
+
+/// A video stitcher for a recording. `width` and `scaledLensSize` are -1 for no value.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_videoNew<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    lens_size: jint,
+    width: jint,
+    scaled_lens_size: jint,
+    small_copy: jboolean,
+    ten_bits: jboolean,
+    seam_flow: jboolean,
+    color_fusion: jboolean,
+    seam_model: JString<'local>,
+    seam_mix: jboolean,
+    gpu_off: jboolean,
+) -> jlong {
+    env.with_env(|env| -> JniResult<jlong> {
+        let args = VideoArgs {
+            width,
+            scaled_lens_size,
+            seam_model: string_or_none(env, &seam_model)?,
+        };
+        let frames = core::FrameOptions {
+            small_copy,
+            ten_bits,
+            seam_mix,
+            ..Default::default()
+        };
+        let options = core::VideoStitcherOptions {
+            seam_flow,
+            color_fusion,
+            gpu: gpu_mode(gpu_off),
+        };
+        let video =
+            guarded(|| recording(handle).video_stitcher(lens_size, args, frames, &options))?;
+        Ok(Box::into_raw(Box::new(video)) as jlong)
+    })
+    .resolve::<ThrowJava>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_videoFree<'local>(
+    _env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) {
+    if handle != 0 {
+        // SAFETY: `handle` comes from `videoNew`, and Kotlin calls `videoFree` one time, after all other calls.
+        drop(unsafe { Box::from_raw(handle as *mut VideoHandle) });
+    }
+}
+
+/// See `VideoHandle::sizes`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_videoSizes<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> JIntArray<'local> {
+    env.with_env(|env| int_array(env, &video(handle).sizes))
+        .resolve::<ThrowJava>()
+}
+
+/// The name of the GPU that stitches the frames, or null when the processor stitches them.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_videoGpu<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> JString<'local> {
+    env.with_env(|env| optional_string(env, video(handle).gpu.as_deref()))
+        .resolve::<ThrowJava>()
+}
+
+/// Why the processor stitches the frames, or null when a GPU stitches them.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_videoGpuReason<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> JString<'local> {
+    env.with_env(|env| optional_string(env, video(handle).gpu_reason.as_deref()))
+        .resolve::<ThrowJava>()
+}
+
+/// Pushes a frame. Gives the next stitched frame, or null when none is ready.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_videoPush<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    frame: JByteArray<'local>,
+) -> JByteArray<'local> {
+    env.with_env(|env| -> JniResult<_> {
+        let frame = env.convert_byte_array(&frame)?;
+        let out = guarded(|| video(handle).step(Some(frame)))?;
+        optional_bytes(env, out)
+    })
+    .resolve::<ThrowJava>()
+}
+
+/// Gives the next stitched frame after the last frame, or null when there is none.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_videoFinish<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> JByteArray<'local> {
+    env.with_env(|env| -> JniResult<_> {
+        let out = guarded(|| video(handle).step(None))?;
+        optional_bytes(env, out)
+    })
+    .resolve::<ThrowJava>()
+}
+
+/// Stitches frame `n` of the range at once.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_videoFrame<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    n: jint,
+    frame: JByteArray<'local>,
+) -> JByteArray<'local> {
+    env.with_env(|env| -> JniResult<_> {
+        let frame = env.convert_byte_array(&frame)?;
+        let out = guarded(|| video(handle).frame(n, &frame))?;
+        optional_bytes(env, Some(out))
+    })
+    .resolve::<ThrowJava>()
+}
+
+/// Starts the sequence again at frame `n` of the range.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_videoSeek<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    n: jint,
+) {
+    env.with_env(|_env| -> JniResult<()> { Ok(guarded(|| video(handle).seek(n))?) })
+        .resolve::<ThrowJava>()
 }

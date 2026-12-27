@@ -7,8 +7,9 @@ use std::ffi::{c_char, CStr, CString};
 use std::sync::LazyLock;
 
 use crate::{
-    add_spherical_metadata, core, guarded, invalid, photo_band, size, DefringeHandle, Failure,
-    Handle,
+    add_spherical_metadata, core, guarded, invalid, photo_band, size,
+    video::{seconds, Part, RecordingHandle, VideoArgs, VideoHandle},
+    DefringeHandle, Failure, Handle,
 };
 
 pub const I360_OK: i32 = 0;
@@ -246,7 +247,7 @@ pub unsafe extern "C" fn i360_is_bullet_time(file: *const Handle) -> bool {
 ///
 /// # Safety
 /// `out` is null, or it has space for `len` values.
-unsafe fn write_values(values: &[f64], out: *mut f64, len: usize) -> usize {
+unsafe fn write_values<T: Copy>(values: &[T], out: *mut T, len: usize) -> usize {
     if !out.is_null() {
         // SAFETY: as the function contract says, and `values` does not overlap with memory of the caller.
         unsafe { std::ptr::copy_nonoverlapping(values.as_ptr(), out, len.min(values.len())) };
@@ -506,6 +507,393 @@ pub unsafe extern "C" fn i360_defringer_apply(
         }),
         error,
     )
+}
+
+/// A file of a recording. `second_lens` is null when the file has the two lenses.
+#[repr(C)]
+pub struct I360RecordingPart {
+    pub path: *const c_char,
+    pub frame_count: i32,
+    pub second_lens: *const c_char,
+}
+
+/// The options of a recording. `stabilization` is `lock`, `follow`, `off` or null (the default of Studio). `start` and
+/// `end` are NaN for no value.
+#[repr(C)]
+pub struct I360RecordingOptions {
+    pub stabilization: *const c_char,
+    pub start: f64,
+    pub end: f64,
+    pub rolling_shutter: bool,
+    pub camera_trim: bool,
+    pub bullet_time_view: bool,
+}
+
+/// The options of a video stitcher. `width` and `scaled_lens_size` are -1 for no value, `seam_model` can be null.
+#[repr(C)]
+pub struct I360VideoOptions {
+    pub seam_model: *const c_char,
+    pub width: i32,
+    pub scaled_lens_size: i32,
+    pub small_copy: bool,
+    pub ten_bits: bool,
+    pub seam_flow: bool,
+    pub color_fusion: bool,
+    pub seam_mix: bool,
+}
+
+/// Reads an optional C string argument.
+///
+/// # Safety
+/// As for `str_arg`.
+unsafe fn optional_str_arg<'a>(
+    value: *const c_char,
+    name: &str,
+) -> Result<Option<&'a str>, Failure> {
+    // SAFETY: as the function contract says.
+    (!value.is_null())
+        .then(|| unsafe { str_arg(value, name) })
+        .transpose()
+}
+
+/// Reads the `count` files of a recording and writes the recording to `*out`. After a failure, `*out` is null.
+///
+/// # Safety
+/// `parts` has `count` elements with valid strings. `options` and `out` are valid pointers. `error` is null or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_recording_open(
+    parts: *const I360RecordingPart,
+    count: usize,
+    fps: f64,
+    options: *const I360RecordingOptions,
+    out: *mut *mut RecordingHandle,
+    error: *mut *mut c_char,
+) -> i32 {
+    status(
+        guarded(|| {
+            if out.is_null() {
+                return Err(invalid("out is null"));
+            }
+            // SAFETY: `out` is not null and valid.
+            unsafe { *out = std::ptr::null_mut() };
+            // SAFETY: as the function contract says.
+            let options = unsafe { options.as_ref() }.ok_or_else(|| invalid("options is null"))?;
+            let parts = match parts.is_null() {
+                true if count == 0 => &[],
+                true => return Err(invalid("parts is null")),
+                // SAFETY: as the function contract says.
+                false => unsafe { std::slice::from_raw_parts(parts, count) },
+            };
+            let mut files: Vec<Part> = Vec::new();
+            for part in parts {
+                // SAFETY: as the function contract says.
+                let (path, second_lens) = unsafe {
+                    (
+                        str_arg(part.path, "path")?,
+                        optional_str_arg(part.second_lens, "second_lens")?,
+                    )
+                };
+                files.push((path.into(), part.frame_count, second_lens.map(Into::into)));
+            }
+            // SAFETY: as the function contract says.
+            let stabilization =
+                unsafe { optional_str_arg(options.stabilization, "stabilization") }?;
+            let options = core::RecordingOptions {
+                stabilization: None,
+                rolling_shutter: options.rolling_shutter,
+                start: seconds(options.start),
+                end: seconds(options.end),
+                camera_trim: options.camera_trim,
+                bullet_time_view: options.bullet_time_view,
+            };
+            let recording = RecordingHandle::open(files, fps, stabilization, options)?;
+            // SAFETY: `out` is not null and valid.
+            unsafe { *out = Box::into_raw(Box::new(recording)) };
+            Ok(())
+        }),
+        error,
+    )
+}
+
+/// # Safety
+/// `recording` is null or a pointer from `i360_recording_open`. Free it one time, after all other calls on it are
+/// complete.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_recording_free(recording: *mut RecordingHandle) {
+    if !recording.is_null() {
+        // SAFETY: as the function contract says.
+        drop(unsafe { Box::from_raw(recording) });
+    }
+}
+
+/// # Safety
+/// `recording` is null or a pointer from `i360_recording_open` that is not freed.
+unsafe fn recording_arg<'a>(
+    recording: *const RecordingHandle,
+) -> Result<&'a RecordingHandle, Failure> {
+    // SAFETY: as the function contract says.
+    unsafe { recording.as_ref() }.ok_or_else(|| invalid("the recording is null"))
+}
+
+/// Writes the numbers of the recording to `out`, at most `len`, and gives how many there are: see
+/// `RecordingHandle::info`. A null `out` only gives how many there are.
+///
+/// # Safety
+/// `recording` is a pointer from `i360_recording_open` that is not freed. `out` is null, or it has space for `len`
+/// values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_recording_info(
+    recording: *const RecordingHandle,
+    out: *mut i32,
+    len: usize,
+) -> usize {
+    // SAFETY: as the function contract says.
+    unsafe { recording_arg(recording) }.map_or(0, |recording| {
+        // SAFETY: as the function contract says.
+        unsafe { write_values(&recording.info, out, len) }
+    })
+}
+
+/// Gives the message `index` for the user, to free with `i360_string_free`, or null after the last one.
+///
+/// # Safety
+/// `recording` is a pointer from `i360_recording_open` that is not freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_recording_note(
+    recording: *const RecordingHandle,
+    index: i32,
+) -> *mut c_char {
+    // SAFETY: as the function contract says.
+    unsafe { recording_arg(recording) }
+        .ok()
+        .and_then(|recording| recording.notes.get(index as usize))
+        .map_or(std::ptr::null_mut(), |note| string(note.as_str()))
+}
+
+/// Writes the row of a lens stream in its square to `*row`, or -1 for a square stream.
+///
+/// # Safety
+/// `recording` is a pointer from `i360_recording_open` that is not freed. `row` is valid. `error` is null or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_recording_band_offset(
+    recording: *const RecordingHandle,
+    lens_width: i32,
+    lens_height: i32,
+    row: *mut i32,
+    error: *mut *mut c_char,
+) -> i32 {
+    status(
+        guarded(|| {
+            if row.is_null() {
+                return Err(invalid("row is null"));
+            }
+            // SAFETY: as the function contract says.
+            let offset =
+                unsafe { recording_arg(recording) }?.band_offset(lens_width, lens_height)?;
+            // SAFETY: `row` is not null and valid.
+            unsafe { *row = offset };
+            Ok(())
+        }),
+        error,
+    )
+}
+
+/// Writes a new video stitcher for the recording to `*out`. After a failure, `*out` is null. The video stitcher does
+/// not need the recording after the call.
+///
+/// # Safety
+/// `recording` is a pointer from `i360_recording_open` that is not freed. `options` and `out` are valid pointers.
+/// `error` is null or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_video_new(
+    recording: *const RecordingHandle,
+    lens_size: i32,
+    options: *const I360VideoOptions,
+    out: *mut *mut VideoHandle,
+    error: *mut *mut c_char,
+) -> i32 {
+    status(
+        guarded(|| {
+            if out.is_null() {
+                return Err(invalid("out is null"));
+            }
+            // SAFETY: `out` is not null and valid.
+            unsafe { *out = std::ptr::null_mut() };
+            // SAFETY: as the function contract says.
+            let (recording, options) = unsafe {
+                (
+                    recording_arg(recording)?,
+                    options.as_ref().ok_or_else(|| invalid("options is null"))?,
+                )
+            };
+            // SAFETY: as the function contract says.
+            let seam_model = unsafe { optional_str_arg(options.seam_model, "seam_model") }?;
+            let args = VideoArgs {
+                width: options.width,
+                scaled_lens_size: options.scaled_lens_size,
+                seam_model: seam_model.map(Into::into),
+            };
+            let frames = core::FrameOptions {
+                small_copy: options.small_copy,
+                ten_bits: options.ten_bits,
+                seam_mix: options.seam_mix,
+                ..Default::default()
+            };
+            let options = core::VideoStitcherOptions {
+                seam_flow: options.seam_flow,
+                color_fusion: options.color_fusion,
+                gpu: core::GpuMode::Off,
+            };
+            let video = recording.video_stitcher(lens_size, args, frames, &options)?;
+            // SAFETY: `out` is not null and valid.
+            unsafe { *out = Box::into_raw(Box::new(video)) };
+            Ok(())
+        }),
+        error,
+    )
+}
+
+/// # Safety
+/// `video` is null or a pointer from `i360_video_new`. Free it one time, after all other calls on it are complete.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_video_free(video: *mut VideoHandle) {
+    if !video.is_null() {
+        // SAFETY: as the function contract says.
+        drop(unsafe { Box::from_raw(video) });
+    }
+}
+
+/// # Safety
+/// `video` is null or a pointer from `i360_video_new` that is not freed.
+unsafe fn video_arg<'a>(video: *const VideoHandle) -> Result<&'a VideoHandle, Failure> {
+    // SAFETY: as the function contract says.
+    unsafe { video.as_ref() }.ok_or_else(|| invalid("the video stitcher is null"))
+}
+
+/// Writes the 4 values of `VideoHandle::sizes` to `out`: `len` and the result are as for `i360_recording_info`.
+///
+/// # Safety
+/// `video` is a pointer from `i360_video_new` that is not freed. `out` is null, or it has space for `len` values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_video_sizes(
+    video: *const VideoHandle,
+    out: *mut i32,
+    len: usize,
+) -> usize {
+    // SAFETY: as the function contract says.
+    unsafe { video_arg(video) }.map_or(0, |video| {
+        // SAFETY: as the function contract says.
+        unsafe { write_values(&video.sizes, out, len) }
+    })
+}
+
+/// Writes a frame of the video to `*out`. Without a frame, its `data` is null.
+///
+/// # Safety
+/// `out` is null or a valid pointer. `error` is null or valid.
+unsafe fn write_frame(
+    out: *mut I360Buffer,
+    error: *mut *mut c_char,
+    call: impl FnOnce() -> Result<(Option<Vec<u8>>, [i32; 4]), Failure>,
+) -> i32 {
+    status(
+        guarded(|| {
+            if out.is_null() {
+                return Err(invalid("out is null"));
+            }
+            let (frame, [width, height, ..]) = call()?;
+            let empty = I360Buffer {
+                data: std::ptr::null_mut(),
+                len: 0,
+                width: 0,
+                height: 0,
+            };
+            let frame = frame.map_or(empty, |frame| buffer(frame, width as u32, height as u32));
+            // SAFETY: `out` is not null and valid.
+            unsafe { *out = frame };
+            Ok(())
+        }),
+        error,
+    )
+}
+
+/// Pushes a frame and writes the next stitched frame to `*out`, to free with `i360_buffer_free`. When none is ready,
+/// `out->data` is null.
+///
+/// # Safety
+/// `video` is a pointer from `i360_video_new` that is not freed. `frame` has `len` bytes. `out` is valid. `error` is
+/// null or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_video_push(
+    video: *const VideoHandle,
+    frame: *const u8,
+    len: usize,
+    out: *mut I360Buffer,
+    error: *mut *mut c_char,
+) -> i32 {
+    // SAFETY: as the function contract says.
+    unsafe {
+        write_frame(out, error, || {
+            let video = video_arg(video)?;
+            let frame = bytes(frame, len)?.to_vec();
+            Ok((video.step(Some(frame))?, video.sizes))
+        })
+    }
+}
+
+/// Writes the next stitched frame after the last frame to `*out`, as `i360_video_push`.
+///
+/// # Safety
+/// `video` is a pointer from `i360_video_new` that is not freed. `out` is valid. `error` is null or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_video_finish(
+    video: *const VideoHandle,
+    out: *mut I360Buffer,
+    error: *mut *mut c_char,
+) -> i32 {
+    // SAFETY: as the function contract says.
+    unsafe {
+        write_frame(out, error, || {
+            let video = video_arg(video)?;
+            Ok((video.step(None)?, video.sizes))
+        })
+    }
+}
+
+/// Stitches frame `n` of the range at once and writes it to `*out`, to free with `i360_buffer_free`.
+///
+/// # Safety
+/// As for `i360_video_push`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_video_frame(
+    video: *const VideoHandle,
+    n: i32,
+    frame: *const u8,
+    len: usize,
+    out: *mut I360Buffer,
+    error: *mut *mut c_char,
+) -> i32 {
+    // SAFETY: as the function contract says.
+    unsafe {
+        write_frame(out, error, || {
+            let video = video_arg(video)?;
+            Ok((Some(video.frame(n, bytes(frame, len)?)?), video.sizes))
+        })
+    }
+}
+
+/// Starts the sequence again: the next frame of `i360_video_push` is frame `n` of the range.
+///
+/// # Safety
+/// `video` is a pointer from `i360_video_new` that is not freed. `error` is null or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_video_seek(
+    video: *const VideoHandle,
+    n: i32,
+    error: *mut *mut c_char,
+) -> i32 {
+    // SAFETY: as the function contract says.
+    status(guarded(|| unsafe { video_arg(video) }?.seek(n)), error)
 }
 
 /// Makes the remap planes into `*out`. `width` -1 is the default width (`2 * lens_width`). Free them with
@@ -804,6 +1192,160 @@ mod tests {
         take(error);
         unsafe { i360_defringer_free(filter) };
         unsafe { i360_defringer_free(std::ptr::null_mut()) };
+    }
+
+    /// The frames of the core for the same input: `tests/fixtures/synthetic_video.yuv` (its first 3 frames).
+    #[test]
+    fn stitches_a_video_through_the_c_api() {
+        let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../tests/fixtures");
+        let path = c(&format!("{fixtures}/synthetic_video.insv"));
+        let expected = std::fs::read(format!("{fixtures}/synthetic_video.yuv")).unwrap();
+        let part = |frame_count| I360RecordingPart {
+            path: path.as_ptr(),
+            frame_count,
+            second_lens: std::ptr::null(),
+        };
+        let lock = c("lock");
+        let options = I360RecordingOptions {
+            stabilization: lock.as_ptr(),
+            start: f64::NAN,
+            end: f64::NAN,
+            rolling_shutter: true,
+            camera_trim: true,
+            bullet_time_view: false,
+        };
+        let mut error = std::ptr::null_mut();
+        let mut recording = std::ptr::NonNull::<RecordingHandle>::dangling().as_ptr();
+        let mut open = |parts: &[I360RecordingPart], options: *const _, out: *mut *mut _| {
+            let code = unsafe {
+                i360_recording_open(parts.as_ptr(), parts.len(), 10.0, options, out, &mut error)
+            };
+            (
+                code,
+                take(std::mem::replace(&mut error, std::ptr::null_mut())),
+            )
+        };
+        for (parts, options, out) in [
+            (&[part(3)][..], std::ptr::null(), &raw mut recording),
+            (&[], &raw const options, &raw mut recording),
+            (&[part(-3)], &raw const options, &raw mut recording),
+            (&[part(3)], &raw const options, std::ptr::null_mut()),
+        ] {
+            let (code, message) = open(parts, options, out);
+            assert_eq!(code, I360_INVALID_ARGUMENT);
+            assert!(message.is_some());
+            assert!(recording.is_null());
+        }
+        assert_eq!(open(&[part(3)], &options, &mut recording), (I360_OK, None));
+
+        let mut info = [0; 9];
+        assert_eq!(
+            unsafe { i360_recording_info(recording, info.as_mut_ptr(), 9) },
+            8
+        );
+        assert_eq!(info, [3, 0, 3, 1, 1, -1, -1, 3, 0]);
+        let note = |i| take(unsafe { i360_recording_note(recording, i) });
+        assert!(note(0).unwrap().contains("the time of all frames"));
+        assert_eq!((note(1), note(-1)), (None, None));
+        let mut row = 0;
+        let mut offset = |height| unsafe {
+            i360_recording_band_offset(recording, 64, height, &mut row, std::ptr::null_mut())
+        };
+        assert_eq!(offset(32), I360_UNSUPPORTED);
+        assert_eq!(offset(64), I360_OK);
+        assert_eq!(row, -1);
+
+        let options = |width| I360VideoOptions {
+            seam_model: std::ptr::null(),
+            width,
+            scaled_lens_size: -1,
+            small_copy: false,
+            ten_bits: false,
+            seam_flow: true,
+            color_fusion: true,
+            seam_mix: false,
+        };
+        let mut video = std::ptr::NonNull::<VideoHandle>::dangling().as_ptr();
+        let mut start = |width, recording| unsafe {
+            i360_video_new(
+                recording,
+                64,
+                &options(width),
+                &mut video,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(start(126, recording), I360_INVALID_ARGUMENT);
+        assert_eq!(start(-1, std::ptr::null_mut()), I360_INVALID_ARGUMENT);
+        assert_eq!(start(-1, recording), I360_OK);
+        // The video stitcher does not need the recording.
+        unsafe { i360_recording_free(recording) };
+        let mut sizes = [0; 4];
+        assert_eq!(unsafe { i360_video_sizes(video, sizes.as_mut_ptr(), 4) }, 4);
+        assert_eq!(sizes, [128, 64, 64 * 128 * 3 / 2, 128 * 64 * 3 / 2]);
+
+        let frame = |n: usize| -> Vec<u8> {
+            let luma = (0..2 * 64 * 64).map(|k| 40 + (k % 64 * 7 + k / 64 * 13 + n * 5) % 150);
+            let colour = (0..64 * 64).map(|k| 110 + (k * 3 + n) % 30);
+            luma.chain(colour).map(|sample| sample as u8).collect()
+        };
+        let give = |call: &dyn Fn(*mut I360Buffer) -> i32| {
+            let mut out = std::mem::MaybeUninit::uninit();
+            assert_eq!(call(out.as_mut_ptr()), I360_OK);
+            let out: I360Buffer = unsafe { out.assume_init() };
+            let frame = unsafe { bytes(out.data, out.len) }.ok().unwrap().to_vec();
+            unsafe { i360_buffer_free(out) };
+            frame
+        };
+        let none = std::ptr::null_mut();
+        let mut stitched = Vec::new();
+        for n in 0..3 {
+            let frame = frame(n);
+            let push =
+                |out| unsafe { i360_video_push(video, frame.as_ptr(), frame.len(), out, none) };
+            stitched.extend(give(&push));
+        }
+        for _ in 0..3 {
+            stitched.extend(give(&|out| unsafe { i360_video_finish(video, out, none) }));
+        }
+        assert_eq!(stitched.len(), 3 * 128 * 64 * 3 / 2);
+        // Processors can give a byte that is different by 1.
+        let different = stitched
+            .iter()
+            .zip(&expected)
+            .filter(|(a, b)| a.abs_diff(**b) > 1);
+        assert!(different.count() < 20);
+
+        let last = frame(2);
+        let jump =
+            |n, out| unsafe { i360_video_frame(video, n, last.as_ptr(), last.len(), out, none) };
+        assert_eq!(give(&|out| jump(2, out)).len(), 128 * 64 * 3 / 2);
+        let mut out = std::mem::MaybeUninit::uninit();
+        assert_eq!(jump(3, out.as_mut_ptr()), I360_INVALID_ARGUMENT);
+        assert_eq!(jump(2, none.cast()), I360_INVALID_ARGUMENT);
+        assert_eq!(
+            unsafe { i360_video_seek(video, -1, none) },
+            I360_INVALID_ARGUMENT
+        );
+        assert_eq!(unsafe { i360_video_seek(video, 0, none) }, I360_OK);
+        assert!(give(&|out| unsafe {
+            i360_video_push(video, last.as_ptr(), last.len(), out, none)
+        })
+        .is_empty());
+        unsafe { i360_video_free(video) };
+        // A null pointer is an error, not a crash.
+        unsafe {
+            i360_video_free(std::ptr::null_mut());
+            i360_recording_free(std::ptr::null_mut());
+            assert_eq!(
+                i360_video_seek(std::ptr::null(), 0, none),
+                I360_INVALID_ARGUMENT
+            );
+            assert_eq!(
+                i360_recording_info(std::ptr::null(), std::ptr::null_mut(), 0),
+                0
+            );
+        }
     }
 
     #[test]

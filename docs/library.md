@@ -2,12 +2,11 @@
 
 The core does not decode images, encode images or run ffmpeg. It reads the trailer from a
 seekable source and stitches decoded pixels. For a stabilized video, `Recording` and `VideoStitcher` stitch
-each decoded frame with its own rotation (Rust, Node.js and Python for now, see [Video](#video)). The core also makes
+each decoded frame with its own rotation (see [Video](#video)). The core also makes
 remap planes that you give to your own ffmpeg, for a video without stabilization. The planes have no seam flow, no
 colour fusion and no rolling shutter correction, thus an object near the camera can show two times at the seam. They are
-only for square lens streams: a Bullet Time file gives "unsupported", also when it is stitchable. The Kotlin and
-Java packages have only the remap planes for now. The `Denoiser` filters the noise of stitched
-video frames. It is in all packages, but not in the iOS library. Thus, the core stays small, and your
+only for square lens streams: a Bullet Time file gives "unsupported", also when it is stitchable.
+The `Denoiser` filters the noise of stitched video frames. It is in all packages, but not in the iOS library. Thus, the core stays small, and your
 application keeps its image pipeline and its transcode settings. The `Denoiser` runs on the GPU when there is
 one, with the same bytes as on the processor. In Rust, this needs the feature `gpu` (see [Rust](#rust)). The packages
 for Node.js, Python, Kotlin and Java have it. To use the processor, give the GPU option `off` (see
@@ -49,8 +48,8 @@ The feature `seam-model` is off by default. It adds `SeamModel`: a neural networ
 flow; an error of the network is an error of `frame_flow`. As for the DIS flow, give the mean of the flows of the
 frames t - 2 to t + 2 (`FrameFlow::mean`) to the stitch of frame t. `with_seam_mix()`, after `with_seam_model`,
 mixes the network flow with the DIS flow (see [Seam model](seam-model.md#mix-with-the-dis-flow)). The feature uses tract, as `wind-filter`, and
-has the same limits: Windows on ARM needs clang. The CLI uses it for `--seam-model`. The packages for Node.js and Python
-have it, those for Kotlin and Java do not have it for now. `SeamModel::named(name)` takes `builtin` or a path, as the CLI.
+has the same limits: Windows on ARM needs clang. The CLI uses it for `--seam-model`. The packages for Node.js, Python,
+Kotlin and Java have it. `SeamModel::named(name)` takes `builtin` or a path, as the CLI.
 
 `Defringer` removes the purple fringes from the frames of a stitched video, in place: `Defringer::new(width, height)`,
 then `apply(frame)` for each frame in order, after the denoise. `Trailer::studio_defringes` tells whether the camera asks
@@ -64,7 +63,7 @@ you scale the streams down before a stabilized stitch, also call `FrameStitcher:
 For the lenses of a small copy (`.lrv`), first call `FrameStitcher::with_small_copy_lenses`.
 For frames with 10 bits, call `FrameStitcher::with_ten_bits` (before `gpu_video`) and make the denoise with
 `Denoiser::with_ten_bits`. A frame then has 2 bytes for each sample, the low byte first (`yuv420p10le` of ffmpeg), with
-full range. The packages for Node.js and Python have it too, those for Kotlin and Java have only 8-bit frames for now.
+full range. The packages for Node.js, Python, Kotlin and Java have it too.
 
 `Recording::open` prepares the camera data of a full video recording, as the CLI does. Give it the files of the
 recording (`RecordingPart::open`), the frame rate and the options (`RecordingOptions`). The parts of a split recording become
@@ -72,7 +71,7 @@ one recording. The result has the `stitcher`, the range of output frames that In
 rotation of each frame of that range (`rotations`). Output frame n is at the time n / fps. When the camera did not write
 a frame, show the frame before it again: the filter `fps` of ffmpeg does this. If `file_times` is `false`, the
 frame times of the files are not usable: use each frame of the files as one output frame. `notes` has the messages for
-the user. The packages for Node.js and Python have it too, those for Kotlin and Java do not have it for now.
+the user. The packages for Node.js, Python, Kotlin and Java have it too.
 
 `VideoStitcher` stitches the frames of a video with the seam flow and the colour fusion, on the GPU when there is one.
 Give it a `FrameStitcher` and the rotations of a `Recording`. `push(frame)` takes the decoded frames in order and gives
@@ -80,8 +79,8 @@ the stitched frames in the same order: the first one comes with the third frame,
 last frame, call `finish()` until it gives `None`. For a jump, `frame(n, picture)` gives frame n at once, and `seek(n)`
 starts the sequence again at frame n. A frame of a jump can be a little different at the seam, because its seam flow
 does not use the frames near it. On the processor, the sequence is the same to the byte as the video of the CLI without
-the denoise. Push the stitched frames into a `Denoiser` for the denoise. The packages for Node.js and Python have it too,
-those for Kotlin and Java do not have it for now.
+the denoise. Push the stitched frames into a `Denoiser` for the denoise. The packages for Node.js, Python, Kotlin and
+Java have it too. The iOS library stitches on the processor.
 
 `video_key_samples` gives the numbers of the key frames of a video track. A decoder gives such a frame faster than the
 other frames: use it for a fast picture while a user moves along the timeline.
@@ -451,8 +450,8 @@ val file = contentResolver.openFileDescriptor(uri, "r")!!.use { Insta360File.ope
 
 `addSphericalMetadata` needs file paths, also on Android. Give it files in the cache folder of the app.
 
-The Kotlin library has no video stitcher. For a video without stabilization, decode the two lens streams with
-`MediaCodec` and stitch them in a GLES or Vulkan shader of the app. `file.videoMaps(lensWidth, lensHeight)` gives the
+For a stabilized video, see [Stabilized video](#stabilized-video-2). For a fast preview without stabilization, decode
+the two lens streams with `MediaCodec` and stitch them in a GLES or Vulkan shader of the app. `file.videoMaps(lensWidth, lensHeight)` gives the
 planes that `FFMPEG_FILTER` uses: for each output pixel, the pixel position in the stream of lens 0 (`x0`, `y0`) and of
 lens 1 (`x1`, `y1`), as 16-bit little-endian values (65535: outside that lens), and the blend weight of lens 0 (`mask`,
 0 to 255). Load the planes as textures once, then mix the two samples with the weight for each frame. Give `videoMaps`
@@ -484,11 +483,42 @@ On the GPU, the stitch needs approximately 212 MB more (see [Photo stitch on the
 The row stride of the source bitmap must be its width x 4, else the call gives `IllegalArgumentException`. The pixels of a bitmap are not on the Java heap, thus the
 heap limit of the app does not apply to them.
 
+### Stabilized video
+
+See [Video](#video) for the input frames and the ffmpeg command. It is on all targets, also iOS.
+
+```kotlin
+val parts = listOf(RecordingPart("VID_20260101_100000_00_001.insv", 300)) // One for each file of the recording
+Recording.open(parts, 30000 / 1001.0).use { recording ->
+    recording.videoStitcher(3840, VideoStitcherOptions(width = 3840)).use { video -> // The size of the lens streams
+        val frame = ByteArray(video.inputFrameBytes)
+        repeat(recording.count) {
+            input.readFully(frame) // A DataInputStream with the output of ffmpeg
+            video.push(frame)?.let(::encode) // null for the first 2 frames (3 on the GPU)
+        }
+        while (true) encode(video.finish() ?: break)
+    }
+}
+```
+
+`recording.first` and `recording.count` are the range of frames that Insta360 Studio keeps: decode only these frames.
+`RecordingOptions` has `stabilization`, `rollingShutter`, `start`, `end`, `cameraTrim` and `bulletTimeView`.
+`VideoStitcherOptions` has `width`, `scaledLensSize`, `smallCopy`, `tenBits`, `seamFlow`, `colorFusion`, `seamModel`,
+`seamMix` and `gpu`.
+
+For a jump, `video.frame(n, frame)` gives frame n of the range at once, and `video.seek(n)` starts the sequence again at
+frame n. On the JVM and Android, `video.gpu` and `video.gpuReason` tell which one stitches the frames. The calls must be
+one after the other, as for the `Denoiser`.
+
+An input frame of an 8K video has 44 MB (88 MB with 10 bits), and the stitcher holds some frames in native memory. For a
+phone, scale the lens pictures down while you decode them (`scaledLensSize`) and use a narrow output.
+
 ### Denoise
 
 `Denoiser` is the block denoise of the CLI (on by default there): a temporal filter of stitched frames. It is on the JVM and
-Android, and not on iOS. A frame is planar YUV 4:2:0 with 8 bit samples (`width * height * 3 / 2` bytes: Y, then U,
-then V). Push the frames in order. The filtered frame n comes out when you push the frame n + 3, and `finish` gives
+Android, and not on iOS. A frame is planar YUV 4:2:0 (`width * height * 3 / 2` bytes: Y, then U, then V). For samples with
+10 bits in two bytes (`yuv420p10le`), use `tenBits = true`.
+Push the frames in order. The filtered frame n comes out when you push the frame n + 3, and `finish` gives
 the last 3.
 
 ```kotlin
@@ -572,7 +602,7 @@ are for arm64-v8a and x86_64, aligned to 16 KB pages.
 Maven and plain Java projects use the JVM artifact `eu.gryta:insta360-stitch-jvm`. Each slow operation has a blocking
 form and a `CompletableFuture` form. The future forms run on a shared thread pool, or on the `Executor` that you give.
 The executor is the last argument, except for `openAsync(path, executor, gpu)` and
-`Denoiser.createAsync(width, height, strength, settings, executor, gpu)`: there, the GPU option comes after it. The
+`Denoiser.createAsync(width, height, strength, settings, executor, gpu, tenBits)`: there, other options come after it. The
 Java forms also include `previewAsync` and `Insta360Stitch.addSphericalMetadataAsync`.
 
 ```java
@@ -610,6 +640,26 @@ try (Denoiser denoiser = new Denoiser(7680, 3840)) { // push and finish throw IO
 }
 ```
 
+A stabilized video (see [Stabilized video](#stabilized-video-2) in the Kotlin section): `push`, `finish` and `frame` block
+and can throw `IOException`. `pushAsync`, `finishAsync` and `frameAsync` give a `CompletableFuture`, and so do
+`Recording.openAsync` and `videoStitcherAsync`. The options have setters.
+
+```java
+var options = new VideoStitcherOptions();
+options.setWidth(3840);
+var parts = List.of(new RecordingPart("VID_20260101_100000_00_001.insv", 300)); // One for each file of the recording
+try (Recording recording = Recording.open(parts, 30000 / 1001.0);
+        VideoStitcher video = recording.videoStitcher(3840, options)) { // The size of the lens streams in the file
+    byte[] frame = new byte[video.getInputFrameBytes()];
+    for (int n = 0; n < recording.getCount(); n++) {
+        input.readFully(frame); // A DataInputStream with the output of ffmpeg
+        byte[] stitched = video.push(frame); // null for the first 2 frames (3 on the GPU)
+        if (stitched != null) encode(stitched);
+    }
+    for (byte[] last = video.finish(); last != null; last = video.finish()) encode(last);
+}
+```
+
 `stitchBracket` and `Defringer.apply` block, and `stitchBracketAsync` and `applyAsync` give a
 `CompletableFuture<byte[]>`. `GpsPoint` is a Java record.
 
@@ -626,8 +676,9 @@ class loader that the applications share.
 
 ## Video
 
-`Recording` and `VideoStitcher` (Rust, [Node.js](#stabilized-video) and [Python](#stabilized-video-1)) stitch a video with the
-stabilization, the seam flow and the colour fusion, as the CLI. You decode the frames and encode the result.
+`Recording` and `VideoStitcher` (Rust, [Node.js](#stabilized-video), [Python](#stabilized-video-1),
+[Kotlin](#stabilized-video-2) and [Java](#java)) stitch a video with the stabilization, the seam flow and the colour fusion,
+as the CLI. You decode the frames and encode the result.
 
 An input frame is planar YUV 4:2:0 (`yuv420p`, or `yuv420p10le` for 10 bits) in full range, with the two lens pictures
 stacked, lens 0 on top. Output frame n of the recording is at the time n / fps. This command gives these frames for a
@@ -646,17 +697,17 @@ Get the size, the frame rate and the number of frames of the lens streams from f
 `nb_frames`). Other files:
 
 - **More than one file.** The camera splits a long recording. Give all the files to one `Recording`, and decode them one
-  after the other: `part_frames` (Node.js: `partFrames`) has the number of output frames of each file.
+  after the other: `part_frames` (`partFrames` in Node.js and Kotlin) has the number of output frames of each file.
 - **One file for each lens** (X3, ONE X2, ONE X). Give the `_10_` file as the second lens. In ffmpeg, lens 0 is `0:v:0`
   of the `_00_` file and lens 1 is `0:v:0` of the `_10_` file.
 - **A small copy (.lrv).** It has one stream with the two lenses side by side, lens 0 on the left: use the filter `crop`
   in place of the two streams, and set the option for a small copy.
 - **A source that is not in full range** (X6). Change the range to full in ffmpeg (`scale=in_range=tv:out_range=pc`).
-- **Bullet Time.** The streams have half the height: `band_offset` (Node.js: `bandOffset`) gives the row for the filter
+- **Bullet Time.** The streams have half the height: `band_offset` (`bandOffset` in Node.js and Kotlin) gives the row for the filter
   `pad`, which makes them square.
 - **A narrow output.** Scale the lens pictures to half the output width with the area filter, and give their size as the
   scaled lens size. The stitch is then faster and does not alias.
-- **Wrong frame times.** If `file_times` (Node.js: `fileTimes`) is false, do not use the filter `fps`: each frame of the
+- **Wrong frame times.** If `file_times` (`fileTimes` in Node.js and Kotlin) is false, do not use the filter `fps`: each frame of the
   files is one output frame.
 
 The seam model is a neural network for the seam flow (see [Seam model](seam-model.md)): `builtin` is the network of this
@@ -779,8 +830,8 @@ Each API has three types of error, and an internal error:
 | Rust | `Error::Unsupported` | `Error::Io` | `Error::InvalidArgument` |
 | Kotlin and Java | `Insta360UnsupportedException` | `eu.gryta.insta360stitch.IOException` (`java.io.IOException` on the JVM and Android) | `IllegalArgumentException` |
 
-Kotlin and Java also throw `IllegalStateException` for a call after `close()` and for a call to a `Denoiser` during
-another call.
+Kotlin and Java also throw `IllegalStateException` for a call after `close()`, and for a call to a `Denoiser`, a `Defringer`
+or a `VideoStitcher` during another call.
 
 A value of the wrong type is an error in the calling code too. In Node.js, the call then throws immediately and gives no
 promise. If the photo or the frame is not a `Buffer` or a `Uint8Array`, the message starts with `invalid argument:`. For

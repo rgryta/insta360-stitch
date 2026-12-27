@@ -79,8 +79,16 @@ internal object Native {
     @JvmStatic external fun videoMaps(handle: Long, lensWidth: Int, lensHeight: Int, width: Int, size: IntArray): Array<ByteArray>
 
     /** A pointer to a new denoiser. [strength] multiplies the knee and the limit of the filter. */
-    @JvmStatic external fun denoiserNew(width: Int, height: Int, strength: Float, gpuOff: Boolean): Long
-    @JvmStatic external fun denoiserWithSettings(width: Int, height: Int, strength: Float, knee: Float, limit: Int, gpuOff: Boolean): Long
+    @JvmStatic external fun denoiserNew(width: Int, height: Int, strength: Float, gpuOff: Boolean, tenBits: Boolean): Long
+    @JvmStatic external fun denoiserWithSettings(
+        width: Int,
+        height: Int,
+        strength: Float,
+        knee: Float,
+        limit: Int,
+        gpuOff: Boolean,
+        tenBits: Boolean,
+    ): Long
 
     @JvmStatic external fun denoiserFree(handle: Long)
 
@@ -101,6 +109,63 @@ internal object Native {
     @JvmStatic external fun defringerFree(handle: Long)
 
     @JvmStatic external fun defringerApply(handle: Long, frame: ByteArray): ByteArray
+
+    /** One element of the arrays for each file. [start] and [end] are NaN for no value. */
+    @JvmStatic external fun recordingOpen(
+        paths: Array<String>,
+        frameCounts: IntArray,
+        secondLenses: Array<String?>,
+        fps: Double,
+        stabilization: String?,
+        rollingShutter: Boolean,
+        start: Double,
+        end: Double,
+        cameraTrim: Boolean,
+        bulletTimeView: Boolean,
+    ): Long
+
+    @JvmStatic external fun recordingFree(handle: Long)
+
+    /** See [RecordingInfo]. */
+    @JvmStatic external fun recordingInfo(handle: Long): IntArray
+
+    /** Null after the last note. */
+    @JvmStatic external fun recordingNote(handle: Long, index: Int): String?
+
+    /** -1 for a square stream. */
+    @JvmStatic external fun recordingBandOffset(handle: Long, lensWidth: Int, lensHeight: Int): Int
+
+    /** A pointer to a new video stitcher. [width] and [scaledLensSize] are -1 for no value. */
+    @JvmStatic external fun videoNew(
+        recording: Long,
+        lensSize: Int,
+        width: Int,
+        scaledLensSize: Int,
+        smallCopy: Boolean,
+        tenBits: Boolean,
+        seamFlow: Boolean,
+        colorFusion: Boolean,
+        seamModel: String?,
+        seamMix: Boolean,
+        gpuOff: Boolean,
+    ): Long
+
+    @JvmStatic external fun videoFree(handle: Long)
+
+    /** The width and the height of an output frame, then the bytes of an input frame and of an output frame. */
+    @JvmStatic external fun videoSizes(handle: Long): IntArray
+
+    @JvmStatic external fun videoGpu(handle: Long): String?
+
+    @JvmStatic external fun videoGpuReason(handle: Long): String?
+
+    @JvmStatic external fun videoPush(handle: Long, frame: ByteArray): ByteArray?
+
+    @JvmStatic external fun videoFinish(handle: Long): ByteArray?
+
+    @JvmStatic external fun videoFrame(handle: Long, n: Int, frame: ByteArray): ByteArray
+
+    @JvmStatic external fun videoSeek(handle: Long, n: Int)
 
     @JvmStatic external fun addSphericalMetadata(input: String, output: String)
 

@@ -1,9 +1,15 @@
 package eu.gryta.insta360stitch
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.lang.ref.Cleaner
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
 import kotlin.concurrent.write
+import kotlin.coroutines.cancellation.CancellationException
 
 /** Frees the native files that the caller did not close. One daemon thread for the library. */
 internal val cleaner: Cleaner = Cleaner.create()
@@ -19,10 +25,21 @@ internal class NativeHandle(
     private val release: (Long) -> Unit = Native::free,
 ) : Runnable {
     private val lock = ReentrantReadWriteLock()
+    private val busy = AtomicBoolean(false)
 
     fun <T> use(block: (Long) -> T): T = lock.read {
         check(value != 0L) { "the $name is closed" }
         block(value)
+    }
+
+    /** [use] for the frames of a video, which have an order: a call during another call is an error. */
+    fun <T> useAlone(block: (Long) -> T): T {
+        check(busy.compareAndSet(false, true)) { "the previous call of the $name has not finished; await each call" }
+        try {
+            return use(block)
+        } finally {
+            busy.set(false)
+        }
     }
 
     /** For `close()`: in a band handler, the write lock would wait for the call that runs the handler, thus forever. */
@@ -34,4 +51,30 @@ internal class NativeHandle(
             value = 0
         }
     }
+}
+
+/** Makes a native object off the calling thread. If the coroutine is cancelled, [make] continues to its end, and the new object is closed. */
+internal suspend fun <T : AutoCloseable> createOnIo(make: () -> T): T {
+    var made: T? = null
+    try {
+        return withContext(Dispatchers.IO) { make().also { made = it } }
+    } catch (e: CancellationException) {
+        made?.close()
+        throw e
+    }
+}
+
+/** Makes a native object on [executor]. If the future is cancelled, [make] continues to its end, and the new object is closed. */
+internal fun <T : AutoCloseable> createAsync(executor: Executor, make: () -> T): CompletableFuture<T> {
+    val future = CompletableFuture<T>()
+    executor.execute {
+        try {
+            val made = make()
+            // A cancelled future does not take the object.
+            if (!future.complete(made)) made.close()
+        } catch (e: Throwable) {
+            future.completeExceptionally(e)
+        }
+    }
+    return future
 }
