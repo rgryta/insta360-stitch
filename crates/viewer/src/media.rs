@@ -15,6 +15,9 @@ use crate::input::*;
 use crate::sound::SoundPart;
 use crate::Result;
 
+/// The largest difference (s) between the ends of a recording and of its small copy.
+pub const LENGTH_TOLERANCE: f64 = 0.5;
+
 /// A stitched panorama.
 pub struct Picture {
     pub width: usize,
@@ -109,7 +112,9 @@ impl Video {
         let small = small_copies_of(&parts)
             .and_then(|parts| Source::open(&parts).ok())
             .map(|(small, _)| small)
-            .filter(|small| (small.time_of(small.rotations.len() - 1) - end).abs() < 0.5);
+            .filter(|small| {
+                (small.time_of(small.rotations.len() - 1) - end).abs() < LENGTH_TOLERANCE
+            });
         let lenses = 2 * source.parts[0].probe.lens_size;
         Ok(Video {
             end,

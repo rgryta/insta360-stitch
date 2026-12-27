@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
-use crate::media::{is_photo, photo, Decode, Picture, Video};
+use crate::media::{is_photo, photo, Decode, Picture, Video, LENGTH_TOLERANCE};
 use crate::sound::{Clock, Sound};
 use crate::Result;
 
@@ -263,6 +263,7 @@ impl Shared {
     }
 
     fn play(&self, video: &mut Video, time: f64, original: bool) -> Result<()> {
+        let end = video.end;
         let small = video.small.as_mut().filter(|_| !original);
         let track = small.unwrap_or(&mut video.play);
         let decode = track.decode(track.frame_at(time), usize::MAX)?;
@@ -270,7 +271,7 @@ impl Shared {
         self.show(|shown| shown.error = None);
         let (mut next, mut skipped) = (first, 0);
         let clock = Clock::default();
-        let _sound = Sound::start(track.sound(first), clock.clone(), self.muted.clone());
+        let sound = Sound::start(track.sound(first), clock.clone(), self.muted.clone());
         let message = self.frames(decode, |n, frame| {
             next = n + 1;
             let time = track.time_of(n);
@@ -290,7 +291,8 @@ impl Shared {
             skipped = 0;
             let early = clock.now().map_or(0.0, |now| due - now);
             let go_on = self.wait(Duration::from_secs_f64(early.max(0.0)));
-            self.show_picture(picture, Some(time));
+            // A small copy can have some frames more than the recording.
+            self.show_picture(picture, Some(time.min(end)));
             if clock.now().is_none() {
                 clock.set(0.0);
             }
@@ -299,10 +301,13 @@ impl Shared {
         if self.queue.lock().unwrap().stop {
             return Ok(());
         }
-        if next <= track.last() {
+        drop(sound);
+        // A small copy can also have some frames less.
+        if end - track.time_of(next) > LENGTH_TOLERANCE {
             return Err(format!("The play cannot go on from here. {message}").into());
         }
-        Ok(())
+        self.show(|shown| shown.playing = false);
+        self.jump(video, end, false)
     }
 
     /// The first frame of a decoder. `None`: the window asked for something else.
@@ -596,6 +601,8 @@ mod tests {
         };
         let player = Player::start(8192, || {});
         open(&player, input);
+        // The pictures of the open: else the first one of the play can be one of them.
+        assert_eq!((picture(&player).0, picture(&player).0), (256, 512));
         for (original, width) in [(false, 256), (true, 512)] {
             player.ask(Want::Play {
                 time: 1.0,
@@ -613,9 +620,9 @@ mod tests {
             }
             let seconds = start.elapsed().as_secs_f64();
             assert!(seconds > 0.8, "{seconds}");
-            while player.shown().playing {
-                assert!(start.elapsed().as_secs() < 60);
-            }
+            // Then the sharp picture of the last frame.
+            assert_eq!(picture(&player), (512, 59, 59.0 / 30.0));
+            assert!(!player.shown().playing);
         }
         // A stop during the play.
         player.ask(Want::Play {
@@ -729,6 +736,32 @@ mod tests {
         }
         assert_eq!(picture(&player), (256, 30, 1.0));
         drop(player);
+        std::fs::remove_dir_all(folder).ok();
+    }
+
+    #[test]
+    fn the_play_of_a_shorter_or_longer_small_copy_ends_with_the_sharp_last_frame() {
+        let Some((_one, folder, input)) = recording("other-length", false) else {
+            return;
+        };
+        for frames in [55, 65] {
+            make(&small_copy_of(&input), frames, 2, &[]);
+            let player = Player::start(8192, || {});
+            open(&player, input.clone());
+            assert_eq!((picture(&player).0, picture(&player).0), (256, 512));
+            player.ask(Want::Play {
+                time: 1.5,
+                original: false,
+            });
+            let end = 59.0 / 30.0;
+            let mut last = picture(&player);
+            while last.0 == 256 {
+                assert!(last.2 <= end, "{last:?}");
+                last = picture(&player);
+            }
+            assert_eq!(last, (512, 59, end));
+            assert!(!player.shown().playing);
+        }
         std::fs::remove_dir_all(folder).ok();
     }
 
