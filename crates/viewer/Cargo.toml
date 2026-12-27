@@ -15,6 +15,7 @@ insta360-stitch = { workspace = true, features = ["gpu"] }
 eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "wayland", "wgpu_no_default_features", "x11"] }
 image = { version = "0.25", default-features = false, features = ["jpeg"] } # Decode only
 rfd = "0.18" # The dialog that opens a file
+cpal = "0.18.2"
 
 # Loads the Wayland library at the start: else the build needs its development files.
 [target.'cfg(target_os = "linux")'.dependencies]

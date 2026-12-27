@@ -11,6 +11,7 @@ use insta360_stitch::{
 };
 
 use crate::input::*;
+use crate::sound::SoundPart;
 use crate::Result;
 
 /// A stitched panorama.
@@ -285,6 +286,35 @@ impl Track {
         }
     }
 
+    /// The sound from frame `first` to the end.
+    pub fn sound(&self, first: usize) -> Vec<SoundPart> {
+        let ranges = self.ranges(first, usize::MAX).into_iter();
+        ranges
+            .map(|(part, range)| SoundPart {
+                input: part.input.clone(),
+                range: audio_range(&part.probe, range),
+                seconds: range.count as f64 / part.probe.fps,
+            })
+            .collect()
+    }
+
+    /// The parts that have the `count` frames from frame `first`, and the frames in each part.
+    fn ranges(&self, first: usize, count: usize) -> Vec<(&Part, FrameRange)> {
+        let source = &self.source;
+        let range = FrameRange {
+            first: source.first + first,
+            count: count.min(source.rotations.len() - first),
+            repeat_last: 0,
+        };
+        let mut before = 0;
+        let mut ranges = Vec::new();
+        for part in &source.parts {
+            ranges.extend(range_of_part(range, before, part.frames).map(|range| (part, range)));
+            before += part.frames;
+        }
+        ranges
+    }
+
     fn decode_with(
         &mut self,
         first: usize,
@@ -301,27 +331,18 @@ impl Track {
             args,
             ten_bit: false,
         };
-        let range = FrameRange {
-            first: source.first + first,
-            count: count.min(source.rotations.len() - first),
-            repeat_last: 0,
-        };
-        let (mut commands, mut before) = (Vec::new(), 0);
-        for part in &source.parts {
+        let (mut commands, lens) = (Vec::new(), self.lens_size());
+        for (part, range) in self.ranges(first, count) {
             let probe = &part.probe;
             let band = band_offset(&source.stitcher.trailer, probe.lens_size, probe.lens_height)?;
-            if let Some(range) = range_of_part(range, before, part.frames) {
-                let lens = self.lens_size();
-                commands.push(decoder_command(
-                    &options,
-                    probe,
-                    lens,
-                    band,
-                    &part.input,
-                    range,
-                ));
-            }
-            before += part.frames;
+            commands.push(decoder_command(
+                &options,
+                probe,
+                lens,
+                band,
+                &part.input,
+                range,
+            ));
         }
         Ok(Decode {
             commands,

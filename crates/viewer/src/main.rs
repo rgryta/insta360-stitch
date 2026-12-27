@@ -16,6 +16,7 @@ use eframe::{egui_wgpu, wgpu};
 mod input;
 mod media;
 mod player;
+mod sound;
 #[cfg(test)]
 #[path = "../../insta360-stitch/tests/common/mod.rs"]
 mod trailer;
@@ -76,6 +77,7 @@ struct App {
     /// The play goes on after the drag on the timeline.
     resume: bool,
     original: bool,
+    muted: bool,
 }
 
 impl App {
@@ -91,6 +93,7 @@ impl App {
             name: None,
             resume: false,
             original: false,
+            muted: false,
         };
         if let Some(file) = file {
             app.open(&context.egui_ctx, file);
@@ -127,6 +130,9 @@ impl App {
         if ui.button(if playing { "Pause" } else { "Play" }).clicked() {
             self.play_or_stop(playing, time, end, fps);
         }
+        if ui.toggle_value(&mut self.muted, "Mute").clicked() {
+            self.player.mute(self.muted);
+        }
         let clock = |time: f64| format!("{}:{:04.1}", time as u64 / 60, time % 60.0);
         let label = format!("{} / {}", clock(time), clock(end));
         ui.label(egui::RichText::new(label).monospace());
@@ -157,6 +163,10 @@ impl App {
         let pressed = |key| ui.input(|input| input.key_pressed(key));
         if pressed(Key::Space) {
             self.play_or_stop(playing, time, end, fps);
+        }
+        if pressed(Key::M) {
+            self.muted ^= true;
+            self.player.mute(self.muted);
         }
         for (key, to) in [
             (Key::ArrowLeft, time - 1.0 / fps),

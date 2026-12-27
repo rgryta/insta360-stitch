@@ -1,4 +1,5 @@
 """Writes LICENSE-THIRD-PARTY.txt: the licences of all the crates in the binary packages (CLI, wheels, npm, jar, AAR).
+LICENSE-THIRD-PARTY-VIEWER.txt is the same for the viewer.
 
 Usage (from the repository root): python3 scripts/third-party-licenses.py
 It needs cargo and no Python packages. It stops for a licence that is not in KNOWN: read that licence, then add it.
@@ -10,8 +11,9 @@ import re
 import subprocess
 from pathlib import Path
 
-OUT = Path("LICENSE-THIRD-PARTY.txt")
+VIEWER = "insta360-stitch-viewer"
 KNOWN = {"MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "0BSD", "ISC", "Zlib", "Unicode-3.0", "IJG", "CC0-1.0", "Unlicense"}
+KNOWN |= {"BSL-1.0", "OFL-1.1", "Ubuntu-font-1.0"}  # The viewer: the clipboard of Windows, and the fonts
 FILE = re.compile(r"(licen[cs]e|copying|copyright|notice|unlicense)", re.IGNORECASE)
 MIT = """Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
 documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
@@ -37,14 +39,13 @@ assert known("(MIT OR Apache-2.0) AND IJG") and known("Unlicense/MIT") and known
 assert not known("MIT AND GPL-3.0") and not known("GPL-3.0") and not known("")
 
 
-def crates() -> list[dict]:
-    """The crates that the workspace links, for all platforms. Not the ones of the tests and the build scripts."""
+def crates(viewer: bool) -> list[dict]:
+    """The crates that the viewer or all the other members link, for all platforms. Not the ones of the tests and the build scripts."""
     command = ["cargo", "metadata", "--locked", "--format-version", "1"]
     data = json.loads(subprocess.run(command, check=True, stdout=subprocess.PIPE).stdout)
     packages = {p["id"]: p for p in data["packages"]}
     nodes = {n["id"]: n for n in data["resolve"]["nodes"]}
-    # No package contains the viewer.
-    members = [i for i in data["workspace_members"] if packages[i]["name"] != "insta360-stitch-viewer"]
+    members = [i for i in data["workspace_members"] if (packages[i]["name"] == VIEWER) == viewer]
     found, todo = set(), members
     while todo:
         crate = todo.pop()
@@ -62,6 +63,8 @@ def without_file(crate: dict) -> str:
         return f"Copyright (c) {authors}\n\n{MIT}"
     if "Apache-2.0" in crate["license"]:
         return f"Copyright {authors}\n\nThe text of the Apache License, Version 2.0 is in LICENSE-APACHE."
+    if crate["license"] == "BSL-1.0":
+        return f"Copyright {authors}\n\nThe Boost Software License 1.0. It asks for its text with source code only."
     raise SystemExit(f"{crate['name']} has no licence file, and there is no text for {crate['license']}")
 
 
@@ -78,7 +81,7 @@ def standard_library() -> list[str]:
     return ["\n".join(["The Rust Standard Library", *own]), *map(html.unescape, others)]
 
 
-def main() -> None:
+def write(out: Path, viewer: bool) -> None:
     texts: dict[str, tuple[int, str]] = {}  # The words of a text -> its number and the text
     lines = []
 
@@ -87,20 +90,25 @@ def main() -> None:
 
     numbers = ", ".join(str(n) for n in sorted({number(text) for text in [MIT, *standard_library()]}))
     lines.append(f"Rust standard library (https://github.com/rust-lang/rust): MIT OR Apache-2.0. Texts: {numbers}")
-    for crate in crates():
+    for crate in crates(viewer):
         name = f"{crate['name']} {crate['version']}"
         if not known(crate["license"] or ""):
             raise SystemExit(f"{name} has the licence {crate['license']}: read it, then add it to KNOWN in {__file__}")
-        files = sorted(f for f in Path(crate["manifest_path"]).parent.iterdir() if f.is_file() and FILE.match(f.name))
+        folder = Path(crate["manifest_path"]).parent
+        files = sorted(f for f in folder.iterdir() if f.is_file() and FILE.match(f.name))
         found = [f.read_text(encoding="utf-8", errors="replace") for f in files] or [without_file(crate)]
+        # Each font of egui has its own licence.
+        found += [f.read_text(encoding="utf-8") for f in sorted(folder.glob("fonts/*.txt"))]
         numbers = ", ".join(str(n) for n in sorted({number(text) for text in found}))
         lines.append(f"{name} ({crate['repository'] or 'no repository'}): {crate['license']}. Texts: {numbers}")
-    head = "The binary packages of insta360-stitch contain these Rust crates. The numbers are the texts below.\n"
+    program = VIEWER if viewer else "insta360-stitch"
+    head = f"The binary packages of {program} contain these Rust crates. The numbers are the texts below.\n"
     rule = "=" * 100
     bodies = [f"{rule}\nText {n}\n{rule}\n\n{text}\n" for n, text in texts.values()]
-    OUT.write_text("\n".join([head, *lines, "", *bodies]), encoding="utf-8", newline="\n")
-    print(f"{OUT}: {len(lines)} crates, {len(bodies)} texts, {OUT.stat().st_size} bytes")
+    out.write_text("\n".join([head, *lines, "", *bodies]), encoding="utf-8", newline="\n")
+    print(f"{out}: {len(lines)} crates, {len(bodies)} texts, {out.stat().st_size} bytes")
 
 
 if __name__ == "__main__":
-    main()
+    write(Path("LICENSE-THIRD-PARTY.txt"), viewer=False)
+    write(Path("LICENSE-THIRD-PARTY-VIEWER.txt"), viewer=True)

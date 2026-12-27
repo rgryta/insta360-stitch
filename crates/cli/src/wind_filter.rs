@@ -3,12 +3,11 @@
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter};
 use std::path::Path;
-use std::process::{Command, Stdio};
 
 use insta360_stitch::wind_filter::filter_audio;
 pub use insta360_stitch::wind_filter::{CHANNELS, SAMPLE_RATE};
 
-use crate::{ffmpeg_file, Result};
+use crate::{audio_channels, audio_decoder_command, Result};
 
 /// Filters the first audio stream of `source` (with the ffmpeg input options `range`) and writes it to `out` as raw
 /// f32le stereo at 48 kHz. Returns false and writes no samples if the file `input` has no audio. `source` is `input`, or
@@ -25,7 +24,7 @@ pub fn filter(
         return Ok(false);
     };
     let started = std::time::Instant::now();
-    let mut decoder = decoder_command(ffmpeg, source, range, channels)
+    let mut decoder = audio_decoder_command(ffmpeg, source, range, channels, SAMPLE_RATE)
         .spawn()
         .map_err(|e| format!("cannot start {ffmpeg}: {e}"))?;
     let messages = BufReader::new(decoder.stderr.take().ok_or("no ffmpeg messages")?);
@@ -70,78 +69,14 @@ pub fn filter(
     Ok(samples > 0)
 }
 
-/// The number of channels of the first audio stream, or `None` if the file has no audio.
-fn audio_channels(ffprobe: &str, input: &Path) -> Result<Option<usize>> {
-    let probe = Command::new(ffprobe)
-        .args([
-            "-v",
-            "error",
-            "-select_streams",
-            "a:0",
-            "-show_entries",
-            "stream=channels",
-        ])
-        .args(["-of", "csv=p=0", "-i"])
-        .arg(ffmpeg_file(input))
-        .output()
-        .map_err(|e| format!("cannot start {ffprobe}: {e}"))?;
-    if !probe.status.success() {
-        return Err(format!(
-            "ffprobe failed: {}",
-            String::from_utf8_lossy(&probe.stderr).trim()
-        )
-        .into());
-    }
-    let channels = String::from_utf8_lossy(&probe.stdout);
-    let channels = channels.lines().next().unwrap_or_default().trim();
-    if channels.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(channels.trim_end_matches(',').parse().map_err(
-        |_| format!("ffprobe gave no number of audio channels: {channels}"),
-    )?))
-}
-
-/// The decoder of the audio (a stream of `channels` channels): raw f32le stereo at 48 kHz.
-///
-/// 4 channels are the "360° audio" of the camera: channel 0 has the sound from all directions, the other channels have
-/// the directions. ffmpeg reads them as 4 loudspeakers and gives channel 0 only to the left side. Thus the
-/// filter gets channel 0 on the two sides.
-fn decoder_command(ffmpeg: &str, input: &Path, range: &[String], channels: usize) -> Command {
-    let mut command = Command::new(ffmpeg);
-    let mix = if channels == 4 {
-        "pan=stereo|c0=c0|c1=c0,"
-    } else {
-        ""
-    };
-    command
-        .args(["-v", "error", "-nostdin"])
-        .args(range)
-        .arg("-i")
-        .arg(ffmpeg_file(input))
-        // A raw stream has no timestamps: aresample fills a gap of the source audio with silence, thus the audio
-        // after it stays in sync with the video. The default does that only from 0.1 s.
-        .args(["-map", "0:a:0", "-af"])
-        .arg(format!(
-            "{mix}aresample=async=1:min_hard_comp=0.01:first_pts=0"
-        ))
-        .arg("-ac")
-        .arg(CHANNELS.to_string())
-        .arg("-ar")
-        .arg(SAMPLE_RATE.to_string())
-        .args(["-f", "f32le", "pipe:1"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    command
-}
-
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]
 pub mod common;
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+
     use super::*;
 
     #[test]
@@ -170,7 +105,7 @@ mod tests {
         let made = ffmpeg(&["-i", input, "-c", "copy", "-bsf:a", drop], &gap);
         assert!(made.unwrap().success());
         let click = |input: &Path| {
-            let out = decoder_command("ffmpeg", input, &[], CHANNELS)
+            let out = audio_decoder_command("ffmpeg", input, &[], CHANNELS, SAMPLE_RATE)
                 .output()
                 .unwrap();
             assert!(out.status.success());
@@ -214,7 +149,7 @@ mod tests {
                 .status();
             assert!(made.unwrap().success());
             let channels = audio_channels("ffprobe", &file).unwrap().unwrap();
-            let out = decoder_command("ffmpeg", &file, &[], channels)
+            let out = audio_decoder_command("ffmpeg", &file, &[], channels, SAMPLE_RATE)
                 .output()
                 .unwrap();
             assert!(out.status.success());

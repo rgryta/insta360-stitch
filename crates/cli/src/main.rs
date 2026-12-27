@@ -1666,19 +1666,6 @@ fn audio_source<'a>(
     }
 }
 
-/// The `-ss` and `-t` input options that cut the audio to the frames of `range`.
-fn audio_range(probe: &Probe, range: FrameRange) -> Vec<String> {
-    match range.is_part_of(probe) || probe.start_s > 0.0 {
-        true => vec![
-            "-ss".into(),
-            format!("{:.6}", probe.start_s + range.first as f64 / probe.fps),
-            "-t".into(),
-            format!("{:.6}", range.count as f64 / probe.fps),
-        ],
-        false => Vec::new(),
-    }
-}
-
 /// The encoder: raw stitched frames from the pipe (input 0), the audio and the metadata from the .insv
 /// (input 1), and the filtered audio (`audio`, input 2) when there is one.
 #[allow(clippy::too_many_arguments)]

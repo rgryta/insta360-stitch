@@ -4,7 +4,7 @@
 use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use insta360_stitch::{
     read_trailer, Recording, RecordingOptions, RecordingPart, Stitcher, Trailer,
@@ -506,5 +506,89 @@ pub fn decoder_command(
         // The decoder stops by itself after the last frame of the range. Else it writes errors to a closed pipe.
         .args(["-frames:v", &range.count.to_string()]);
     command.args(["-f", "rawvideo", "-pix_fmt", format, "pipe:1"]);
+    command
+}
+
+/// The `-ss` and `-t` input options that cut the audio to the frames of `range`.
+pub fn audio_range(probe: &Probe, range: FrameRange) -> Vec<String> {
+    match range.is_part_of(probe) || probe.start_s > 0.0 {
+        true => vec![
+            "-ss".into(),
+            format!("{:.6}", probe.start_s + range.first as f64 / probe.fps),
+            "-t".into(),
+            format!("{:.6}", range.count as f64 / probe.fps),
+        ],
+        false => Vec::new(),
+    }
+}
+
+/// The number of channels of the first audio stream, or `None` if the file has no audio.
+pub fn audio_channels(ffprobe: &str, input: &Path) -> Result<Option<usize>> {
+    let probe = program(ffprobe)
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "stream=channels",
+        ])
+        .args(["-of", "csv=p=0", "-i"])
+        .arg(ffmpeg_file(input))
+        .output()
+        .map_err(|e| format!("cannot start {ffprobe}: {e}"))?;
+    if !probe.status.success() {
+        return Err(format!(
+            "ffprobe failed: {}",
+            String::from_utf8_lossy(&probe.stderr).trim()
+        )
+        .into());
+    }
+    let channels = String::from_utf8_lossy(&probe.stdout);
+    let channels = channels.lines().next().unwrap_or_default().trim();
+    if channels.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(channels.trim_end_matches(',').parse().map_err(
+        |_| format!("ffprobe gave no number of audio channels: {channels}"),
+    )?))
+}
+
+/// The decoder of the audio (a stream of `channels` channels): raw f32le stereo.
+///
+/// 4 channels are the "360° audio" of the camera: channel 0 has the sound from all directions, the other channels have
+/// the directions. ffmpeg reads them as 4 loudspeakers and gives channel 0 only to the left side. Thus
+/// channel 0 goes to the two sides.
+pub fn audio_decoder_command(
+    ffmpeg: &str,
+    input: &Path,
+    range: &[String],
+    channels: usize,
+    rate: usize,
+) -> Command {
+    let mut command = program(ffmpeg);
+    let mix = if channels == 4 {
+        "pan=stereo|c0=c0|c1=c0,"
+    } else {
+        ""
+    };
+    command
+        .args(["-v", "error", "-nostdin"])
+        .args(range)
+        .arg("-i")
+        .arg(ffmpeg_file(input))
+        // A raw stream has no timestamps: aresample fills a gap of the source audio with silence, thus the audio
+        // after it stays in sync with the video. The default does that only from 0.1 s.
+        .args(["-map", "0:a:0", "-af"])
+        .arg(format!(
+            "{mix}aresample=async=1:min_hard_comp=0.01:first_pts=0"
+        ))
+        .args(["-ac", "2"])
+        .arg("-ar")
+        .arg(rate.to_string())
+        .args(["-f", "f32le", "pipe:1"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     command
 }

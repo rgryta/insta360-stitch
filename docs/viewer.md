@@ -1,10 +1,15 @@
 # Viewer
 
 `insta360-stitch-viewer` is a window that shows the photos and the videos of the camera as a 360-degree view. It
-stitches the picture when it shows it: you do not export a file first. It has no sound.
+stitches the picture when it shows it: you do not export a file first.
 
-There is no download yet. To build it, you need Rust 1.95 or later and a GPU (Vulkan, DirectX 12 or Metal). For videos,
-`ffmpeg` and `ffprobe` must be on the `PATH`.
+After version 0.0.5, each [release](https://github.com/rgryta/insta360-stitch/releases) has the viewer for Linux, macOS
+and Windows (`insta360-stitch-viewer-<version>-<system>`). The programs are not signed: Windows and macOS show a warning
+at the first start. You need a GPU (Vulkan, DirectX 12 or Metal). For videos, `ffmpeg` and `ffprobe` must be on the
+`PATH`.
+
+To build it, you need Rust 1.95 or later. On Linux, you also need the development files of ALSA (`libasound2-dev` on
+Debian and Ubuntu).
 
 ```sh
 cargo run --release -p insta360-stitch-viewer                                     # An empty window
@@ -22,9 +27,16 @@ a file, the window gives the reason.
 | Mouse wheel | Zooms, from 30 to 120 degrees |
 | Double-click the picture | Sets the first view again |
 | Space | Plays or stops |
+| M | Sound off or on |
 | Left, Right | Goes one frame back or forward |
 | Home, End | Goes to the first or the last frame |
 | Drag the timeline | Goes to that time |
+
+## The sound
+
+A play has the sound of the file, and the picture follows the sound. "360° audio" plays the sound from all directions:
+the sound does not turn with the view. If there is no sound device, or if it goes away, the video plays without sound.
+If the computer is too slow for the picture, the sound has gaps.
 
 ## The quality of the picture
 
