@@ -226,6 +226,8 @@ impl Shared {
         self.show(|shown| {
             (shown.picture, shown.seen) = (Some(picture), true);
             shown.time = time.unwrap_or(shown.time);
+            // If the sharp picture then fails, its error comes after the fast picture.
+            shown.error = None;
         });
     }
 
@@ -762,6 +764,35 @@ mod tests {
         // The damage is 1.6 s long.
         let seconds = (second.at - first.at).as_secs_f64();
         assert!(seconds < 1.2, "{seconds}");
+        drop(player);
+        std::fs::remove_dir_all(folder).ok();
+    }
+
+    #[test]
+    fn an_error_goes_away_with_a_good_picture_and_only_then() {
+        let Some((_one, folder, input)) = recording("old-error", true) else {
+            return;
+        };
+        damage(&input, 30);
+        let (player, pictures) = recorded();
+        open(&player, input);
+        assert_eq!(
+            (pictures.next().picture.0, pictures.next().picture.0),
+            (256, 512)
+        );
+        let jump = |time: f64, drag: bool| player.ask(Want::Jump { time, drag });
+        jump(1.5, false);
+        error_of(&player);
+        jump(0.5, true);
+        let fast = pictures.next();
+        assert_eq!((fast.picture, fast.error), ((256, 15, 0.5), None));
+        assert_eq!(pictures.next().picture, (512, 15, 0.5));
+        // The fast picture is good, and the sharp one is not: the error stays.
+        jump(1.5, true);
+        assert_eq!(pictures.next().picture, (256, 45, 1.5));
+        error_of(&player);
+        std::thread::sleep(2 * PAUSE);
+        assert!(player.shown().error.is_some());
         drop(player);
         std::fs::remove_dir_all(folder).ok();
     }
