@@ -69,7 +69,8 @@ full range. The packages for Node.js, Python, Kotlin and Java have it too.
 recording (`RecordingPart::open`), the frame rate and the options (`RecordingOptions`). The parts of a split recording become
 one recording. The result has the `stitcher`, the range of output frames that Insta360 Studio keeps (`first`), and the
 rotation of each frame of that range (`rotations`). Output frame n is at the time n / fps. When the camera did not write
-a frame, show the frame before it again: the filter `fps` of ffmpeg does this. If `file_times` is `false`, the
+a frame, show the frame before it again: the filter `fps` of ffmpeg does this, but not at the end of a file (see
+[Video](#video) for the filter). If `file_times` is `false`, the
 frame times of the files are not usable: use each frame of the files as one output frame. `notes` has the messages for
 the user. The packages for Node.js, Python, Kotlin and Java have it too.
 

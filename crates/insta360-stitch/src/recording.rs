@@ -382,18 +382,22 @@ fn join_parts<R>(
     for (n, part) in parts.iter().enumerate() {
         let mut start = end;
         if n > 0 {
-            // Without a table, only the frames of the files count.
-            let before = match uses_exposure_table(&trailer, end) {
-                true => end,
-                false => entries.len(),
+            // A table that has the frames of the files, but ends before `end`, shows that a time in the files is wrong.
+            let has = |count| uses_exposure_table(&trailer, count);
+            let before = match has(entries.len()) && !has(end) {
+                true => entries.len(),
+                false => end,
             };
+            // The join drops the table when the next file has none.
+            let place = trailer.exposures_before(&part.trailer);
             let joined = trailer.join_next_part(&part.trailer, before, fps);
             let cannot = |why: &dyn std::fmt::Display| format!("cannot join {}: {why}", part.name);
             joined.map_err(|error| match &error {
                 Error::Unsupported(_) => Error::Unsupported(cannot(&error)),
                 _ => Error::InvalidArgument(cannot(&error)),
             })?;
-            start = trailer.exposures_before(&part.trailer).unwrap_or(end);
+            let joined_place = trailer.exposures_before(&part.trailer);
+            start = joined_place.or(place).unwrap_or(end);
             if times.is_some() {
                 part_gaps[n - 1] = start.saturating_sub(end);
                 part_frames[n - 1] += part_gaps[n - 1];

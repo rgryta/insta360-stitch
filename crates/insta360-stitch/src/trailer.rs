@@ -343,7 +343,7 @@ impl Trailer {
     /// preview) stay those of the first file.
     ///
     /// Gives an error, and changes nothing, if `next` is from an other camera, or if its first frame is not at the end of
-    /// this recording (within 1 s, or later if the exposure table of this recording goes on to it). A TimeShift, a
+    /// this recording (within 1 s, or later if the exposure tables show the frames up to it). A TimeShift, a
     /// timelapse and a Bullet Time clip are not supported.
     pub fn join_next_part(&mut self, next: &Trailer, frame_count: usize, fps: f64) -> Result<()> {
         let other_clock = |t: &Trailer| {
@@ -374,10 +374,13 @@ impl Trailer {
         let late = (next_first - end) / 1e6;
         // 1 ms: the times of lens 1 can be some microseconds before those of lens 0.
         let before = |e: &Exposure| e.timestamp_us < next_first - 1000.0;
-        // The camera exposed frames up to the next file, but it did not write them.
+        let has_next = |table: &Vec<Exposure>| first_exposure(table, Some(next_first), 1).is_some();
+        // The camera exposed frames up to the next file, but it did not write them. One of the tables must have the first
+        // frame of the next file: it gives the number of these frames.
         let goes_on = self.exposures.as_ref().is_some_and(|table| {
             let last = table[..table.partition_point(before)].last();
             last.is_some_and(|e| next_first - e.timestamp_us < 2.0 * step)
+                && (has_next(table) || next.exposures.as_ref().is_some_and(has_next))
         });
         if late.is_nan() || late < -MAX_PART_GAP_S || (late > MAX_PART_GAP_S && !goes_on) {
             return invalid(format!(
@@ -392,7 +395,12 @@ impl Trailer {
         ] {
             *table = match (table.take(), next) {
                 (Some(mut table), Some(next)) => {
-                    table.truncate(table.partition_point(before));
+                    // The next table can be without its first frame.
+                    let kept = match has_next(next) {
+                        true => table.partition_point(before),
+                        false => table.partition_point(|e| e.timestamp_us <= next_first + 1000.0),
+                    };
+                    table.truncate(kept);
                     // Also the frames before the next file that only its table has.
                     let end = table.last().map_or(f64::MIN, |e| e.timestamp_us + 1000.0);
                     table

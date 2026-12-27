@@ -721,14 +721,22 @@ fn the_last_frame_of_a_part_repeats_over_the_frames_that_the_part_does_not_have(
     let (_, want) = whole(&input);
     let [first, second] = split(&input);
     let path = first.to_str().unwrap().to_string();
-    // The first file does not have its last 2 pictures (67 ms), and then also not the sound of them.
-    for sound in ["0", "gte(n,44)"] {
+    // The first file does not have its last 2 pictures (67 ms), and then also not the sound of them. At the end, one lens
+    // stream is shorter than the other: a picture needs the two lenses.
+    for (lenses, sound, few) in [
+        ([28, 28], "0", 5),
+        ([28, 28], "gte(n,44)", 2),
+        ([28, 26], "0", 1),
+        ([26, 28], "0", 1),
+    ] {
+        let end = lenses[0].min(lenses[1]);
         let short = dir.join("short.mp4");
         let status = Command::new("ffmpeg")
             .args(["-v", "error", "-y", "-i"])
             .arg(dir.join("part0.mp4"))
             .args(["-map", "0", "-c", "copy"])
-            .args(["-bsf:v", "noise=drop='gte(n,28)'"])
+            .args(["-bsf:v:0", &format!("noise=drop='gte(n,{})'", lenses[0])])
+            .args(["-bsf:v:1", &format!("noise=drop='gte(n,{})'", lenses[1])])
             .args(["-bsf:a", &format!("noise=drop='{sound}'")])
             .arg(&short)
             .status()
@@ -743,13 +751,12 @@ fn the_last_frame_of_a_part_repeats_over_the_frames_that_the_part_does_not_have(
             (&["--start", "0.93", "--end", "0.97"], 28..30),
             (&["--start", "1.2", "--end", "1.5"], 36..46),
         ];
-        let few = if sound == "0" { ranges.len() } else { 2 };
         for (range, places) in ranges.into_iter().take(few) {
             let (error, frames) = stitch(&second, &[range, &[&path]].concat());
             assert_eq!((error, frames.len()), (None, places.len()), "{range:?}");
             for (frame, n) in frames.iter().zip(places.clone()) {
-                let shown = if (28..30).contains(&n) { 27 } else { n };
-                assert!(*frame == want[shown], "{range:?}: frame {n}");
+                let shown = if (end..30).contains(&n) { end - 1 } else { n };
+                assert!(*frame == want[shown], "{lenses:?}, {range:?}: frame {n}");
             }
             if places.contains(&30) {
                 let tone = tone_start(&input) + places.start as f64 / 30.0;
