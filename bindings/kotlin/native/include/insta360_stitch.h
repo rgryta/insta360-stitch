@@ -23,6 +23,8 @@
 
 typedef struct I360File I360File;
 typedef struct I360Defringer I360Defringer;
+typedef struct I360Recording I360Recording;
+typedef struct I360Video I360Video;
 
 /* Bytes that the library allocated. Free them with i360_buffer_free. */
 typedef struct I360Buffer {
@@ -42,6 +44,35 @@ typedef struct I360VideoMaps {
     I360Buffer y1;
     I360Buffer mask;
 } I360VideoMaps;
+
+/* A file of a recording. second_lens is NULL, or the file with lens 1 when each lens has its own file. */
+typedef struct I360RecordingPart {
+    const char *path;
+    int32_t frame_count;
+    const char *second_lens;
+} I360RecordingPart;
+
+/* stabilization is "lock", "follow", "off" or NULL (the default of Studio). start and end are in seconds, or NaN. */
+typedef struct I360RecordingOptions {
+    const char *stabilization;
+    double start;
+    double end;
+    bool rolling_shutter;
+    bool camera_trim;
+    bool bullet_time_view;
+} I360RecordingOptions;
+
+/* seam_model is "builtin", the path of an ONNX file or NULL. width and scaled_lens_size are -1 for the default. */
+typedef struct I360VideoOptions {
+    const char *seam_model;
+    int32_t width;
+    int32_t scaled_lens_size;
+    bool small_copy;
+    bool ten_bits;
+    bool seam_flow;
+    bool color_fusion;
+    bool seam_mix;
+} I360VideoOptions;
 
 /* Writes NULL to *out first: after a failure, *out is NULL. */
 int32_t i360_open(const char *path, I360File **out, char **error);
@@ -94,6 +125,37 @@ int32_t i360_defringer_new(int32_t width, int32_t height, bool ten_bits, I360Def
 int32_t i360_defringer_apply(const I360Defringer *filter, uint8_t *frame, size_t len, char **error);
 /* Free a filter one time, after all other calls on it are complete. */
 void i360_defringer_free(I360Defringer *filter);
+
+/* Reads the camera data of a video recording of one or more files. After a failure, *out is NULL. */
+int32_t i360_recording_open(const I360RecordingPart *parts, size_t count, double fps,
+                            const I360RecordingOptions *options, I360Recording **out, char **error);
+/* Free a recording one time, after all other calls on it are complete. A video stitcher does not need it. */
+void i360_recording_free(I360Recording *recording);
+/* Writes at most len values to out and gives the number of values. A NULL out only gives the number. The values: the
+ * number of frames, the first frame and the number of frames of the range, file_times, to_end, the first and the last
+ * frame of the Bullet Time cut (-1 for no cut), then the number of frames of each part. */
+size_t i360_recording_info(const I360Recording *recording, int32_t *out, size_t len);
+/* The message index for the user, to free with i360_string_free, or NULL after the last one. */
+char *i360_recording_note(const I360Recording *recording, int32_t index);
+/* Writes the row of a lens stream in its square, or -1 for a square stream. */
+int32_t i360_recording_band_offset(const I360Recording *recording, int32_t lens_width, int32_t lens_height,
+                                   int32_t *row, char **error);
+
+/* Stitches the frames of a recording on the processor. After a failure, *out is NULL. */
+int32_t i360_video_new(const I360Recording *recording, int32_t lens_size, const I360VideoOptions *options,
+                       I360Video **out, char **error);
+/* Free a video stitcher one time, after all other calls on it are complete. */
+void i360_video_free(I360Video *video);
+/* 4 values, as i360_recording_info: the width and the height of an output frame, then the number of bytes of an input
+ * frame and of an output frame. */
+size_t i360_video_sizes(const I360Video *video, int32_t *out, size_t len);
+/* These write a stitched frame to *out, to free with i360_buffer_free. When none is ready, out->data is NULL. */
+int32_t i360_video_push(const I360Video *video, const uint8_t *frame, size_t len, I360Buffer *out, char **error);
+int32_t i360_video_finish(const I360Video *video, I360Buffer *out, char **error);
+int32_t i360_video_frame(const I360Video *video, int32_t n, const uint8_t *frame, size_t len, I360Buffer *out,
+                         char **error);
+/* The next frame of i360_video_push is frame n of the range. */
+int32_t i360_video_seek(const I360Video *video, int32_t n, char **error);
 
 void i360_string_free(char *value);
 void i360_buffer_free(I360Buffer buffer);

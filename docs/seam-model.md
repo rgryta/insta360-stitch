@@ -129,8 +129,6 @@ with the network only. A computer with few processor cores has less time to spar
   outputs in the opposite order. Such a file gives a wrong seam and no error. Compare a frame with and without
   `--seam-model`.
 - Videos only. A photo always uses the DIS flow.
-- The CLI, the Rust library and the packages for Node.js and Python only. The packages for Kotlin and Java do not have the
-  slot for now.
 - Not with `--bullet-time-view`: that view has no seam flow.
 - Studio uses the mean of the flows of 5 frames (t - 2 to t + 2). The CLI does this. With the Rust library, the
   caller does it (`FrameFlow::mean`).

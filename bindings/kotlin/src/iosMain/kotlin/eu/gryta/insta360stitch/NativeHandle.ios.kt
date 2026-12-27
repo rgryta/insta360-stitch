@@ -9,6 +9,7 @@ import kotlinx.cinterop.alloc
 import kotlinx.cinterop.nativeHeap
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.usePinned
+import kotlinx.coroutines.sync.Mutex
 import platform.posix.pthread_rwlock_destroy
 import platform.posix.pthread_rwlock_init
 import platform.posix.pthread_rwlock_rdlock
@@ -27,6 +28,7 @@ internal class NativeHandle<T : CPointed>(
     private val freePointer: (CPointer<T>) -> Unit,
 ) {
     private val lock = nativeHeap.alloc<pthread_rwlock_t>().also { pthread_rwlock_init(it.ptr, null) }
+    private val busy = Mutex()
 
     fun <R> use(block: (CPointer<T>) -> R): R {
         pthread_rwlock_rdlock(lock.ptr)
@@ -34,6 +36,16 @@ internal class NativeHandle<T : CPointed>(
             return block(checkNotNull(pointer) { "the $name is closed" })
         } finally {
             pthread_rwlock_unlock(lock.ptr)
+        }
+    }
+
+    /** [use] for the frames of a video, which have an order: a call during another call is an error. */
+    fun <R> useAlone(block: (CPointer<T>) -> R): R {
+        check(busy.tryLock()) { "the previous call of the $name has not finished; await each call" }
+        try {
+            return use(block)
+        } finally {
+            busy.unlock()
         }
     }
 

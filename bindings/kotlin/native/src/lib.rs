@@ -14,6 +14,7 @@ mod bitmap;
 mod capi;
 #[cfg(not(target_os = "ios"))]
 mod jni;
+mod video;
 
 /// An open Insta360 file. Kotlin keeps a pointer to it, and frees it one time.
 pub struct Handle {
@@ -305,10 +306,15 @@ impl DenoiseHandle {
         strength: f32,
         settings: Option<(f32, i32)>,
         gpu: core::GpuMode,
+        ten_bits: bool,
     ) -> Result<DenoiseHandle, Failure> {
         let (width, height) = (size(width, "width")?, size(height, "height")?);
         let settings = settings.map(|(knee, limit)| core::DenoiseSettings { knee, limit });
-        let denoiser = core::Denoiser::with_gpu(width, height, strength, settings, gpu)?;
+        let make = match ten_bits {
+            true => core::Denoiser::with_ten_bits,
+            false => core::Denoiser::with_gpu,
+        };
+        let denoiser = make(width, height, strength, settings, gpu)?;
         Ok(DenoiseHandle {
             gpu: denoiser.gpu().map(str::to_string),
             gpu_reason: denoiser.gpu_reason().map(str::to_string),

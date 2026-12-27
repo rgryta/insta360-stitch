@@ -4,7 +4,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executor
-import java.util.concurrent.atomic.AtomicBoolean
 
 /** See the common class. Java: `apply` blocks, and `applyAsync` gives a `CompletableFuture`. */
 actual class Defringer actual constructor(width: Int, height: Int, tenBits: Boolean) : AutoCloseable {
@@ -12,7 +11,6 @@ actual class Defringer actual constructor(width: Int, height: Int, tenBits: Bool
 
     private val handle = NativeHandle(Native.defringerNew(width, height, tenBits), "fringe filter", Native::defringerFree)
     private val cleanable = cleaner.register(this, handle)
-    private val busy = AtomicBoolean(false)
 
     actual val frameBytes: Int = frameBytes(width, height, tenBits)
 
@@ -21,14 +19,7 @@ actual class Defringer actual constructor(width: Int, height: Int, tenBits: Bool
 
     /** See the `suspend` form. */
     @JvmName("apply")
-    fun applyBlocking(frame: ByteArray): ByteArray {
-        check(busy.compareAndSet(false, true)) { "the previous call of the fringe filter has not finished; await each call" }
-        try {
-            return handle.use { Native.defringerApply(it, frame) }
-        } finally {
-            busy.set(false)
-        }
-    }
+    fun applyBlocking(frame: ByteArray): ByteArray = handle.useAlone { Native.defringerApply(it, frame) }
 
     @JvmOverloads
     fun applyAsync(frame: ByteArray, executor: Executor = defaultExecutor): CompletableFuture<ByteArray> =

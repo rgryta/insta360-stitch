@@ -55,6 +55,22 @@ class DenoiserTest {
     }
 
     @Test
+    fun filtersFramesWith10Bits() = runTest {
+        // Each sample is 401. With 8 bits, this frame has a wrong size.
+        val frame = ByteArray(w * h * 3) { (401 shr it % 2 * 8).toByte() }
+        val settings = DenoiseSettings(9f, 4)
+        for (denoiser in listOf(
+            Denoiser(w, h, gpu = GpuMode.OFF, tenBits = true),
+            Denoiser.create(w, h, 1f, settings, GpuMode.OFF, tenBits = true),
+            Denoiser.createAsync(w, h, 1f, settings, gpu = GpuMode.OFF, tenBits = true).get(),
+        )) denoiser.use {
+            assertEquals(frame.size, it.frameBytes)
+            assertNull(it.push(frame))
+            assertContentEquals(frame, it.finish())
+        }
+    }
+
+    @Test
     fun theNoiseOfAStaticSceneGoesDown() = runTest {
         val random = Random(5)
         val inputs = List(9) { frame(120) { random.nextDouble(-6.0, 6.0) } }

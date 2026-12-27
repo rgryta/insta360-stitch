@@ -1,6 +1,7 @@
 import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType
+import java.util.Base64
 
 plugins {
     alias(libs.plugins.kotlinMultiplatform)
@@ -25,16 +26,20 @@ val generateTestFixtures = tasks.register("generateTestFixtures") {
     inputs.dir(fixtures)
     outputs.dir(output.map { it.asFile.parentFile })
     doLast {
+        // Base64 in pieces: a string constant and the code of a static initializer are at most 64 KB each on the JVM.
         fun constant(name: String, file: String) =
-            "internal val $name: ByteArray = byteArrayOf(" +
-                fixtures.resolve(file).readBytes().joinToString(",") { it.toString() } + ")\n"
+            "internal val $name: ByteArray = kotlin.io.encoding.Base64.decode(listOf(" +
+                Base64.getEncoder().encodeToString(fixtures.resolve(file).readBytes())
+                    .chunked(60_000).joinToString(",") { "\"$it\"" } + ").joinToString(\"\"))\n"
         output.get().asFile.writeText(
-            "// Generated from tests/fixtures/*.insp. Do not edit.\n" +
+            "// Generated from tests/fixtures. Do not edit.\n" +
                 "package eu.gryta.insta360stitch\n\n" +
                 constant("SYNTHETIC_X5", "synthetic_x5.insp") +
                 constant("SYNTHETIC_PURE_VIDEO", "synthetic_pure_video.insp") +
                 constant("SYNTHETIC_ISO_400", "synthetic_iso400.insp") +
-                constant("SYNTHETIC_MARKS", "synthetic_marks.insp"),
+                constant("SYNTHETIC_MARKS", "synthetic_marks.insp") +
+                constant("SYNTHETIC_VIDEO", "synthetic_video.insv") +
+                constant("SYNTHETIC_VIDEO_FRAMES", "synthetic_video.yuv"),
         )
     }
 }

@@ -83,6 +83,40 @@ class JavaApiTest {
     }
 
     @Test
+    void stitchesAVideoWithBlockingCallsAndFutures() throws Exception {
+        String path = TestSupport_jvmAndroidKt.tempFile("VID_1.insv", FixturesKt.getSYNTHETIC_VIDEO());
+        var parts = java.util.List.of(new RecordingPart(path, 3));
+        RecordingOptions range = new RecordingOptions();
+        range.setEnd(0.1);
+        try (Recording cut = Recording.openAsync(parts, 10, range).get()) {
+            assertEquals(2, cut.getCount());
+            assertNull(cut.getBulletTimeCut());
+            assertNull(cut.bandOffset(64, 64));
+        }
+        VideoStitcherOptions options = new VideoStitcherOptions();
+        options.setGpu(GpuMode.OFF);
+        byte[] frame = VideoTestKt.videoFrame(64, 0, false);
+        try (Recording recording = Recording.open(parts, 10);
+                VideoStitcher video = recording.videoStitcher(64, options);
+                VideoStitcher other = recording.videoStitcherAsync(64, options).get()) {
+            assertNull(video.getGpu());
+            assertEquals("the GPU is off (gpu option)", video.getGpuReason());
+            assertArrayEquals(video.frame(1, frame), other.frameAsync(1, frame).get());
+            assertNull(video.push(frame));
+            assertNull(other.pushAsync(frame).get());
+            assertArrayEquals(video.finish(), other.finishAsync().get());
+            video.seek(2);
+            assertNull(video.push(frame));
+        }
+        try (Recording recording = Recording.open(parts, 10); VideoStitcher video = recording.videoStitcher(64)) {
+            assertNotEquals(video.getGpu() == null, video.getGpuReason() == null);
+        }
+        ExecutionException e = assertThrows(ExecutionException.class,
+                () -> Recording.openAsync(java.util.List.of(new RecordingPart("/not/there.insv", 3)), 10).get());
+        assertInstanceOf(IOException.class, e.getCause());
+    }
+
+    @Test
     void denoiserBlockingFuturesAndTryWithResources() throws Exception {
         byte[] frame = new byte[64 * 64 * 3 / 2];
         java.util.Arrays.fill(frame, (byte) 100);
@@ -165,7 +199,10 @@ class JavaApiTest {
     @Test
     void noSuspendFormIsVisibleToJava() {
         // javac does not show synthetic methods to Java code. The suspend forms must be synthetic.
-        for (Class<?> type : new Class<?>[] {Insta360File.class, Insta360File.Companion.class, Insta360Stitch.class}) {
+        for (Class<?> type : new Class<?>[] {
+            Insta360File.class, Insta360File.Companion.class, Insta360Stitch.class, Denoiser.class, Denoiser.Companion.class,
+            Defringer.class, Recording.class, Recording.Companion.class, VideoStitcher.class,
+        }) {
             for (var method : type.getMethods()) {
                 for (var parameter : method.getParameterTypes()) {
                     if (parameter.getName().equals("kotlin.coroutines.Continuation")) {

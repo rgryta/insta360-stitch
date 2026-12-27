@@ -37,12 +37,20 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # The Android-only Rust code (bitmaps, file descriptors) compiles only for Android. A check does not link, thus
-      # it needs no NDK.
+      # it needs no NDK. Its build scripts compile the assembly files of tract: the clang of the runner can do that.
       - name: Clippy for Android
         run: cargo clippy -p insta360-stitch-jni --target aarch64-linux-android --locked -- -D warnings
-      # The same for iOS (the C API only, no JNI). A check on Linux: it does not link.
+        env:
+          CC_aarch64_linux_android: clang
+          AR_aarch64_linux_android: ar
+      # The same for iOS (the C API only, no JNI). A check on Linux: it does not link. The assembly files need no SDK,
+      # but the build script asks for one: each folder is sufficient.
       - name: Clippy for iOS
         run: cargo clippy -p insta360-stitch-jni --target aarch64-apple-ios --locked -- -D warnings
+        env:
+          CC_aarch64_apple_ios: clang
+          AR_aarch64_apple_ios: ar
+          SDKROOT: /usr
       - uses: actions/setup-java@v6
         with:
           distribution: temurin

@@ -14,7 +14,6 @@ import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.value
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import kotlin.experimental.ExperimentalNativeApi
 import kotlin.native.ref.Cleaner
@@ -36,22 +35,16 @@ actual class Defringer @Throws(Exception::class) actual constructor(width: Int, 
 
     @Suppress("unused") // Frees the native filter when the caller does not close it.
     private val cleaner: Cleaner = createCleaner(handle) { it.release() }
-    private val busy = Mutex()
 
     actual val frameBytes: Int = frameBytes(width, height, tenBits)
 
     @Throws(Exception::class)
     actual suspend fun apply(frame: ByteArray): ByteArray = withContext(Dispatchers.IO) {
-        check(busy.tryLock()) { "the previous call of the fringe filter has not finished; await each call" }
-        try {
+        handle.useAlone { filter ->
             val out = frame.copyOf()
-            handle.use { filter ->
-                checked { error ->
-                    out.pinned { i360_defringer_apply(filter, it?.reinterpret(), out.size.convert(), error) to out }
-                }
+            checked { error ->
+                out.pinned { i360_defringer_apply(filter, it?.reinterpret(), out.size.convert(), error) to out }
             }
-        } finally {
-            busy.unlock()
         }
     }
 
