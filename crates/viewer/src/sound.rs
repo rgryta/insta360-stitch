@@ -103,26 +103,32 @@ impl Feed {
         let Some(now) = self.clock.now() else {
             return;
         };
+        if let Some(time) = self.fill_at(now, out, channels, latency) {
+            self.clock.set(time);
+        }
+    }
+
+    /// `now`: the time of the clock. Gives the time that the clock gets, if there is sound.
+    fn fill_at(&mut self, now: f64, out: &mut [f32], channels: usize, latency: f64) -> Option<f64> {
         let ahead = |done: u64| done as f64 / self.rate - (now + latency);
         // The picture is late: the sound waits for it.
         if ahead(self.done) > DRIFT {
-            return;
+            return None;
         }
         if ahead(self.done) < -DRIFT {
             let late = (-ahead(self.done) * self.rate) as u64;
             let dropped = (0..late).take_while(|_| self.next().is_some()).count();
             if (dropped as u64) < late {
-                return;
+                return None;
             }
         }
         let time = self.done as f64 / self.rate - latency;
-        for (i, out) in out.chunks_exact_mut(channels).enumerate() {
+        let mut heard = None;
+        for out in out.chunks_exact_mut(channels) {
             let Some([left, right]) = self.next() else {
                 break;
             };
-            if i == 0 {
-                self.clock.set(time);
-            }
+            heard = Some(time);
             match out {
                 _ if self.muted.load(Ordering::Relaxed) => {}
                 [one] => *one = (left + right) / 2.0,
@@ -130,6 +136,7 @@ impl Feed {
                 [] => {}
             }
         }
+        heard
     }
 
     /// The next stereo sample. `None`: the decoder is late, or this is the end.
@@ -196,11 +203,6 @@ mod tests {
         Feed::new(chunks, RATE, clock.clone(), Default::default())
     }
 
-    fn near(clock: &Clock, time: f64) {
-        let now = clock.now().unwrap();
-        assert!((now - time).abs() < 0.03, "{now} {time}");
-    }
-
     #[test]
     fn the_sound_starts_with_the_first_picture_and_moves_the_clock() {
         let clock = Clock::default();
@@ -208,34 +210,34 @@ mod tests {
         let mut out = [9.0; 200];
         feed.fill(&mut out, 2, 0.0);
         assert_eq!((out, clock.now()), ([0.0; 200], None));
-        clock.set(0.0);
+        // The clock of the play is not at the start of the sound: the sound moves it there.
+        clock.set(-0.2);
         feed.fill(&mut out, 2, 0.0);
+        assert!(clock.now().unwrap() >= 0.0);
+        assert_ne!(out, [0.0; 200]);
+        // The other checks give the time to the sound: thus a slow computer does not change them.
+        let mut feed = self::feed(&clock);
+        assert_eq!(feed.fill_at(0.0, &mut out, 2, 0.0), Some(0.0));
         assert_eq!(out[..4], [0.0, 0.0, 1.0, -1.0]);
         // These samples are heard 0.04 s later: the picture waits for them.
-        clock.set(0.2);
-        feed.fill(&mut out, 2, 0.04);
+        let time = feed.fill_at(0.2, &mut out, 2, 0.04);
+        assert_eq!(time, Some(0.1 - 0.04));
         assert_eq!(out[..4], [100.0, -100.0, 101.0, -101.0]);
-        near(&clock, 0.06);
     }
 
     #[test]
     fn the_sound_waits_for_a_slow_picture_and_drops_what_is_too_late() {
-        let clock = Clock::default();
-        let mut feed = feed(&clock);
+        let mut feed = feed(&Clock::default());
         let mut out = [0.0; 1000];
-        clock.set(0.0);
-        feed.fill(&mut out, 2, 0.0);
-        clock.set(0.0);
-        feed.fill(&mut out, 2, 0.0);
+        assert_eq!(feed.fill_at(0.0, &mut out, 2, 0.0), Some(0.0));
+        let mut out = [0.0; 1000];
+        assert_eq!(feed.fill_at(0.0, &mut out, 2, 0.0), None);
         assert_eq!(out, [0.0; 1000]);
-        near(&clock, 0.0);
-        clock.set(0.5);
-        feed.fill(&mut out[..2], 2, 0.0);
-        assert!((out[0] - 500.0).abs() < 1.0, "{}", out[0]);
-        clock.set(2.0);
-        feed.fill(&mut out[..2], 2, 0.0);
-        assert!((out[0] - 2000.0).abs() < 30.0, "{}", out[0]);
-        near(&clock, 2.0);
+        assert_eq!(feed.fill_at(0.5, &mut out[..2], 2, 0.0), Some(0.5));
+        assert_eq!(out[0], 500.0);
+        let time = feed.fill_at(2.0, &mut out[..2], 2, 0.0).unwrap();
+        assert!((time - 2.0).abs() < 0.002, "{time}");
+        assert!((out[0] - 2000.0).abs() < 2.0, "{}", out[0]);
     }
 
     #[test]
@@ -244,17 +246,17 @@ mod tests {
         let (send, chunks) = sync_channel(1);
         let mut feed = Feed::new(chunks, RATE, clock.clone(), Default::default());
         let mut out = [0.0; 20];
-        clock.set(1.0);
-        feed.fill(&mut out, 2, 0.0);
-        near(&clock, 1.0);
+        // `None`: nothing moves the clock.
+        assert_eq!(feed.fill_at(1.0, &mut out, 2, 0.0), None);
         // Not sufficient to come to 1 s.
         send.send(vec![1.0; 200]).unwrap();
-        feed.fill(&mut out, 2, 0.0);
+        assert_eq!(feed.fill_at(1.0, &mut out, 2, 0.0), None);
         assert_eq!(out, [0.0; 20]);
-        near(&clock, 1.0);
         drop(send);
+        assert_eq!(feed.fill_at(1.0, &mut out, 2, 0.0), None);
+        clock.set(1.0);
         feed.fill(&mut out, 2, 0.0);
-        near(&clock, 1.0);
+        assert!(clock.now().unwrap() >= 1.0);
     }
 
     #[test]
