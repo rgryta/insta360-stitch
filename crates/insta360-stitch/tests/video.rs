@@ -1526,6 +1526,7 @@ fn a_video_stitcher_on_the_gpu_gives_the_frames_in_order_also_with_a_jump() {
 
 /// Frame `n` of the video of the binding tests: lens 0 on top, `size` x `2 * size`, then U and V. The tests of the
 /// bindings make the same bytes.
+#[cfg(feature = "seam-model")]
 fn binding_frame(size: usize, n: usize, ten_bits: bool) -> Vec<u8> {
     let luma = |k: usize| 40 + (k % size * 7 + k / size * 13 + n * 5) % 150;
     let colour = |k: usize| 110 + (k * 3 + n) % 30;
