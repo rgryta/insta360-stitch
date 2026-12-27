@@ -82,6 +82,9 @@ does not use the frames near it. On the processor, the sequence is the same to t
 the denoise. Push the stitched frames into a `Denoiser` for the denoise. The packages for Node.js, Python, Kotlin and
 Java do not have it.
 
+`video_key_samples` gives the numbers of the key frames of a video track. A decoder gives such a frame faster than the
+other frames: use it for a fast picture while a user moves along the timeline.
+
 `read_preview` and `preview_rgb` give the camera preview. The Rust library also has functions that the packages do not
 have: the merge of an HDR bracket (`merge_bracket`, and `merge_bracket_owned`, which needs less memory) and the GPS
 track (`gps_track`, `gpx`). See the API documentation on docs.rs. It shows only the default features. `cargo doc --open`

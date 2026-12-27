@@ -1,0 +1,388 @@
+//! The files that the viewer shows: photos, recordings and their small copies.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use insta360_stitch::{
+    band_offset, check_photo_layout, stitch_photo, video_key_samples, video_sample_times,
+    FrameRotation, Image, RecordingOptions, Stitcher, VideoStitcher, VideoStitcherOptions,
+};
+
+use crate::input::*;
+use crate::Result;
+
+/// A stitched panorama.
+pub struct Picture {
+    pub width: usize,
+    pub height: usize,
+    /// The data is the planes Y, U and V with half the size for the colours (full range). Else it is RGBA.
+    pub yuv: bool,
+    pub data: Vec<u8>,
+}
+
+/// Tells if the name is that of a photo. All other files are videos.
+pub fn is_photo(path: &Path) -> bool {
+    let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    ["insp", "jpg", "jpeg"].contains(&extension.to_ascii_lowercase().as_str())
+}
+
+/// Stitches a photo. `limit`: the largest width of a texture.
+pub fn photo(path: &Path, limit: usize) -> Result<Picture> {
+    let stitcher = Stitcher::new(trailer_of(path)?);
+    check_supported(path, &stitcher)?;
+    let file = std::io::BufReader::new(open(path)?);
+    let decoded = image::ImageReader::with_format(file, image::ImageFormat::Jpeg)
+        .decode()
+        .map_err(|e| format!("cannot decode the photo {}: {e}", path.display()))?
+        .into_rgb8();
+    let (width, height) = (decoded.width() as usize, decoded.height() as usize);
+    check_photo_layout(width, height)?;
+    let source = Image {
+        width,
+        height,
+        channels: 3,
+        data: decoded.as_raw(),
+    };
+    let stitched = stitch_photo(&source, &stitcher.model(height)?)?;
+    Ok(rgba(&stitched, width, height, width.div_ceil(limit)))
+}
+
+/// Makes an RGBA picture that is `step` times smaller: each pixel is the mean of `step` x `step` pixels.
+fn rgba(rgb: &[u8], width: usize, height: usize, step: usize) -> Picture {
+    let (small, rows) = (width / step, height / step);
+    let mut data = Vec::with_capacity(small * rows * 4);
+    for y in 0..rows {
+        for x in 0..small {
+            for channel in 0..3 {
+                let row = |r| 3 * ((y * step + r) * width + x * step) + channel;
+                let sum: usize = (0..step)
+                    .flat_map(|r| (0..step).map(move |c| row(r) + 3 * c))
+                    .map(|at| usize::from(rgb[at]))
+                    .sum();
+                data.push((sum / (step * step)) as u8);
+            }
+            data.push(255);
+        }
+    }
+    Picture {
+        width: small,
+        height: rows,
+        yuv: false,
+        data,
+    }
+}
+
+/// A recording, or a small copy that the user opened. Times are seconds from its first frame.
+pub struct Video {
+    /// The time of the last frame.
+    pub end: f64,
+    pub fps: f64,
+    pub notes: Vec<String>,
+    /// From the small copies of the camera (.lrv), if they are there.
+    pub small: Option<Track>,
+    /// From the recording, for the play and for a drag without a small copy.
+    pub play: Track,
+    /// From the recording, with all pixels and with the seam flow.
+    pub sharp: Track,
+}
+
+impl Video {
+    pub fn open(path: &Path) -> Result<Video> {
+        let parts = parts_of(path);
+        let (source, notes) = Source::open(&parts)?;
+        let source = Rc::new(source);
+        let end = source.time_of(source.rotations.len() - 1);
+        // A small copy that is not of this recording, or that is damaged, is not necessary for the view.
+        let small = small_copies_of(&parts)
+            .and_then(|parts| Source::open(&parts).ok())
+            .map(|(small, _)| small)
+            .filter(|small| (small.time_of(small.rotations.len() - 1) - end).abs() < 0.5);
+        let lenses = 2 * source.parts[0].probe.lens_size;
+        Ok(Video {
+            end,
+            fps: source.fps,
+            notes,
+            small: small.map(|small| {
+                let width = 2 * small.parts[0].probe.lens_size;
+                Track::new(Rc::new(small), width, false)
+            }),
+            // 4K is sufficient for the play, and the pixels of 8K would cost 4 times the work.
+            play: Track::new(source.clone(), lenses.min(3840), false),
+            sharp: Track::new(source, lenses, true),
+        })
+    }
+}
+
+/// The files of a split recording from `path` on.
+fn parts_of(path: &Path) -> Vec<PathBuf> {
+    let next = |part: &PathBuf| next_part_of(part).filter(|next| next.exists());
+    std::iter::successors(Some(path.to_path_buf()), next).collect()
+}
+
+/// The small copies of all the parts, by the names of the camera: `LRV_<date>_<time>_01_<number>.lrv` is that of
+/// `VID_<date>_<time>_00_<number>.insv`.
+fn small_copies_of(parts: &[PathBuf]) -> Option<Vec<PathBuf>> {
+    let small = |part: &PathBuf| {
+        let name = part.file_stem()?.to_str()?.strip_prefix("VID_")?;
+        let at = name.rfind("_00_")?;
+        let name = format!("LRV_{}_01_{}.lrv", &name[..at], &name[at + 4..]);
+        Some(part.with_file_name(name)).filter(|file| file.exists())
+    };
+    parts.iter().map(small).collect()
+}
+
+/// The files of a video, and the rotation of each frame.
+struct Source {
+    parts: Vec<Part>,
+    stitcher: Stitcher,
+    /// Entry i is for output frame `first` + i.
+    rotations: Arc<[FrameRotation]>,
+    first: usize,
+    fps: f64,
+    /// The output frames that are key frames, in order. Empty if they are not known.
+    keys: Vec<usize>,
+}
+
+impl Source {
+    /// Also gives the notes for the user.
+    fn open(paths: &[PathBuf]) -> Result<(Source, Vec<String>)> {
+        let path = &paths[0];
+        check_supported(path, &Stitcher::new(trailer_of(path)?))?;
+        let (parts, recording) =
+            open_recording("ffprobe", paths, None, &RecordingOptions::default())?;
+        let fps = parts[0].probe.fps;
+        let source = Source {
+            keys: keys_of(&parts, fps).unwrap_or_default(),
+            parts,
+            stitcher: recording.stitcher,
+            rotations: recording.rotations.into(),
+            first: recording.first,
+            fps,
+        };
+        Ok((source, recording.notes))
+    }
+
+    fn time_of(&self, n: usize) -> f64 {
+        n as f64 / self.fps
+    }
+}
+
+/// The key frames of all the parts. `None` if the times of the file are not usable: the decoder then counts all frames.
+fn keys_of(parts: &[Part], fps: f64) -> Option<Vec<usize>> {
+    let (mut keys, mut before) = (Vec::new(), 0);
+    for part in parts {
+        if part.probe.wrong_times {
+            return None;
+        }
+        let mut file = std::io::BufReader::new(open(&part.input).ok()?);
+        let times = video_sample_times(&mut file, 0).ok()??;
+        let samples = video_key_samples(&mut file, 0).ok()??;
+        let frames = samples.iter().filter_map(|&sample| times.get(sample));
+        keys.extend(
+            frames
+                .map(|time| (time * fps).round() as usize)
+                .filter(|&frame| frame < part.frames)
+                .map(|frame| before + frame),
+        );
+        before += part.frames;
+    }
+    Some(keys)
+}
+
+/// One way to show a video: a source, an output size, and the parts of the stitch.
+pub struct Track {
+    source: Rc<Source>,
+    width: usize,
+    seam_flow: bool,
+    /// It starts with the first picture: it can use much memory of the GPU.
+    stitcher: Option<VideoStitcher>,
+}
+
+/// What a decoder gives.
+pub struct Decode {
+    /// One for each file, in order.
+    pub commands: Vec<Command>,
+    /// The number of the first frame.
+    pub first: usize,
+    pub frame_bytes: usize,
+}
+
+impl Track {
+    fn new(source: Rc<Source>, width: usize, seam_flow: bool) -> Self {
+        Track {
+            source,
+            width,
+            seam_flow,
+            stitcher: None,
+        }
+    }
+
+    /// The frame that shows at `time`.
+    pub fn frame_at(&self, time: f64) -> usize {
+        let frame = (time * self.source.fps).round().max(0.0) as usize;
+        frame.min(self.last())
+    }
+
+    /// The number of the last frame.
+    pub fn last(&self) -> usize {
+        self.source.rotations.len() - 1
+    }
+
+    pub fn time_of(&self, n: usize) -> f64 {
+        self.source.time_of(n)
+    }
+
+    fn stitcher(&mut self) -> Result<&mut VideoStitcher> {
+        if self.stitcher.is_none() {
+            let probe = &self.source.parts[0].probe;
+            let frames = self
+                .source
+                .stitcher
+                .frame_stitcher(probe.lens_size, Some(self.width))?;
+            let frames = match probe.is_small_copy() {
+                true => frames.with_small_copy_lenses(),
+                false => frames,
+            };
+            let frames = frames.with_scaled_lenses(self.lens_size())?;
+            let options = VideoStitcherOptions {
+                seam_flow: self.seam_flow,
+                ..Default::default()
+            };
+            let rotations = self.source.rotations.clone();
+            self.stitcher = Some(VideoStitcher::new(frames, rotations, &options));
+        }
+        Ok(self.stitcher.as_mut().expect("it is there now"))
+    }
+
+    fn lens_size(&self) -> usize {
+        self.source.parts[0].probe.lens_size.min(self.width / 2)
+    }
+
+    /// Decodes `count` frames from frame `first`, or to the end.
+    pub fn decode(&mut self, first: usize, count: usize) -> Result<Decode> {
+        // The start of a hardware decoder takes longer than the decode of a small copy (measured: 0.4 s, not 0.16 s).
+        let hwaccel = match self.source.parts[0].probe.is_small_copy() {
+            true => None,
+            false => Some("auto"),
+        };
+        self.decode_with(first, count, hwaccel, &[])
+    }
+
+    /// Decodes only the last key frame at or before frame `n`: this is much faster than frame `n` itself. Without known
+    /// key frames, it decodes frame `n`.
+    pub fn decode_key(&mut self, n: usize) -> Result<Decode> {
+        let at = self.source.first + n;
+        let keys = &self.source.keys;
+        let key = keys[..keys.partition_point(|&key| key <= at)].last();
+        match key.and_then(|key| key.checked_sub(self.source.first)) {
+            Some(key) => {
+                let options = ["-skip_frame", "nokey"].map(String::from);
+                self.decode_with(key, 1, None, &options)
+            }
+            None => self.decode(n, 1),
+        }
+    }
+
+    fn decode_with(
+        &mut self,
+        first: usize,
+        count: usize,
+        hwaccel: Option<&str>,
+        args: &[String],
+    ) -> Result<Decode> {
+        let frame_bytes = self.stitcher()?.frames().input_frame_bytes();
+        let source = &self.source;
+        let options = DecoderOptions {
+            ffmpeg: "ffmpeg",
+            hwaccel,
+            threads: 4,
+            args,
+            ten_bit: false,
+        };
+        let range = FrameRange {
+            first: source.first + first,
+            count: count.min(source.rotations.len() - first),
+            repeat_last: 0,
+        };
+        let (mut commands, mut before) = (Vec::new(), 0);
+        for part in &source.parts {
+            let probe = &part.probe;
+            let band = band_offset(&source.stitcher.trailer, probe.lens_size, probe.lens_height)?;
+            if let Some(range) = range_of_part(range, before, part.frames) {
+                let lens = self.lens_size();
+                commands.push(decoder_command(
+                    &options,
+                    probe,
+                    lens,
+                    band,
+                    &part.input,
+                    range,
+                ));
+            }
+            before += part.frames;
+        }
+        Ok(Decode {
+            commands,
+            first,
+            frame_bytes,
+        })
+    }
+
+    /// Stitches frame `n`.
+    pub fn stitch(&mut self, n: usize, frame: &[u8]) -> Result<Picture> {
+        let video = self.stitcher()?;
+        let data = video.frame(n, frame)?;
+        Ok(Picture {
+            width: video.frames().width(),
+            height: video.frames().height(),
+            yuv: true,
+            data,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_next_parts_and_the_small_copies_by_name() {
+        let folder = std::env::temp_dir().join(format!("i360-viewer-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = |name: &str| folder.join(name);
+        for name in [
+            "VID_20260101_120000_00_001.insv",
+            "VID_20260101_120000_00_002.insv",
+            "VID_20260101_120000_00_004.insv",
+            "LRV_20260101_120000_01_001.lrv",
+        ] {
+            std::fs::write(file(name), "").unwrap();
+        }
+        let first = file("VID_20260101_120000_00_001.insv");
+        let parts = parts_of(&first);
+        assert_eq!(
+            parts,
+            [first.clone(), file("VID_20260101_120000_00_002.insv")]
+        );
+        let small = file("LRV_20260101_120000_01_001.lrv");
+        assert_eq!(small_copies_of(&parts[..1]), Some(vec![small.clone()]));
+        // One small copy is not there: no small copies.
+        assert_eq!(small_copies_of(&parts), None);
+        assert_eq!(small_copies_of(&[small]), None);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_large_photo_gets_smaller_by_the_mean() {
+        let rgb: Vec<u8> = (0..4 * 2 * 3).map(|i| i * 10).collect();
+        let same = rgba(&rgb, 4, 2, 1);
+        assert_eq!((same.width, same.height), (4, 2));
+        assert_eq!(same.data[..8], [0, 10, 20, 255, 30, 40, 50, 255]);
+        let half = rgba(&rgb, 4, 2, 2);
+        assert_eq!((half.width, half.height), (2, 1));
+        // Red of the first pixel: the mean of 0, 30, 120 and 150.
+        assert_eq!(half.data[..4], [75, 85, 95, 255]);
+    }
+}

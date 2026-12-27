@@ -1,5 +1,6 @@
 use insta360_stitch::{
-    check_different_files, video_sample_times, write_spherical_mp4, write_spherical_mp4_file, Error,
+    check_different_files, video_key_samples, video_sample_times, write_spherical_mp4,
+    write_spherical_mp4_file, Error,
 };
 use std::io::Cursor;
 
@@ -410,4 +411,30 @@ fn gives_the_time_of_each_video_sample_with_a_longer_step_for_a_missing_frame() 
         video_sample_times(&mut Cursor::new(mp4()), 0).unwrap(),
         None
     );
+}
+
+#[test]
+fn gives_the_key_frames_of_a_video_track() {
+    let file = |samples: &[u32]| {
+        let mut stss = (samples.len() as u32).to_be_bytes().to_vec();
+        stss.extend(samples.iter().flat_map(|sample| sample.to_be_bytes()));
+        let video = track_with(b"vide", b"hvc1", &full_box(b"stss", &stss));
+        let moov = make_box(b"moov", &[track(b"soun", b"mp4a", &[0]), video].concat());
+        [make_box(b"ftyp", b"isom"), moov].concat()
+    };
+    let keys = |file: Vec<u8>, track| video_key_samples(&mut Cursor::new(file), track);
+    assert_eq!(
+        keys(file(&[1, 61, 121]), 0).unwrap(),
+        Some(vec![0, 60, 120])
+    );
+    // No second video track, or no table: nothing.
+    assert_eq!(keys(file(&[1]), 1).unwrap(), None);
+    assert_eq!(keys(timed_mp4(0, 30000, &[(2, 1001)]), 0).unwrap(), None);
+    // Sample numbers start at 1 and increase. The table can also be too short for its count.
+    let mut short = file(&[1, 61]);
+    let count = short.windows(4).position(|w| w == b"stss").unwrap() + 8;
+    short[count + 3] = 200;
+    for wrong in [file(&[0]), file(&[61, 1]), short] {
+        assert!(matches!(keys(wrong, 0), Err(Error::Unsupported(_))));
+    }
 }

@@ -43,7 +43,9 @@ def crates() -> list[dict]:
     data = json.loads(subprocess.run(command, check=True, stdout=subprocess.PIPE).stdout)
     packages = {p["id"]: p for p in data["packages"]}
     nodes = {n["id"]: n for n in data["resolve"]["nodes"]}
-    found, todo = set(), list(data["workspace_members"])
+    # No package contains the viewer.
+    members = [i for i in data["workspace_members"] if packages[i]["name"] != "insta360-stitch-viewer"]
+    found, todo = set(), members
     while todo:
         crate = todo.pop()
         if crate not in found:

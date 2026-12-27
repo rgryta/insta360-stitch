@@ -1,0 +1,24 @@
+[package]
+name = "insta360-stitch-viewer"
+description = "A window that shows Insta360 photos and videos as a 360-degree view"
+version.workspace = true
+edition.workspace = true
+# eframe needs it. The library and the CLI stay at the version of the workspace.
+rust-version = "1.95"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+insta360-stitch = { workspace = true, features = ["gpu"] }
+# Not `wgpu`: it adds OpenGL (see `instance` in gpu.rs of the library).
+eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "wayland", "wgpu_no_default_features", "x11"] }
+image = { version = "0.25", default-features = false, features = ["jpeg"] } # Decode only
+rfd = "0.18" # The dialog that opens a file
+
+# Loads the Wayland library at the start: else the build needs its development files.
+[target.'cfg(target_os = "linux")'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["wayland-dlopen"] }
+
+[dev-dependencies]
+pollster = "1"

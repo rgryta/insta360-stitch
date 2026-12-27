@@ -336,17 +336,7 @@ pub(crate) const MAX_SAMPLES: u64 = 120 * 86_400;
 /// the first video track; a .insv file has one for each lens. A frame that the camera did not write shows as a longer
 /// step. `None` if the file has no such video track with these boxes. The function reads only the `moov` box.
 pub fn video_sample_times<R: Read + Seek>(input: &mut R, track: usize) -> Result<Option<Vec<f64>>> {
-    let items = top_level(input, Some(b"moov"))?;
-    let Some(moov_item) = items.last().filter(|i| &i.kind == b"moov") else {
-        return Ok(None);
-    };
-    if moov_item.size > MAX_MOOV_BYTES {
-        return unsupported("the MP4 moov box is too large");
-    }
-    input.seek(SeekFrom::Start(moov_item.start))?;
-    let mut moov = vec![0u8; moov_item.size as usize];
-    input.read_exact(&mut moov)?;
-    let Some(path) = video_path(&moov, track)? else {
+    let Some((moov, path)) = video_track(input, track)? else {
         return Ok(None);
     };
     let (mdia, stbl) = (&path.boxes[2], &path.boxes[4]);
@@ -357,10 +347,6 @@ pub fn video_sample_times<R: Read + Seek>(input: &mut R, track: usize) -> Result
         return Ok(None);
     };
     let body = |item: &Item| &moov[(item.start + item.header) as usize..item.end() as usize];
-    let u32_at = |data: &[u8], at: usize| {
-        data.get(at..at + 4)
-            .map(|b| u32::from_be_bytes(b.try_into().unwrap()))
-    };
     // mdhd: version and flags (4), then the times of creation and change (2 x 4, or 2 x 8 for version 1).
     let mdhd = body(&mdhd);
     let scale_at = if mdhd.first() == Some(&1) { 20 } else { 12 };
@@ -388,6 +374,54 @@ pub fn video_sample_times<R: Read + Seek>(input: &mut R, track: usize) -> Result
         }
     }
     Ok(Some(times))
+}
+
+/// The key frames of a video track of an MP4 file: their sample numbers from 0, in order, from its `stss` box. `track` is
+/// as in [`video_sample_times`]. A decoder can start at a key frame at once. `None` if the file has no such video track
+/// or no `stss` box: then each sample is a key frame.
+pub fn video_key_samples<R: Read + Seek>(
+    input: &mut R,
+    track: usize,
+) -> Result<Option<Vec<usize>>> {
+    let Some((moov, path)) = video_track(input, track)? else {
+        return Ok(None);
+    };
+    let Some(stss) = child(&moov, &path.boxes[4], 0, b"stss")? else {
+        return Ok(None);
+    };
+    // version and flags (4), entry count (4), then the sample numbers from 1
+    let stss = &moov[(stss.start + stss.header) as usize..stss.end() as usize];
+    let count = u32_at(stss, 4).unwrap_or(0) as usize;
+    let samples: Option<Vec<usize>> = (0..count)
+        .map(|i| (u32_at(stss, 8 + 4 * i)? as usize).checked_sub(1))
+        .collect();
+    match samples {
+        Some(samples) if samples.is_sorted() => Ok(Some(samples)),
+        _ => unsupported("invalid MP4 stss box"),
+    }
+}
+
+/// The `moov` box of an MP4 file, and the path to a video track in it.
+fn video_track<R: Read + Seek>(
+    input: &mut R,
+    track: usize,
+) -> Result<Option<(Vec<u8>, VideoPath)>> {
+    let items = top_level(input, Some(b"moov"))?;
+    let Some(moov_item) = items.last().filter(|i| &i.kind == b"moov") else {
+        return Ok(None);
+    };
+    if moov_item.size > MAX_MOOV_BYTES {
+        return unsupported("the MP4 moov box is too large");
+    }
+    input.seek(SeekFrom::Start(moov_item.start))?;
+    let mut moov = vec![0u8; moov_item.size as usize];
+    input.read_exact(&mut moov)?;
+    Ok(video_path(&moov, track)?.map(|path| (moov, path)))
+}
+
+fn u32_at(data: &[u8], at: usize) -> Option<u32> {
+    let bytes = data.get(at..at + 4)?;
+    Some(u32::from_be_bytes(bytes.try_into().unwrap()))
 }
 
 /// Copies the MP4 file `input` to `output` and adds the 360 video metadata.
