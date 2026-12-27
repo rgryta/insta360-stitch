@@ -73,6 +73,15 @@ a frame, show the frame before it again: the filter `fps` of ffmpeg does this. I
 frame times of the files are not usable: use each frame of the files as one output frame. `notes` has the messages for
 the user. The packages for Node.js, Python, Kotlin and Java do not have it.
 
+`VideoStitcher` stitches the frames of a video with the seam flow and the colour fusion, on the GPU when there is one.
+Give it a `FrameStitcher` and the rotations of a `Recording`. `push(frame)` takes the decoded frames in order and gives
+the stitched frames in the same order: the first one comes with the third frame, or one frame later on the GPU. After the
+last frame, call `finish()` until it gives `None`. For a jump, `frame(n, picture)` gives frame n at once, and `seek(n)`
+starts the sequence again at frame n. A frame of a jump can be a little different at the seam, because its seam flow
+does not use the frames near it. On the processor, the sequence is the same to the byte as the video of the CLI without
+the denoise. Push the stitched frames into a `Denoiser` for the denoise. The packages for Node.js, Python, Kotlin and
+Java do not have it.
+
 `read_preview` and `preview_rgb` give the camera preview. The Rust library also has functions that the packages do not
 have: the merge of an HDR bracket (`merge_bracket`, and `merge_bracket_owned`, which needs less memory) and the GPS
 track (`gps_track`, `gpx`). See the API documentation on docs.rs. It shows only the default features. `cargo doc --open`

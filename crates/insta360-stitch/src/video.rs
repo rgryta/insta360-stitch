@@ -32,6 +32,8 @@ use rayon::prelude::*;
 mod gpu;
 #[cfg(feature = "gpu")]
 pub use gpu::GpuVideo;
+mod sequence;
+pub use sequence::{VideoStitcher, VideoStitcherOptions};
 
 /// The output pixels between two grid points (one direction) for an output of `width`: 8 at 7680, 1 (exact) below
 /// 1920. At 7680, 8 gives a position error of less than 0.02 pixel and needs 1/64 of the rays of an exact stitch.
