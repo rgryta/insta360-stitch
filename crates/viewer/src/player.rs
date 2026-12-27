@@ -314,7 +314,8 @@ impl Shared {
             // A small copy can have some frames more than the recording.
             self.show_picture(picture, Some(time.min(end)));
             if clock.now().is_none() {
-                clock.set(0.0);
+                // Not 0: after damage at the start, the first picture is a later one.
+                clock.set(due);
             }
             Ok(go_on)
         })?;
@@ -736,6 +737,32 @@ mod tests {
         make(&input, 60, 2, &time_shift);
         make(&next, 60, 4, &time_shift);
         alone("a TimeShift");
+        std::fs::remove_dir_all(folder).ok();
+    }
+
+    #[test]
+    fn a_play_that_starts_in_damage_goes_on_at_once_with_the_next_file() {
+        let Some((_one, folder, input)) = recording("damaged-start", false) else {
+            return;
+        };
+        make(&folder.join("VID_20260101_120000_00_002.insv"), 60, 4, &[]);
+        damage(&input, 10);
+        let (player, pictures) = recorded();
+        open(&player, input);
+        assert_eq!(
+            (pictures.next().picture.1, pictures.next().picture.1),
+            (0, 0)
+        );
+        player.ask(Want::Play {
+            time: 0.4,
+            original: true,
+        });
+        let (first, second) = (pictures.next(), pictures.next());
+        assert_eq!(first.picture, (512, 0, 2.0));
+        // The damage is 1.6 s long.
+        let seconds = (second.at - first.at).as_secs_f64();
+        assert!(seconds < 1.2, "{seconds}");
+        drop(player);
         std::fs::remove_dir_all(folder).ok();
     }
 

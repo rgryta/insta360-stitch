@@ -238,6 +238,10 @@ mod tests {
         let time = feed.fill_at(2.0, &mut out[..2], 2, 0.0).unwrap();
         assert!((time - 2.0).abs() < 0.002, "{time}");
         assert!((out[0] - 2000.0).abs() < 2.0, "{}", out[0]);
+        // The first picture can be later than the start of the play: the sound also starts there.
+        let mut feed = self::feed(&Clock::default());
+        assert_eq!(feed.fill_at(1.0, &mut out[..2], 2, 0.0), Some(1.0));
+        assert_eq!(out[0], 1000.0);
     }
 
     #[test]
