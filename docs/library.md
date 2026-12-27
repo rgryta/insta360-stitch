@@ -687,11 +687,13 @@ recording of one file from an X4, an X5 or an X4 Air, with the frame rate `30000
 
 ```sh
 ffmpeg -v error -i VID_20260101_100000_00_001.insv -filter_complex "
-  [0:v:1]setpts=PTS-STARTPTS,fps=30000/1001:start_time=0[lens0];
-  [0:v:0]setpts=PTS-STARTPTS,fps=30000/1001:start_time=0[lens1];
+  [0:v:1]setpts=PTS-STARTPTS,fps=30000/1001:start_time=0:eof_action=pass[lens0];
+  [0:v:0]setpts=PTS-STARTPTS,fps=30000/1001:start_time=0:eof_action=pass[lens1];
   [lens0][lens1]vstack=inputs=2,trim=start_frame=FIRST:end_frame=END,format=yuvj420p[v]" \
   -map "[v]" -fps_mode passthrough -f rawvideo -pix_fmt yuvj420p pipe:1
 ```
+
+The last frame of a file can be shorter than half a frame. Without `eof_action=pass`, ffmpeg drops it.
 
 Get the size, the frame rate and the number of frames of the lens streams from ffprobe (`width`, `r_frame_rate` and
 `nb_frames`). Other files:
