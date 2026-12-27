@@ -199,6 +199,27 @@ fn a_recording_with_one_file_for_each_lens_gives_the_picture_of_one_file() {
 }
 
 #[test]
+fn a_video_without_an_output_file_is_a_usage_error() {
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+            .arg("video")
+            .args(args)
+            .output()
+            .unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        (out.status.code(), String::from_utf8(text).unwrap())
+    };
+    for args in [&[][..], &["in.insv"], &["in.insv", "--no-denoise"]] {
+        let (code, text) = run(args);
+        assert_eq!(code, Some(2), "{text}");
+        assert!(text.contains("<INPUT>... <OUTPUT>"), "{text}");
+    }
+    let (code, text) = run(&["--help"]);
+    assert_eq!(code, Some(0));
+    assert!(text.contains("[OPTIONS] <INPUT>... <OUTPUT>"), "{text}");
+}
+
+#[test]
 fn a_finished_video_that_cannot_move_to_the_output_is_not_deleted() {
     if !has("ffmpeg") || !has("ffprobe") {
         return;

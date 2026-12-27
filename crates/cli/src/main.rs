@@ -7,7 +7,7 @@ use std::sync::mpsc::{channel, sync_channel, Receiver, RecvError, SendError, Sen
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{error::ErrorKind, CommandFactory, Parser, Subcommand, ValueEnum};
 use image::{ImageFormat, ImageReader};
 use insta360_stitch::math::IDENTITY;
 #[cfg(feature = "gpu")]
@@ -105,12 +105,13 @@ enum Commands {
     /// Writes the small preview that the camera stitched, as a JPEG
     Preview { input: PathBuf, output: PathBuf },
     /// Stitches a .insv video into an equirectangular MP4 with 360 video metadata. This command needs ffmpeg and ffprobe
+    #[command(override_usage = "insta360-stitch video [OPTIONS] <INPUT>... <OUTPUT>")]
     Video {
-        /// The recording. The camera splits a long recording into more files (`..._001.insv`, `..._002.insv`): give all
-        /// of them, in this order, to get one video
-        #[arg(required = true)]
-        input: Vec<PathBuf>,
-        output: PathBuf,
+        /// The recording. The last file is the output, the new video. The camera splits a long recording into more files
+        /// (`..._001.insv`, `..._002.insv`): give all of them, in this order, before the output, to get one video
+        // One list: with a second argument for the output, clap ends the list at the first option.
+        #[arg(required = true, value_name = "INPUT")]
+        files: Vec<PathBuf>,
         #[command(flatten)]
         options: VideoOptions,
     },
@@ -363,11 +364,12 @@ fn main() -> ExitCode {
             gpu,
         ),
         Commands::Preview { input, output } => preview(&input, &output),
-        Commands::Video {
-            input,
-            output,
-            options,
-        } => video(&input, &output, &options, flow_threads, gpu),
+        Commands::Video { files, options } => match files.split_last() {
+            Some((output, inputs)) if !inputs.is_empty() => {
+                video(inputs, output, &options, flow_threads, gpu)
+            }
+            _ => no_output_file().exit(),
+        },
         #[cfg(feature = "seam-dump")]
         Commands::SeamDump {
             input,
@@ -383,6 +385,16 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// The usage error of `video` with one file.
+fn no_output_file() -> clap::Error {
+    let mut cli = Cli::command();
+    let video = cli.find_subcommand_mut("video").expect("it is a command");
+    video.error(
+        ErrorKind::MissingRequiredArgument,
+        "the output file is missing: give it after the files of the recording",
+    )
 }
 
 fn gpx(input: &Path, output: &Path, smooth: bool) -> Result<()> {
@@ -3606,6 +3618,24 @@ mod tests {
         assert!(parse(&["--start", "-1"]).is_err());
         assert!(parse(&["--end", "nan"]).is_err());
         assert!(parse(&["--start", "abc"]).is_err());
+    }
+
+    #[test]
+    fn the_options_of_a_video_can_stand_before_between_and_after_the_files() {
+        for args in [
+            &["--no-denoise", "a", "b", "c"][..],
+            &["a", "--no-denoise", "b", "c"],
+            &["a", "b", "--width", "256", "c"],
+            &["a", "--gpu", "off", "b", "--width", "256", "c"],
+            &["a", "b", "c", "--no-denoise"],
+        ] {
+            let cli = Cli::try_parse_from([&["insta360-stitch", "video"], args].concat());
+            let cli = cli.unwrap_or_else(|error| panic!("{args:?}: {error}"));
+            let Commands::Video { files, .. } = cli.command else {
+                panic!("not the video command")
+            };
+            assert_eq!(files, ["a", "b", "c"].map(PathBuf::from), "{args:?}");
+        }
     }
 
     #[test]
