@@ -1157,6 +1157,16 @@ pub struct VideoStitcher {
     #[napi(readonly)]
     pub output_frame_bytes: u32,
     gpu: Option<String>,
+/// The number of a frame from JS. A conversion to `u32` makes 0 of NaN and of 2^32.
+fn frame_number(n: f64) -> core::Result<usize> {
+    if n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&n) {
+        Ok(n as usize)
+    } else {
+        let reason = format!("{n} is not the number of a frame");
+        Err(core::Error::InvalidArgument(reason))
+    }
+}
+
     gpu_reason: Option<String>,
 }
 
@@ -1194,17 +1204,17 @@ impl VideoStitcher {
     /// little different, because the seam flow does not use the frames near it.
     /// Do not change or transfer `frame` until the promise is done.
     #[napi(ts_return_type = "Promise<Buffer>")]
-    pub fn frame(&self, env: Env, n: u32, frame: JsBuffer) -> Result<AsyncTask<Step>> {
+    pub fn frame(&self, env: Env, n: f64, frame: JsBuffer) -> Result<AsyncTask<Step>> {
         self.native.step(env, Some(frame), move |video, frame| {
-            video.frame(n as usize, frame).map(Some)
+            video.frame(frame_number(n)?, frame).map(Some)
         })
     }
 
     /// Starts the sequence again: the next `push` is frame `n` of the range. The frames that did not come out are lost.
     #[napi(ts_return_type = "Promise<void>")]
-    pub fn seek(&self, env: Env, n: u32) -> Result<AsyncTask<Step>> {
+    pub fn seek(&self, env: Env, n: f64) -> Result<AsyncTask<Step>> {
         self.native.step(env, None, move |video, _| {
-            video.seek(n as usize);
+            video.seek(frame_number(n)?);
             Ok(None)
         })
     }

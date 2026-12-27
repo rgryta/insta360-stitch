@@ -362,6 +362,10 @@ test('a jump in a video gives one frame at once, and seek starts the sequence ag
   assert.equal((await video.frame(2, frames[2])).length, video.outputFrameBytes);
   assert.deepEqual(await stitchAll(video, frames.slice(1)), all);
   await assert.rejects(video.frame(3, frames[2]), /invalid argument: .*3 frames/);
+  for (const n of [NaN, -1, 1.7, 2 ** 32]) {
+    await assert.rejects(video.frame(n, frames[0]), /invalid argument: .* is not the number of a frame/, `frame ${n}`);
+    await assert.rejects(video.seek(n), /invalid argument: .* is not the number of a frame/, `seek ${n}`);
+  }
   await assert.rejects(video.push(Buffer.alloc(10)), /invalid argument/);
 });
 
@@ -401,6 +405,9 @@ test('joins the parts of a recording, and refuses wrong files and options', asyn
 test('gives the row of the band streams of a Bullet Time recording', async () => {
   // Field 27: the streams show the lower half of each lens.
   const crop = field(27, Buffer.concat([5376, 5376, 5312, 2656, 0, 1328].map((value, i) => field(i + 1, value))));
+  await assert.rejects(openVideo({ start: NaN }), /invalid argument: a time of the range is not a number$/);
+  await assert.rejects(openVideo({ end: NaN }), /invalid argument/);
+  assert.equal((await openVideo({ end: Infinity })).count, 3);
   const path = syntheticX5(Buffer.concat([crop, field(26, field(1, 1))]), 'VID_1.insv');
   const recording = await Recording.open([{ path, frameCount: 3 }], 10);
   assert.deepEqual([recording.bandOffset(2880, 1440), recording.bandOffset(2880, 2880)], [1440, null]);
