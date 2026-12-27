@@ -502,4 +502,31 @@ mod tests {
         let still = bullet_time_forwards(&[level_z; 3], 5.0);
         assert!(still.iter().all(|f| angle(f, &[0.0, -1.0, 0.0]) < 1e-6));
     }
+
+    #[test]
+    fn the_smoothing_of_the_view_is_a_time_and_not_a_number_of_frames() {
+        use crate::math::{axis_rotation, IDENTITY};
+        let level_z = axis_rotation('x', -90.0);
+        let stick = apply(&transpose(&level_z), &[0.0, -1.0, 0.0]);
+        // The camera shakes by 1 degree 4 times each second: the view stands nearly still at each frame rate.
+        for fps in [30.0, 120.0] {
+            let shake = |k: usize| (k as f64 / fps * 4.0 * std::f64::consts::TAU).sin();
+            let levels: Vec<Mat3> = (0..2 * fps as usize)
+                .map(|k| mul(&level_z, &axis_rotation('y', shake(k))))
+                .collect();
+            let mut rotations = vec![FrameRotation::fixed(IDENTITY); levels.len()];
+            bullet_time_rotations(&mut rotations, &levels, fps);
+            let far = (levels.iter().zip(&rotations))
+                .map(|(level, view)| {
+                    let forward = apply(&view.centre, &[0.0, 0.0, -1.0]);
+                    let looks = apply(&transpose(level), &forward);
+                    norm(&cross(&looks, &stick)).asin().to_degrees()
+                })
+                // The smoothing is not complete at the ends.
+                .skip(fps as usize / 2)
+                .take(fps as usize)
+                .fold(0.0, f64::max);
+            assert!(far < 0.1, "{fps} frames/s: {far} degrees");
+        }
+    }
 }

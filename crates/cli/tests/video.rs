@@ -83,7 +83,7 @@ fn a_small_copy_with_the_lenses_side_by_side_gives_the_picture_of_the_recording(
             .args(["-f", "lavfi", "-i", "color=blue:s=64x64:r=30:d=0.2"])
             .args(["-filter_complex", graph])
             .args(maps)
-            .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+            .args(["-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv420p"])
             .arg(&lenses)
             .status()
             .unwrap();
@@ -111,11 +111,26 @@ fn a_small_copy_with_the_lenses_side_by_side_gives_the_picture_of_the_recording(
     );
     let small = stitched("in.lrv", "[0][1]hstack[v]", &["-map", "[v]"]);
     assert_eq!(recording.len(), 7 * 128 * 64 * 3);
-    assert_eq!(small.len(), recording.len());
-    let difference: u64 = (recording.iter().zip(&small))
-        .map(|(&a, &b)| u64::from(a.abs_diff(b)))
-        .sum();
-    assert!(difference / (small.len() as u64) < 3, "{difference}");
+    let difference = |a: &[u8], b: &[u8]| {
+        assert_eq!(a.len(), b.len());
+        let sum: u64 = (a.iter().zip(b))
+            .map(|(&a, &b)| u64::from(a.abs_diff(b)))
+            .sum();
+        sum as f64 / a.len() as f64
+    };
+    let far = difference(&recording, &small);
+    assert!(far < 3.0, "{far}");
+    // The camera makes a small copy with the lens centres at a different place. Here the two files have the same lens
+    // pictures, thus their panoramas are different.
+    let pattern = "testsrc2=s=64x64:r=30:d=0.03,split";
+    let recording = stitched(
+        "in.insv",
+        &format!("{pattern}[a][b]"),
+        &["-map", "[a]", "-map", "[b]"],
+    );
+    let small = stitched("in.lrv", &format!("{pattern},hstack[v]"), &["-map", "[v]"]);
+    let far = difference(&recording, &small);
+    assert!(far > 3.0, "{far}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

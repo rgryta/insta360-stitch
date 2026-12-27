@@ -655,19 +655,19 @@ mod tests {
             outputs.iter().map(middle).collect::<Vec<_>>(),
             [40, 120, 200]
         );
-        // A buffer of the wrong size and a stitcher of another size are refused.
+        // A buffer of the wrong size and a stitcher of another size or number of bits are refused.
         let wrong = frames.stitch_yuv420_gpu(&gpu, &rotation, None, None, &frame(1), vec![0; 3]);
         assert!(matches!(wrong, Err(crate::Error::InvalidArgument(_))));
-        let other = FrameStitcher::new(&model, 128, 128).unwrap();
-        let wrong = other.stitch_yuv420_gpu(
-            &gpu,
-            &rotation,
-            None,
-            None,
-            &frame(1),
-            vec![0; other.output_frame_bytes()],
-        );
-        assert!(matches!(wrong, Err(crate::Error::InvalidArgument(_))));
+        let narrow = FrameStitcher::new(&model, 128, 128).unwrap();
+        let ten_bits = FrameStitcher::new(&model, 128, 256)
+            .unwrap()
+            .with_ten_bits();
+        for other in [narrow, ten_bits] {
+            let src = vec![1; other.input_frame_bytes()];
+            let out = vec![0; other.output_frame_bytes()];
+            let wrong = other.stitch_yuv420_gpu(&gpu, &rotation, None, None, &src, out);
+            assert!(matches!(wrong, Err(crate::Error::InvalidArgument(_))));
+        }
         // The GPU has the lens data of the first camera: it refuses another camera of the same size, but not another
         // stitcher of the same camera.
         let with = |offset: &str| {
