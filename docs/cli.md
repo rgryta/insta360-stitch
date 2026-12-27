@@ -184,6 +184,10 @@ The X3, the ONE X2 and the ONE X write one file for each lens: `VID_..._00_001.i
 different name or folder, give its path with `--second-lens <FILE>`. The CLI refuses the `_10_` file as the input,
 because it has no metadata. It also refuses a file of the recording as the output: the second lens, or the next part.
 
+The two files must have the same length. If the difference is half a second or more, the CLI gives an error: one file is of
+another recording, or it is not complete. For an incomplete file, the error gives the `--end` time that makes a video of the
+part that both files have.
+
 ### Long recordings in more parts
 
 The camera splits a long recording into more files. At 8K, the X5 starts a new file after 30 minutes. The names have the

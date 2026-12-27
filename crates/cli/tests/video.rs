@@ -285,6 +285,47 @@ fn the_video_does_not_replace_a_file_of_the_recording() {
 }
 
 #[test]
+fn a_wrong_file_for_the_second_lens_is_refused() {
+    if !has("ffmpeg") || !has("ffprobe") {
+        return;
+    }
+    // The second file is 14 frames shorter: a damaged recording. The video has the frames that both files have.
+    let (dir, [first, second]) = two_lens_files("near-lens", [30, 16]);
+    let output = dir.join("out.mp4");
+    let (code, text) = video(&[&first, &output]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!((16..=17).contains(&frames(&output)), "{text}");
+    std::fs::remove_file(&output).unwrap();
+
+    let option = Path::new("--second-lens");
+    let (code, text) = video(&[&first, &output, option, &first]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("is the input"), "{text}");
+
+    // Another recording: half a second shorter. The program refuses it with the option and when it finds it.
+    let (other, [_, short]) = two_lens_files("short-lens", [1, 15]);
+    let refused = |args: &[&Path]| {
+        let (code, text) = video(args);
+        assert_eq!(code, Some(1), "{text}");
+        assert!(text.contains("30 frames"), "{text}");
+        assert!(text.contains("15 frames"), "{text}");
+        assert!(text.contains("--end 0.433"), "{text}");
+        assert!(!output.exists());
+    };
+    refused(&[&first, &output, option, &short]);
+    std::fs::rename(&short, &second).unwrap();
+    refused(&[&first, &output]);
+    // One file of the recording is not complete: with --end, the person gets the picture and the sound before its end.
+    refused(&[&first, &output, "--end".as_ref(), "0.5".as_ref()]);
+    let (code, text) = video(&[&first, &output, "--end".as_ref(), "0.433".as_ref()]);
+    assert_eq!((code, frames(&output)), (Some(0), 14), "{text}");
+    let seconds = audio(&output).len() as f64 / 2.0 / 48000.0;
+    assert!((0.4..0.55).contains(&seconds), "{seconds}");
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&other).unwrap();
+}
+
+#[test]
 fn a_finished_video_that_cannot_move_to_the_output_is_not_deleted() {
     if !has("ffmpeg") || !has("ffprobe") {
         return;

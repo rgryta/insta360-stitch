@@ -3321,7 +3321,7 @@ mod tests {
 
     #[test]
     fn a_program_that_does_not_start_is_named_in_the_error() {
-        let error = probe("no-such-ffprobe-program", Path::new("in.insv"), None).unwrap_err();
+        let error = probe("no-such-ffprobe-program", Path::new("in.insv"), None, None).unwrap_err();
         assert!(
             error.to_string().contains("no-such-ffprobe-program"),
             "{error}"

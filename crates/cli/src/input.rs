@@ -52,8 +52,10 @@ pub fn open_recording(
 ) -> Result<(Vec<Part>, Recording)> {
     let mut parts = Vec::with_capacity(inputs.len());
     let mut files = Vec::with_capacity(inputs.len());
+    // The end is a time of the whole recording: it does not tell the end in one of more parts.
+    let end = options.end.filter(|_| inputs.len() == 1);
     for input in inputs {
-        let probe = probe(ffprobe, input, second_lens)?;
+        let probe = probe(ffprobe, input, second_lens, end)?;
         let second_lens = probe.second_lens.as_deref();
         files.push(
             RecordingPart::open(input, second_lens, probe.frame_count)
@@ -198,8 +200,13 @@ pub fn ffmpeg_file(path: &Path) -> std::ffi::OsString {
 /// Reads the size, the frame rate, the frame count and the colour tags of the lens streams.
 /// A .insv file that the library can stitch has two square video streams, one for each lens. A small copy (.lrv) has
 /// one stream with the two lenses side by side. The older cameras write each lens into its own file (see
-/// `VideoOptions::second_lens`).
-pub fn probe(ffprobe: &str, input: &Path, second_lens: Option<&Path>) -> Result<Probe> {
+/// `VideoOptions::second_lens`). `end`: the end of the time range (s), if the user gave it.
+pub fn probe(
+    ffprobe: &str,
+    input: &Path,
+    second_lens: Option<&Path>,
+    end: Option<f64>,
+) -> Result<Probe> {
     let mut text = streams_of(ffprobe, input)?;
     let is_stream = |line: &&str| line.contains("width=");
     let mut bytes = std::fs::metadata(input)?.len();
@@ -217,6 +224,13 @@ pub fn probe(ffprobe: &str, input: &Path, second_lens: Option<&Path>) -> Result<
         None => None,
     };
     if let Some(file) = &second_file {
+        if file.canonicalize().ok() == input.canonicalize().ok() {
+            return Err(format!(
+                "the file of the second lens is the input {}: give the file with the other lens",
+                input.display()
+            )
+            .into());
+        }
         let other = streams_of(ffprobe, file)?;
         text.push('\n');
         text.push_str(other.lines().find(is_stream).unwrap_or(""));
@@ -232,6 +246,19 @@ pub fn probe(ffprobe: &str, input: &Path, second_lens: Option<&Path>) -> Result<
             None => error,
         }
     })?;
+    if let Some(file) = &second_file {
+        let frames: Vec<usize> = text
+            .lines()
+            .filter(is_stream)
+            .filter_map(|line| {
+                line.trim()
+                    .split('|')
+                    .find_map(|kv| kv.strip_prefix("nb_frames="))
+            })
+            .filter_map(|count| count.parse().ok())
+            .collect();
+        check_lens_lengths([input, file], &frames, probe.fps, end)?;
+    }
     probe.second_lens = second_file;
     // The lines of the streams have a width, the line of the format has none.
     let seconds = |stream: bool, key: &str| {
@@ -248,6 +275,32 @@ pub fn probe(ffprobe: &str, input: &Path, second_lens: Option<&Path>) -> Result<
     }
     probe.file_bitrate = file_bitrate(bytes, probe.frame_count, probe.fps);
     Ok(probe)
+}
+
+/// Refuses two lens files with a different length: one is of another recording, or it is not complete. `frames`: the
+/// frames of each file. The files of a recording can differ by a frame, or by some lost frames. From half a second, it is
+/// not the same recording (the viewer has this limit for a small copy). A range that ends before the shorter file is
+/// good: thus, the user can keep that part of a recording with an incomplete file.
+fn check_lens_lengths(
+    files: [&Path; 2],
+    frames: &[usize],
+    fps: f64,
+    end: Option<f64>,
+) -> Result<()> {
+    let &[a, b] = frames else { return Ok(()) };
+    // One frame before the last common frame: the range is then shorter than the video, and the sound is cut too.
+    let last = a.min(b).saturating_sub(2) as f64 / fps;
+    if (a.abs_diff(b) as f64) < 0.5 * fps || end.is_some_and(|end| end < last + 0.001) {
+        return Ok(());
+    }
+    Err(format!(
+        "the files of the two lenses do not have the same length: {} has {a} frames, {} has {b} frames. One of them is \
+         of another recording, or it is not complete. For a video of the part that both have, stitch this recording \
+         alone with --end {last:.3}",
+        files[0].display(),
+        files[1].display()
+    )
+    .into())
 }
 
 /// The file with the second lens, by the names of the camera: `VID_<date>_<time>_00_<number>.insv` has lens 0 and the
