@@ -259,28 +259,79 @@ fn video(args: &[&Path]) -> (Option<i32>, String) {
 }
 
 #[test]
-fn the_video_does_not_replace_a_file_of_the_recording() {
+fn the_video_does_not_replace_a_file_of_a_recording() {
     if !has("ffmpeg") || !has("ffprobe") {
         return;
     }
     let (dir, [first, second]) = two_lens_files("own-files", [6, 6]);
-    let next = dir.join("VID_20230101_100000_00_002.mp4");
-    std::fs::write(&next, b"the next part").unwrap();
-    // The person forgot the output: the last file is the other lens, or the next part.
-    for file in [&second, &next] {
-        let before = std::fs::read(file).unwrap();
-        let (code, text) = video(&[&first, file]);
-        assert!(std::fs::read(file).unwrap() == before, "{text}");
-        assert_eq!(code, Some(1), "{text}");
-        assert!(text.contains("belongs to the recording"), "{text}");
+    // The next part and its second lens, an earlier part, a later part, and a recording with another name.
+    let file = |name: &str| dir.join(name);
+    let next = file("VID_20230101_100000_00_002.mp4");
+    let next_lens = file("VID_20230101_100000_10_002.mp4");
+    std::fs::copy(&second, &next_lens).unwrap();
+    let earlier = file("VID_20230101_100000_00_000.mp4");
+    let later = file("VID_20230101_100000_00_003.mp4");
+    let other = file("holiday.mp4");
+    for recording in [&next, &earlier, &later, &other] {
+        std::fs::copy(&first, recording).unwrap();
+    }
+    for output in [&second, &next, &next_lens, &earlier, &later, &other] {
+        let before = std::fs::read(output).unwrap();
+        let (code, text) = video(&[&first, output]);
+        let name = output.display();
+        assert!(std::fs::read(output).unwrap() == before, "{name}: {text}");
+        assert_eq!(code, Some(1), "{name}: {text}");
+        assert!(text.contains("recording"), "{name}: {text}");
     }
     let (code, text) = video(&["--second-lens".as_ref(), &second, &first, &second]);
     assert_eq!(code, Some(1), "{text}");
-    // Another file is replaced, as always.
-    let output = dir.join("out.mp4");
-    std::fs::write(&output, b"an older video").unwrap();
-    let (code, text) = video(&[&first, &output]);
-    assert_eq!((code, frames(&output)), (Some(0), 7), "{text}");
+
+    // Another video is replaced, also one of this program.
+    let output = file("out.mp4");
+    std::fs::copy(&second, &output).unwrap();
+    for options in [&[][..], &["--studio-encode"], &[]] {
+        let options = options.iter().map(Path::new);
+        let args: Vec<&Path> = options.chain([&*first, &*output]).collect();
+        let before = std::fs::read(&output).unwrap();
+        let (code, text) = video(&args);
+        assert_eq!((code, frames(&output)), (Some(0), 7), "{text}");
+        assert!(std::fs::read(&output).unwrap() != before);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_photo_a_track_and_a_preview_do_not_replace_a_recording() {
+    let dir = std::env::temp_dir().join(format!("insta360-stitch-keep-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let input = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/synthetic_x5.insp"
+    );
+    // A photo of the camera with another name.
+    let recording = dir.join("holiday.jpg");
+    std::fs::copy(input, &recording).unwrap();
+    let run = |command: &str, output: &Path| {
+        let out = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+            .args([command, "--gpu", "off", input])
+            .arg(output)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.code(), text)
+    };
+    for command in ["photo", "gpx", "preview"] {
+        let (code, text) = run(command, &recording);
+        assert_eq!(code, Some(1), "{command}: {text}");
+        assert!(text.contains("is a recording of the camera"), "{text}");
+        assert!(std::fs::read(&recording).unwrap() == std::fs::read(input).unwrap());
+    }
+    // A photo of this program is replaced.
+    let output = dir.join("out.jpg");
+    for _ in 0..2 {
+        let (code, text) = run("photo", &output);
+        assert_eq!(code, Some(0), "{text}");
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

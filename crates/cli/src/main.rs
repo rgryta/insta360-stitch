@@ -785,8 +785,8 @@ fn decode_photo(path: &Path, damaged: &mut Vec<String>) -> Result<image::RgbImag
     Ok(decoded)
 }
 
-/// Refuses an output that is the input, or that has the extension of a camera file: a slip of the keyboard must not
-/// replace a recording. It also refuses a folder: the output cannot replace it.
+/// Refuses an output that is the input, that has the extension of a camera file, or that is a recording with another
+/// name: a slip of the keyboard must not replace a recording. It also refuses a folder: the output cannot replace it.
 fn check_output(input: &Path, output: &Path) -> Result<()> {
     check_different_files(input, output)?;
     if output.is_dir() {
@@ -810,6 +810,14 @@ fn check_output(input: &Path, output: &Path) -> Result<()> {
     {
         return Err(format!(
             "the output {} has the extension of a camera file; give another output file",
+            output.display()
+        )
+        .into());
+    }
+    // A file of this program has no trailer. Not for a pipe: the read would wait.
+    if output.is_file() && trailer_of(output).is_ok() {
+        return Err(format!(
+            "the output {} is a recording of the camera; give another output file",
             output.display()
         )
         .into());
@@ -1822,11 +1830,12 @@ fn video(
         check_lens_lengths(&part.input, &part.probe, end)?;
     }
     let next = (inputs.last().and_then(|last| next_part_of(last))).filter(|next| next.exists());
-    // Without an output file, the last file of the recording is in its place.
+    // A file of the second lens has no trailer: `check_output` does not know it.
+    let next_lens = next.as_deref().and_then(second_lens_of);
     let lenses = parts
         .iter()
         .filter_map(|part| part.probe.second_lens.as_ref());
-    for file in lenses.chain(&next) {
+    for file in lenses.chain(&next_lens) {
         check_different_files(file, output).map_err(|_| {
             format!(
                 "the output {} belongs to the recording: give another output file, after the files of the recording",

@@ -16,8 +16,9 @@ a photo uses the same threads. `--gpu auto|off` is also an option of all command
 in Insta360 Studio: `auto` (the default) uses the GPU for the photo stitch, the video stitch and the denoise when there is one, `off`
 always uses the processor.
 
-The output replaces a file that has the same name. The CLI refuses an output that is the input, or that has the
-extension of a camera file (`.insv`, `.insp`, `.lrv`): thus a mistake in the command does not replace a recording.
+The output replaces a file that has the same name. The CLI refuses an output that is the input, that has the
+extension of a camera file (`.insv`, `.insp`, `.lrv`), or that is a recording of the camera with another extension: thus a
+mistake in the command does not replace a recording.
 The extension of the output does not set the format: `photo` and `preview` always write a JPEG, and `video` always
 writes an MP4. `gpx`, `photo` and `preview` write to `<output>.<process>-<n>.part` and then rename it. If you stop the
 process (kill), this file stays: delete it.
@@ -182,7 +183,7 @@ value).
 The X3, the ONE X2 and the ONE X write one file for each lens: `VID_..._00_001.insv` has lens 0 and the metadata, and
 `VID_..._10_001.insv` has lens 1. Give the `_00_` file: the CLI uses the `_10_` file that is next to it. If that file has a
 different name or folder, give its path with `--second-lens <FILE>`. The CLI refuses the `_10_` file as the input,
-because it has no metadata. It also refuses a file of the recording as the output: the second lens, or the next part.
+because it has no metadata. It also refuses the `_10_` file as the output.
 
 The two files must have the same length. If the difference is half a second or more, the CLI gives an error: one file is of
 another recording, or it is not complete. For an incomplete file, the error gives the `--end` time that makes a video of the
