@@ -620,6 +620,11 @@ mod photo_slot_tests {
             most
         });
         assert_eq!(most, limit);
+        // The other tests of this process also take places for a moment. A place that is lost stays in use.
+        let start = std::time::Instant::now();
+        while used() > 0 && start.elapsed().as_secs() < 60 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         assert_eq!(used(), 0);
     }
 }
