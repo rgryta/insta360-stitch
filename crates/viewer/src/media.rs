@@ -15,6 +15,9 @@ use crate::input::*;
 use crate::sound::SoundPart;
 use crate::Result;
 
+/// The largest difference (s) between the ends of a recording and of its small copy.
+pub const LENGTH_TOLERANCE: f64 = 0.5;
+
 /// A stitched panorama.
 pub struct Picture {
     pub width: usize,
@@ -92,15 +95,30 @@ pub struct Video {
 
 impl Video {
     pub fn open(path: &Path) -> Result<Video> {
-        let parts = parts_of(path);
-        let (source, notes) = Source::open(&parts)?;
+        let mut parts = parts_of(path);
+        let mut without = None;
+        let (source, mut notes) = loop {
+            match Source::open(&parts) {
+                // The user asked only for the first file: the others are there as long as they fit.
+                Err(error) if parts.len() > 1 => without = parts.pop().zip(Some(error)),
+                opened => break opened?,
+            }
+        };
+        if let Some((part, error)) = without {
+            let name = part.file_name().unwrap_or_default().to_string_lossy();
+            notes.push(format!(
+                "The video has only the files before {name}: {error}"
+            ));
+        }
         let source = Rc::new(source);
         let end = source.time_of(source.rotations.len() - 1);
         // A small copy that is not of this recording, or that is damaged, is not necessary for the view.
         let small = small_copies_of(&parts)
             .and_then(|parts| Source::open(&parts).ok())
             .map(|(small, _)| small)
-            .filter(|small| (small.time_of(small.rotations.len() - 1) - end).abs() < 0.5);
+            .filter(|small| {
+                (small.time_of(small.rotations.len() - 1) - end).abs() < LENGTH_TOLERANCE
+            });
         let lenses = 2 * source.parts[0].probe.lens_size;
         Ok(Video {
             end,
@@ -198,14 +216,16 @@ pub struct Track {
     source: Rc<Source>,
     width: usize,
     seam_flow: bool,
+    /// The value of `-hwaccel` for ffmpeg.
+    pub hwaccel: Option<&'static str>,
     /// It starts with the first picture: it can use much memory of the GPU.
     stitcher: Option<VideoStitcher>,
 }
 
 /// What a decoder gives.
 pub struct Decode {
-    /// One for each file, in order.
-    pub commands: Vec<Command>,
+    /// One for each file, in order, with the number of its first frame.
+    pub commands: Vec<(Command, usize)>,
     /// The number of the first frame.
     pub first: usize,
     pub frame_bytes: usize,
@@ -213,10 +233,16 @@ pub struct Decode {
 
 impl Track {
     fn new(source: Rc<Source>, width: usize, seam_flow: bool) -> Self {
+        // The start of a hardware decoder takes longer than the decode of a small copy (measured: 0.4 s, not 0.16 s).
+        let hwaccel = match source.parts[0].probe.is_small_copy() {
+            true => None,
+            false => Some("auto"),
+        };
         Track {
             source,
             width,
             seam_flow,
+            hwaccel,
             stitcher: None,
         }
     }
@@ -263,12 +289,12 @@ impl Track {
 
     /// Decodes `count` frames from frame `first`, or to the end.
     pub fn decode(&mut self, first: usize, count: usize) -> Result<Decode> {
-        // The start of a hardware decoder takes longer than the decode of a small copy (measured: 0.4 s, not 0.16 s).
-        let hwaccel = match self.source.parts[0].probe.is_small_copy() {
-            true => None,
-            false => Some("auto"),
-        };
-        self.decode_with(first, count, hwaccel, &[])
+        self.decode_with(first, count, self.hwaccel, &[])
+    }
+
+    /// Decodes only frame `n`, without the hardware decoder.
+    pub fn decode_software(&mut self, n: usize) -> Result<Decode> {
+        self.decode_with(n, 1, None, &[])
     }
 
     /// Decodes only the last key frame at or before frame `n`: this is much faster than frame `n` itself. Without known
@@ -332,17 +358,13 @@ impl Track {
             ten_bit: false,
         };
         let (mut commands, lens) = (Vec::new(), self.lens_size());
+        let mut n = first;
         for (part, range) in self.ranges(first, count) {
             let probe = &part.probe;
             let band = band_offset(&source.stitcher.trailer, probe.lens_size, probe.lens_height)?;
-            commands.push(decoder_command(
-                &options,
-                probe,
-                lens,
-                band,
-                &part.input,
-                range,
-            ));
+            let command = decoder_command(&options, probe, lens, band, &part.input, range);
+            commands.push((command, n));
+            n += range.count;
         }
         Ok(Decode {
             commands,
