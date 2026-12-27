@@ -3,6 +3,7 @@
  *
  * Each function that can fail returns a status (I360_OK or an error code) and writes the error message to *error.
  * Free the message with i360_string_free. A null pointer or a string that is not UTF-8 is I360_INVALID_ARGUMENT.
+ * After a failure, do not read or free *out: only the functions whose comment says so set it to NULL.
  */
 #ifndef INSTA360_STITCH_H
 #define INSTA360_STITCH_H
