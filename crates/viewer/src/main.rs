@@ -173,6 +173,14 @@ impl App {
             let shown = self.player.shown();
             (shown.time, shown.playing)
         };
+        // Without this, an arrow also moves the focus, and Space then presses a different button.
+        if let Some(id) = ui.memory(|memory| memory.focused()) {
+            let filter = egui::EventFilter {
+                horizontal_arrows: true,
+                ..Default::default()
+            };
+            ui.memory_mut(|memory| memory.set_focus_lock_filter(id, filter));
+        }
         let pressed = |key| ui.input(|input| input.key_pressed(key));
         // Space also presses the button that has the focus.
         if pressed(Key::Space) && ui.memory(|memory| memory.focused().is_none()) {
@@ -304,6 +312,8 @@ mod tests {
     const SPACE: Option<(egui::Modifiers, Key)> = Some((egui::Modifiers::NONE, Key::Space));
     const TAB: Option<(egui::Modifiers, Key)> = Some((egui::Modifiers::NONE, Key::Tab));
     const BACK: Option<(egui::Modifiers, Key)> = Some((egui::Modifiers::SHIFT, Key::Tab));
+    const LEFT: Option<(egui::Modifiers, Key)> = Some((egui::Modifiers::NONE, Key::ArrowLeft));
+    const RIGHT: Option<(egui::Modifiers, Key)> = Some((egui::Modifiers::NONE, Key::ArrowRight));
 
     /// Draws the window one time after a press of `key`. Gives the texts, and tells if the 360-degree picture is there.
     fn draw(
@@ -344,27 +354,37 @@ mod tests {
     fn space_does_one_thing_at_each_focus() {
         // 0: no focus. Then Play, Mute, Full quality and what comes after them. -1: the last one, with Shift and Tab.
         // Not Open: it opens a dialog.
-        for tabs in [0, 2, 3, 4, 5, -1i32] {
+        // An arrow is one frame: it does not move the focus.
+        let all = [0, 2, 3, 4, 5, -1i32].into_iter();
+        for (tabs, arrow) in all.flat_map(|tabs| [None, LEFT, RIGHT].map(|arrow| (tabs, arrow))) {
             let (context, mut app) = (egui::Context::default(), app());
-            let (mut open, mut focus) = (None, None);
+            let mut open = None;
             draw(&context, &mut app, None);
             for tab in 0..tabs.abs() {
                 draw(&context, &mut app, if tabs < 0 { BACK } else { TAB });
                 draw(&context, &mut app, None);
-                focus = context.memory(|memory| memory.focused());
+                let focus = context.memory(|memory| memory.focused());
                 if tab == 0 && tabs > 0 {
                     open = focus;
                 }
+                draw(&context, &mut app, arrow);
+                let jump = matches!(app.player.asked(), Some(Want::Jump { .. }));
+                assert_eq!(jump, arrow.is_some());
+                draw(&context, &mut app, None);
+                assert_eq!(context.memory(|memory| memory.focused()), focus, "{tabs}");
+                assert!(tab == 0 || focus.is_none() || focus != open, "{tabs}: Open");
             }
-            assert!(focus.is_none() || focus != open, "the focus is on Open");
             draw(&context, &mut app, SPACE);
-            let play = Some(Want::Play {
-                time: 0.0,
-                original: false,
-            });
             let asked = app.player.asked();
+            let play = matches!(
+                asked,
+                Some(Want::Play {
+                    original: false,
+                    ..
+                })
+            );
             let playing = app.player.shown().playing;
-            let result = (asked == play && playing, app.muted, app.original);
+            let result = (play && playing, app.muted, app.original);
             let want = match tabs {
                 3 => (false, true, false),
                 4 => (false, false, true),
