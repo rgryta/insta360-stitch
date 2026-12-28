@@ -56,7 +56,7 @@ type JniResult<T> = Result<T, JniFailure>;
 
 /// Throws the Java exception for a failure, then returns the default value (0 or null) to Java.
 /// - unsupported: `Insta360UnsupportedException` (the reason), i/o: `IOException`, invalid argument:
-///   `IllegalArgumentException`, panic: `IllegalStateException`.
+///   `IllegalArgumentException`, panic: `IllegalStateException`, no space in the Java heap: `OutOfMemoryError`.
 /// - The messages are the same as in the Node.js package.
 struct ThrowJava;
 
@@ -94,6 +94,11 @@ impl<T: Default> ErrorPolicy<T, JniFailure> for ThrowJava {
                 format!("invalid argument: {reason}"),
             )?,
             JniFailure::Bridge(Failure::Panic) => panic_exception(env)?,
+            JniFailure::Jni(jni::errors::Error::JniCall(jni::errors::JniError::NoMemory)) => throw(
+                env,
+                jni_str!("java/lang/OutOfMemoryError"),
+                "no space for an array of the stitcher in the Java heap".into(),
+            )?,
             // A JNI error has a pending Java exception, or it is an error in the bridge.
             JniFailure::Jni(error) => throw(
                 env,

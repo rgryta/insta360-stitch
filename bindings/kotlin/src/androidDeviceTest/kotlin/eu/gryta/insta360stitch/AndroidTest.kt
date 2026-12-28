@@ -91,6 +91,19 @@ class AndroidTest {
     }
 
     @Test
+    fun aRecordingFromAnOpenFileGivesTheSameFramesAsFromItsPath() = runTest {
+        val path = tempFile("VID_1.insv", SYNTHETIC_VIDEO)
+        suspend fun stitched(part: RecordingPart) = Recording.open(listOf(part), 10.0).use { recording ->
+            recording.videoStitcher(64, VideoStitcherOptions(gpu = GpuMode.OFF)).use { it.frame(1, videoFrame(64, 1)) }
+        }
+        ParcelFileDescriptor.open(File(path), ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+            Os.lseek(pfd.fileDescriptor, 100, OsConstants.SEEK_SET)
+            assertContentEquals(stitched(RecordingPart(path, 3)), stitched(RecordingPart(pfd, 3)))
+            assertEquals(100L, Os.lseek(pfd.fileDescriptor, 0, OsConstants.SEEK_CUR))
+        }
+    }
+
+    @Test
     fun javaFormsOfTheAndroidApi() {
         val pfd = ParcelFileDescriptor.open(File(tempFile("IMG_1.insp", SYNTHETIC_X5)), ParcelFileDescriptor.MODE_READ_ONLY)
         Insta360File.openAsync(pfd).get().use { file ->

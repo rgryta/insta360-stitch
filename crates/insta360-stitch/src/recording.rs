@@ -37,17 +37,27 @@ impl RecordingPart<BufReader<File>> {
         frame_count: usize,
     ) -> Result<Self> {
         let path = path.as_ref();
-        let mut file = BufReader::new(open_file(path)?);
-        let trailer = read_trailer(&mut file).map_err(|error| match error {
-            Error::Io(error) => at_path("read", path)(error),
-            Error::Unsupported(why) => Error::Unsupported(format!("{}: {why}", path.display())),
-            Error::InvalidArgument(why) => {
-                Error::InvalidArgument(format!("{}: {why}", path.display()))
-            }
-        })?;
+        let file = BufReader::new(open_file(path)?);
         let second_lens = second_lens.map(open_file).transpose()?.map(BufReader::new);
+        RecordingPart::new(path.display().to_string(), file, second_lens, frame_count)
+    }
+}
+
+impl<R: Read + Seek> RecordingPart<R> {
+    /// Reads the trailer of `file`. The other arguments are as in the fields.
+    pub fn new(
+        name: String,
+        mut file: R,
+        second_lens: Option<R>,
+        frame_count: usize,
+    ) -> Result<Self> {
+        let trailer = read_trailer(&mut file).map_err(|error| match error {
+            Error::Io(error) => at_path("read", Path::new(&name))(error),
+            Error::Unsupported(why) => Error::Unsupported(format!("{name}: {why}")),
+            Error::InvalidArgument(why) => Error::InvalidArgument(format!("{name}: {why}")),
+        })?;
         Ok(RecordingPart {
-            name: path.display().to_string(),
+            name,
             file,
             trailer,
             second_lens,
