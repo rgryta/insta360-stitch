@@ -70,7 +70,7 @@ fn both<A, B>(a: impl FnOnce() -> A, b: impl FnOnce() -> B) -> (A, B) {
 /// ```no_run
 /// # use insta360_stitch::{Recording, Result, VideoStitcher, VideoStitcherOptions};
 /// # fn stitch(recording: Recording, decoded: Vec<Vec<u8>>, show: impl Fn(Vec<u8>)) -> Result<()> {
-/// let frames = recording.stitcher.frame_stitcher(3840, Some(3840))?;
+/// let frames = recording.stitcher.frame_stitcher(3840, None)?;
 /// let options = VideoStitcherOptions::default();
 /// let mut video = VideoStitcher::new(frames, recording.rotations, &options);
 /// for frame in decoded {
@@ -226,7 +226,8 @@ impl VideoStitcher {
     /// Stitches frame `n` at once, for a jump. The sequence of [`VideoStitcher::push`] does not change.
     ///
     /// The seam flow comes only from this frame, and the colour fusion does not know the frames before it. Thus, the
-    /// seam can be a little different from that of the sequence.
+    /// seam can be a little different from that of the sequence. To follow a drag, switch the seam flow off: it needs most
+    /// of the time.
     pub fn frame(&mut self, n: usize, frame: &[u8]) -> Result<Vec<u8>> {
         self.check(n, frame)?;
         // The GPU can have a frame of the sequence: it comes out now, and the next `push` or `finish` gives it.
