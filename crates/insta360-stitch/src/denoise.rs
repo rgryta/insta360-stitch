@@ -775,6 +775,9 @@ impl Denoiser {
         {
             return invalid(format!("the denoise needs an even frame size of at least {} pixels, not {width} x {height}", 4 * BLOCK));
         }
+        if width.max(height) > crate::MAX_VIDEO_WIDTH {
+            return invalid(format!("a frame of {width} x {height} is too large"));
+        }
         if !(settings.knee > 0.0 && settings.knee.is_finite() && settings.limit >= 1) {
             return invalid(format!("the denoise settings are not valid: {settings:?}"));
         }
@@ -1108,6 +1111,11 @@ mod tests {
         assert!((near / far - NEAR_CAP).abs() < 1e-9);
         assert_eq!(frame_cap(8.0, 2, 3), frame_cap(8.0, 2, 3));
         assert!(near > frame_cap(8.0, 2, 3) && frame_cap(8.0, 2, 3) > far);
+    }
+
+    #[test]
+    fn a_frame_that_is_too_large_is_refused() {
+        assert!(Denoiser::new(1 << 33, 1 << 33, 1.0).is_err());
     }
 
     #[test]

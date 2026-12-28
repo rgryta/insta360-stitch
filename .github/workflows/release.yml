@@ -132,27 +132,29 @@ jobs:
           name: jni-desktop-${{ matrix.jni }}
           path: jni
 
-  # The viewer. On Linux, a window needs a desktop of today: glibc 2.35 is sufficient, and zig is not necessary.
+  # The viewer. On Linux, a window needs a desktop of today: glibc 2.35 (the container) is sufficient, and zig is not
+  # necessary.
   viewer:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
-          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, container: "ubuntu:22.04" }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, container: "ubuntu:22.04" }
           - { os: macos-latest, target: x86_64-apple-darwin }
           - { os: macos-latest, target: aarch64-apple-darwin }
           - { os: windows-latest, target: x86_64-pc-windows-msvc }
           - { os: windows-11-arm, target: aarch64-pc-windows-msvc }
     runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
     steps:
+      - run: apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git gcc libc6-dev pkg-config libasound2-dev
+        if: runner.os == 'Linux'
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: stable
           targets: ${{ matrix.target }}
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev
-        if: runner.os == 'Linux'
       - run: cargo build --release --locked -p insta360-stitch-viewer --target ${{ matrix.target }}
       - uses: actions/upload-artifact@v7
         with:
@@ -316,6 +318,10 @@ jobs:
           - { os: ubuntu-24.04-arm, target: aarch64, manylinux: auto }
           - { os: ubuntu-latest, target: x86_64, manylinux: musllinux_1_2 }
           - { os: ubuntu-24.04-arm, target: aarch64, manylinux: musllinux_1_2 }
+          - { os: ubuntu-latest, target: x86_64, manylinux: auto, python: python3.14t }
+          - { os: ubuntu-24.04-arm, target: aarch64, manylinux: auto, python: python3.14t }
+          - { os: ubuntu-latest, target: x86_64, manylinux: musllinux_1_2, python: python3.14t }
+          - { os: ubuntu-24.04-arm, target: aarch64, manylinux: musllinux_1_2, python: python3.14t }
           - { os: macos-latest, target: universal2-apple-darwin, manylinux: auto }
           - { os: windows-latest, target: x64, manylinux: auto }
           - { os: windows-11-arm, target: aarch64, manylinux: auto }
@@ -333,43 +339,14 @@ jobs:
           working-directory: bindings/python
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux }}
-          args: --release --out dist
+          args: --release --out dist ${{ matrix.python && format('-i {0}', matrix.python) }}
       - uses: actions/upload-artifact@v7
         with:
-          name: wheel-${{ matrix.os }}-${{ matrix.target }}-${{ matrix.manylinux }}
+          name: wheel-${{ matrix.os }}-${{ matrix.target }}-${{ matrix.manylinux }}${{ matrix.python && '-ft' }}
           path: bindings/python/dist/*.whl
 
-  # The abi3 wheels do not work on free-threaded Python. These jobs build a separate wheel for Python 3.14t.
-  wheels-free-threaded-linux:
-    needs: [licenses]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-latest, target: x86_64, manylinux: auto }
-          - { os: ubuntu-24.04-arm, target: aarch64, manylinux: auto }
-          - { os: ubuntu-latest, target: x86_64, manylinux: musllinux_1_2 }
-          - { os: ubuntu-24.04-arm, target: aarch64, manylinux: musllinux_1_2 }
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with:
-          name: licenses
-      # maturin puts the LICENSE* and NOTICE files next to pyproject.toml into the wheel.
-      - run: cp LICENSE-MIT LICENSE-APACHE LICENSE-THIRD-PARTY.txt NOTICE bindings/python/
-        shell: bash
-      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
-        with:
-          working-directory: bindings/python
-          target: ${{ matrix.target }}
-          manylinux: ${{ matrix.manylinux }}
-          args: --release --out dist -i python3.14t
-      - uses: actions/upload-artifact@v7
-        with:
-          name: wheel-ft-${{ matrix.os }}-${{ matrix.target }}-${{ matrix.manylinux }}
-          path: bindings/python/dist/*.whl
-
+  # The abi3 wheels do not work on free-threaded Python. These jobs build a separate wheel for Python 3.14t. On Linux, the
+  # container of `wheels` has this Python.
   wheels-free-threaded:
     needs: [licenses]
     strategy:
@@ -407,7 +384,7 @@ jobs:
   # Runs the built files, not the source code: the CLI, the npm packages and each wheel, on its platform.
   # On Linux, the checks run in Debian bullseye (glibc 2.31) and Alpine (musl).
   verify:
-    needs: [native, npm-packages, wheels, wheels-free-threaded-linux, wheels-free-threaded]
+    needs: [native, viewer, npm-packages, wheels, wheels-free-threaded]
     strategy:
       fail-fast: false
       matrix:

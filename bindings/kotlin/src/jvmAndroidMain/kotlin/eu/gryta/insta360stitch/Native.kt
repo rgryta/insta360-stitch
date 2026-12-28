@@ -78,12 +78,12 @@ internal object Native {
     /** Writes `[width, height]` into [size] and gives x0, y0, x1, y1 and the mask. [width] -1 is the default. */
     @JvmStatic external fun videoMaps(handle: Long, lensWidth: Int, lensHeight: Int, width: Int, size: IntArray): Array<ByteArray>
 
-    /** A pointer to a new denoiser. [strength] multiplies the knee and the limit of the filter. */
-    @JvmStatic external fun denoiserNew(width: Int, height: Int, strength: Float, gpuOff: Boolean, tenBits: Boolean): Long
-    @JvmStatic external fun denoiserWithSettings(
+    /** A pointer to a new denoiser. [strength] multiplies the [knee] and the [limit], which it uses only if [hasSettings]. */
+    @JvmStatic external fun denoiserNew(
         width: Int,
         height: Int,
         strength: Float,
+        hasSettings: Boolean,
         knee: Float,
         limit: Int,
         gpuOff: Boolean,

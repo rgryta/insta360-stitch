@@ -53,15 +53,17 @@ the small files in the repository.
 
 ## Release
 
-1. Change the version in the root `Cargo.toml` (`version`, and the version of the `insta360-stitch` dependency),
+1. Start the `Release` workflow on `main`: `gh workflow run release.yml --ref main`. It builds and tests all the packages
+   and publishes nothing. Continue only when it is good: after step 3, a failure can cost the version number.
+2. Change the version in the root `Cargo.toml` (`version`, and the version of the `insta360-stitch` dependency),
    in `bindings/python/pyproject.toml`, in `bindings/node/package.json` and in `bindings/node/npm/*/package.json`.
    All must be the same. Then run `cargo check`, which changes the versions in `Cargo.lock`, and commit that file too.
-2. Merge the change to `main`. The `Tag` workflow then makes the tag `v<version>` and starts the `Release` workflow.
+3. Merge the change to `main`. The `Tag` workflow then makes the tag `v<version>` and starts the `Release` workflow.
    It makes no tag if a version is different (`scripts/check-version.sh`).
-3. The `Release` workflow puts the licences of all the Rust crates into the binary packages
+4. The `Release` workflow puts the licences of all the Rust crates into the binary packages
    (`scripts/third-party-licenses.py`, which stops for a licence that it does not know). When all the builds and tests are
    good, it waits for the approval of the maintainer: "Review deployments" on the page of the run, for `release`.
-4. After the approval, it publishes to PyPI, npm, crates.io and Maven Central, and makes a GitHub release.
+5. After the approval, it publishes to PyPI, npm, crates.io and Maven Central, and makes a GitHub release.
 
 The documentation and the code comments use Simplified Technical English (ASD-STE100).
 

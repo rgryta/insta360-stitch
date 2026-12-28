@@ -197,28 +197,10 @@ impl FrameStitcher {
                 ),
             ],
         });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("video"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        let pipelines = ["make_grid", "make_cells", "stitch"].map(|entry| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(entry),
-                layout: Some(&pipeline_layout),
-                module: &module,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
-                cache: None,
-            })
-        });
-        let buffer = |label: &str, size: usize, usage: wgpu::BufferUsages| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size: size.next_multiple_of(4) as u64,
-                usage,
-                mapped_at_creation: false,
-            })
+        let entries = ["make_grid", "make_cells", "stitch"];
+        let pipelines = crate::gpu::pipelines(&device, "video", &layout, &module, entries);
+        let buffer = |label: &str, size: usize, usage| {
+            crate::gpu::buffer(&device, label, size.next_multiple_of(4) as u64, usage)
         };
         let input = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
         let params = buffer(

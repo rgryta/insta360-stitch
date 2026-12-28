@@ -1494,9 +1494,13 @@ fn missing_frames_do_not_move_the_rotations_and_the_time_of_the_next_part() {
     // Without usable times in the files, each frame of the files is one output frame.
     let wrong: Vec<usize> = (0..98).map(|n| n + n / 50 * 4_000_000_000).collect();
     let trailer = || part(0..11_003, 0..175, 0);
+    // The app gives one frame more than the file has.
+    let mut too_many = file(&without(97, 0..0), trailer());
+    too_many.frame_count = 98;
     for (first, times) in [
         (recording_part(trailer(), 98), true),
         (file(&wrong, trailer()), false),
+        (too_many, false),
     ] {
         let joined = open(&mut [first, next()], None);
         assert_eq!((joined.frame_count, joined.file_times), (298, times));

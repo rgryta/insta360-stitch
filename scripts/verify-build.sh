@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks the release builds on the platform where they run. It does not build anything.
 # Usage (from the repository root): scripts/verify-build.sh <rust target> <artifacts folder>
-# The artifacts folder contains the folders that the release workflow uploads: cli-*, npm-packages, wheel-*.
+# The artifacts folder contains the folders that the release workflow uploads: cli-*, npm-packages, viewer-*, wheel-*.
 set -euo pipefail
 
 target=$1
@@ -147,7 +147,7 @@ case $target in
     done_step
     # Windows does not have this DLL. The runners have it, thus the other checks do not find that a file needs it.
     step "No Visual C++ runtime DLL ($target)"
-    for file in "$cli" "$out"/npm-app/node_modules/@cradgear/insta360-stitch-win32-*/*.node; do
+    for file in "$cli" "$artifacts/viewer-$target/insta360-stitch-viewer.exe" "$out"/npm-app/node_modules/@cradgear/insta360-stitch-win32-*/*.node; do
       [ "$(grep -aci VCRUNTIME140 "$file")" = 0 ] || { echo "$file needs VCRUNTIME140.dll"; exit 1; }
       # The C runtime of Windows, not a copy in the file: the copy is slower.
       grep -aqi api-ms-win-crt "$file" || { echo "$file contains a copy of the C runtime"; exit 1; }

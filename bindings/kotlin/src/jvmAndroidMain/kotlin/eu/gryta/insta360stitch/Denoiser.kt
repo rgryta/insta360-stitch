@@ -48,12 +48,9 @@ class Denoiser @JvmOverloads constructor(
     tenBits: Boolean = false,
 ) : AutoCloseable {
     private val handle = NativeHandle(
-        when (settings) {
-            null -> Native.denoiserNew(width, height, strength, gpu == GpuMode.OFF, tenBits)
-            else -> Native.denoiserWithSettings(
-                width, height, strength, settings.knee, settings.limit, gpu == GpuMode.OFF, tenBits,
-            )
-        },
+        Native.denoiserNew(
+            width, height, strength, settings != null, settings?.knee ?: 0f, settings?.limit ?: 0, gpu == GpuMode.OFF, tenBits,
+        ),
         "denoiser",
         Native::denoiserFree,
     )

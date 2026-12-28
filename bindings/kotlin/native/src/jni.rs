@@ -570,41 +570,23 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_ffmpegFilter<'local>(
         .resolve::<ThrowJava>()
 }
 
+/// With `has_settings`, the filter uses `knee` and `limit` (from `denoiseSettings`), times `strength`.
 #[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_eu_gryta_insta360stitch_Native_denoiserNew<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     width: jint,
     height: jint,
     strength: jfloat,
-    gpu_off: jboolean,
-    ten_bits: jboolean,
-) -> jlong {
-    env.with_env(|_env| -> JniResult<jlong> {
-        let gpu = gpu_mode(gpu_off);
-        let denoiser =
-            guarded(|| DenoiseHandle::new(width, height, strength, None, gpu, ten_bits))?;
-        Ok(Box::into_raw(Box::new(denoiser)) as jlong)
-    })
-    .resolve::<ThrowJava>()
-}
-
-/// A denoiser with the setting `knee` and `limit` (from `denoiseSettings`), times `strength`.
-#[unsafe(no_mangle)]
-#[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_eu_gryta_insta360stitch_Native_denoiserWithSettings<'local>(
-    mut env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    width: jint,
-    height: jint,
-    strength: jfloat,
+    has_settings: jboolean,
     knee: jfloat,
     limit: jint,
     gpu_off: jboolean,
     ten_bits: jboolean,
 ) -> jlong {
     env.with_env(|_env| -> JniResult<jlong> {
-        let (settings, gpu) = (Some((knee, limit)), gpu_mode(gpu_off));
+        let (settings, gpu) = (has_settings.then_some((knee, limit)), gpu_mode(gpu_off));
         let denoiser =
             guarded(|| DenoiseHandle::new(width, height, strength, settings, gpu, ten_bits))?;
         Ok(Box::into_raw(Box::new(denoiser)) as jlong)

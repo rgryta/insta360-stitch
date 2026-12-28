@@ -9,8 +9,8 @@ default. You can also supply a network of your own as an ONNX file.
   `--seam-model model.onnx` for your own file (see [CLI](cli.md#seam-flow)).
 - Rust: the feature `seam-model`, `SeamModel::builtin`, `SeamModel::open` and `FrameStitcher::with_seam_model` (see
   [Library](library.md)).
-- Node.js and Python: the option `seamModel` / `seam_model` of the video stitcher, with `builtin` or the path of your own
-  file (see [Library](library.md#video)).
+- Node.js, Python, Kotlin and Java: the option `seamModel` / `seam_model` of the video stitcher, with `builtin` or the
+  path of your own file (see [Library](library.md#video)).
 
 ## The network of this project
 
