@@ -149,7 +149,7 @@ import { Recording } from '@cradgear/insta360-stitch';
 
 const parts = [{ path: 'VID_20260101_100000_00_001.insv', frameCount: 300 }]; // One for each file of the recording
 const recording = await Recording.open(parts, 30000 / 1001);
-const video = await recording.videoStitcher(3840, { width: 3840 }); // The size of the lens streams in the file
+const video = await recording.videoStitcher(3840); // The size of the lens streams in the file
 for await (const frame of framesOf(decoder.stdout, video.inputFrameBytes)) {
   const stitched = await video.push(frame); // A Buffer, or null for the first 3 frames (4 on the GPU)
   if (stitched) encode(stitched);
@@ -182,7 +182,7 @@ The third argument of `Recording.open` has the options `stabilization` (`'lock'`
 `scaledLensSize`, `smallCopy`, `tenBits`, `seamFlow`, `colorFusion`, `seamModel`, `seamMix` and `gpu`.
 
 For a jump, `await video.frame(n, frame)` gives frame n of the range at once, and `await video.seek(n)` starts the
-sequence again at frame n. `video.gpu` and `video.gpuReason` tell which one stitches the frames. As for the `Denoiser`,
+sequence again at frame n (see [Live view](#live-view)). `video.gpu` and `video.gpuReason` tell which one stitches the frames. As for the `Denoiser`,
 await each call before the next call, and call `close()` at the end.
 
 ### The data of a recording
@@ -315,7 +315,7 @@ from insta360_stitch import Recording, VideoStitcher
 
 parts = [("VID_20260101_100000_00_001.insv", 300)]  # The path and the number of frames of each file of the recording
 recording = Recording(parts, 30000 / 1001)
-video = VideoStitcher(recording, 3840, width=3840)  # The size of the lens streams in the file
+video = VideoStitcher(recording, 3840)  # The size of the lens streams in the file
 while frame := decoder.stdout.read(video.input_frame_bytes):
     stitched = video.push(frame)  # None for the first 3 frames (4 on the GPU)
     if stitched:
@@ -330,7 +330,7 @@ The options of `Recording` are `stabilization` (`"lock"`, `"follow"` or `"off"`)
 `ten_bits`, `seam_flow`, `color_fusion`, `seam_model`, `seam_mix` and `gpu`.
 
 For a jump, `video.frame(n, frame)` gives frame n of the range at once, and `video.seek(n)` starts the sequence again at
-frame n. `video.gpu` and `video.gpu_reason` tell which one stitches the frames. The async forms are
+frame n (see [Live view](#live-view)). `video.gpu` and `video.gpu_reason` tell which one stitches the frames. The async forms are
 `Recording.open_async`, `push_async`, `finish_async` and `frame_async`. The constructor of `VideoStitcher` and of `Denoiser`
 starts the GPU, which can take seconds, and has no async form: in asyncio, use
 `await asyncio.to_thread(VideoStitcher, recording, 3840)`.
@@ -503,7 +503,7 @@ See [Video](#video) for the input frames and the ffmpeg command. It is on all ta
 ```kotlin
 val parts = listOf(RecordingPart("VID_20260101_100000_00_001.insv", 300)) // One for each file of the recording
 Recording.open(parts, 30000 / 1001.0).use { recording ->
-    recording.videoStitcher(3840, VideoStitcherOptions(width = 3840)).use { video -> // The size of the lens streams
+    recording.videoStitcher(3840).use { video -> // The size of the lens streams
         val frame = ByteArray(video.inputFrameBytes)
         repeat(recording.count) {
             input.readFully(frame) // A DataInputStream with the output of ffmpeg
@@ -520,11 +520,48 @@ Recording.open(parts, 30000 / 1001.0).use { recording ->
 `seamMix` and `gpu`.
 
 For a jump, `video.frame(n, frame)` gives frame n of the range at once, and `video.seek(n)` starts the sequence again at
-frame n. On the JVM and Android, `video.gpu` and `video.gpuReason` tell which one stitches the frames. The calls must be
+frame n (see [Live view](#live-view)). On the JVM and Android, `video.gpu` and `video.gpuReason` tell which one stitches the frames. The calls must be
 one after the other, as for the `Denoiser`.
 
-An input frame of an 8K video has 44 MB (88 MB with 10 bits), and the stitcher holds some frames in native memory. For a
-phone, scale the lens pictures down while you decode them (`scaledLensSize`) and use a narrow output.
+An input frame of an 8K video has 44 MB (88 MB with 10 bits), and the stitcher holds some frames in native memory. On a
+phone, use the small copy (`.lrv`) for the play and the drag.
+
+### A video on Android
+
+A phone has no ffmpeg: decode the frames with `MediaExtractor` and `MediaCodec`.
+
+- **Number of frames.** `RecordingPart` needs that of the file: `METADATA_KEY_VIDEO_FRAME_COUNT` of
+  `MediaMetadataRetriever`. Do not calculate it from the duration.
+- **Frame rate.** Android can round it to a whole number: 30 is 30000/1001 in most files of the cameras.
+- **Which frame.** Frame n of the range is at the time (`recording.first` + n) / fps. Seek to the key frame before this time
+  (`SEEK_TO_PREVIOUS_SYNC`), and decode to the last picture that is not later than this time plus half a frame.
+- **Lenses.** In a `.insv` file with two video tracks, lens 0 is the second one. In a `.lrv` file, lens 0 is the left half of the
+  picture: the `lensSize` is then half the width, with `smallCopy = true`.
+- **Pixels.** An `Image` of `MediaCodec` has rows with padding, and often U and V in turns. The stitcher needs the planes
+  without a gap. This function gives the frame of a small copy:
+
+```kotlin
+fun lensFrame(image: Image, lensSize: Int): ByteArray {
+    val frame = ByteArray(3 * lensSize * lensSize)
+    var at = 0
+    image.planes.forEachIndexed { i, plane -> // Y, U, V
+        val size = if (i == 0) lensSize else lensSize / 2
+        val pixels = plane.buffer
+        for (lens in 0..1) for (y in 0 until size) {
+            val row = y * plane.rowStride + lens * size * plane.pixelStride
+            for (x in 0 until size) frame[at++] = pixels.get(row + x * plane.pixelStride)
+        }
+    }
+    return frame
+}
+```
+
+- **10 bits.** `MediaCodec` gives P010, which has the value in the upper 10 bits. Shift each sample 6 bits to the right for
+  `tenBits = true`.
+- **Output.** A stitched frame has the planes Y, U and V in full range, with the colours of BT.709. For a view in 360 degrees,
+  load them as three textures and change them to RGB in the shader.
+- **Photos.** Many phones cannot show a texture of 11904 pixels. For the screen, decode the photo with `inSampleSize = 2`: the
+  stitch of the smaller bitmap is correct, and it needs a quarter of the memory.
 
 ### Denoise
 
@@ -658,11 +695,9 @@ and can throw `IOException`. `pushAsync`, `finishAsync` and `frameAsync` give a 
 `Recording.openAsync` and `videoStitcherAsync`. The options have setters.
 
 ```java
-var options = new VideoStitcherOptions();
-options.setWidth(3840);
 var parts = List.of(new RecordingPart("VID_20260101_100000_00_001.insv", 300)); // One for each file of the recording
 try (Recording recording = Recording.open(parts, 30000 / 1001.0);
-        VideoStitcher video = recording.videoStitcher(3840, options)) { // The size of the lens streams in the file
+        VideoStitcher video = recording.videoStitcher(3840)) { // The size of the lens streams in the file
     byte[] frame = new byte[video.getInputFrameBytes()];
     for (int n = 0; n < recording.getCount(); n++) {
         input.readFully(frame); // A DataInputStream with the output of ffmpeg
@@ -720,11 +755,14 @@ Get the size, the frame rate and the number of frames of the lens streams from f
   of the `_00_` file and lens 1 is `0:v:0` of the `_10_` file.
 - **A small copy (.lrv).** It has one stream with the two lenses side by side, lens 0 on the left: use the filter `crop`
   in place of the two streams, and set the option for a small copy.
-- **A source that is not in full range** (X6). Change the range to full in ffmpeg (`scale=in_range=tv:out_range=pc`).
+- **A source that is not in full range** (X6). Change the range to full in ffmpeg, before the last `format`:
+  `scale=in_range=tv:out_range=pc,format=yuv420p12le`. Without the 12 bits, ffmpeg rounds the colours down.
 - **Bullet Time.** The streams have half the height: `band_offset` (`bandOffset` in Node.js and Kotlin) gives the row for the filter
   `pad`, which makes them square.
-- **A narrow output.** Scale the lens pictures to half the output width with the area filter, and give their size as the
-  scaled lens size. The stitch is then faster and does not alias.
+- **A narrow output.** For an output that is narrower than two lens streams, scale the lens pictures to half the output width,
+  and give this size (S) as the scaled lens size. In ffmpeg, before the last `format`:
+  `scale=S:2*S:flags=area:in_h_chr_pos=0:out_h_chr_pos=0` (without the positions, the colours move to the side). The stitch is
+  then faster. Without the smaller lens pictures, fine structures get false patterns.
 - **Wrong frame times.** If `file_times` (`fileTimes` in Node.js and Kotlin) is false, do not use the filter `fps`: each frame of the
   files is one output frame.
 
@@ -732,6 +770,18 @@ The seam model is a neural network for the seam flow (see [Seam model](seam-mode
 library, another value is the path of an ONNX file. The seam mix mixes its flow with the DIS flow.
 
 For the denoise and the purple fringes, push the stitched frames into a `Denoiser` and then a `Defringer`.
+
+### Live view
+
+To follow a drag, a frame must be ready in some ms:
+
+- Switch the seam flow off (`seam_flow` or `seamFlow`). It runs on the processor and needs most of the time: with the small copy
+  on a desktop GPU, `frame` needs 14 ms without it and 120 to 140 ms with it.
+- Use the small copy (`.lrv`) of the camera.
+- Use an output width that is a multiple of 8. With another multiple of 4, the processor stitches the frames.
+
+When the drag stops, show that frame again from a second stitcher with the full recording and the default options. The viewer
+of this repository does the same.
 
 ## Bands and memory
 
