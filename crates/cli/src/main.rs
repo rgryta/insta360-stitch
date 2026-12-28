@@ -758,6 +758,13 @@ fn exif_segment(jpeg: impl Read) -> Option<Vec<u8>> {
 fn decode_photo(path: &Path, damaged: &mut Vec<String>) -> Result<image::RgbImage> {
     let mut bytes = Vec::new();
     open(path)?.read_to_end(&mut bytes)?;
+    // The camera writes a restart marker (0xd0 to 0xd7) directly before the end mark. The strict decode takes it as damage.
+    // With 0xff in its place, these are fill bytes, which are correct.
+    for at in 0..bytes.len().saturating_sub(3) {
+        if matches!(bytes[at..at + 4], [0xff, 0xd0..=0xd7, 0xff, 0xd9]) {
+            bytes[at + 1] = 0xff;
+        }
+    }
     let options = JpegOptions::default()
         .set_strict_mode(true)
         .set_max_width(usize::MAX)
@@ -2876,6 +2883,10 @@ mod tests {
         let cut = write("cut.insp", &jpeg[..jpeg.len() / 2]);
         let out = folder.join("out.jpg");
         photo(&good, &out, 90, None, &[], GpuMode::Off).unwrap();
+        // The camera writes a restart marker between the last data and the end mark. This is not damage.
+        let data = &jpeg[..jpeg.len() - 2];
+        let camera = write("camera.insp", &[data, &[0xff, 0xd2, 0xff, 0xd9]].concat());
+        photo(&camera, &out, 90, None, &[], GpuMode::Off).unwrap();
         std::fs::remove_file(&out).unwrap();
         let error = photo(&cut, &out, 90, None, &[], GpuMode::Off).unwrap_err();
         let error = error.to_string();
@@ -2890,6 +2901,11 @@ mod tests {
         let others = [good.clone(), cut, last];
         let error = photo(&good, &out, 90, None, &others, GpuMode::Off).unwrap_err();
         assert!(error.to_string().contains("cut.insp"), "{error}");
+        // The second half is not there, but the end mark is.
+        let ended = [&jpeg[..jpeg.len() / 2], &[0xff, 0xd9]].concat();
+        let ended = write("ended.insp", &ended);
+        let error = photo(&ended, &out, 90, None, &[], GpuMode::Off).unwrap_err();
+        assert!(error.to_string().contains("damaged"), "{error}");
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
