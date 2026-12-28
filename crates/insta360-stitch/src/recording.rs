@@ -270,7 +270,7 @@ impl Recording {
         drop(levels);
 
         // The cut fills only the ends that have no time.
-        let trimmed = (start, end) != asked;
+        let trimmed = (start.is_some(), end.is_some()) != (asked.0.is_some(), asked.1.is_some());
         let time = |frame: usize| frame as f64 / fps;
         let start = start.or(cut.map(|cut| time(cut.0)));
         let end = end.or(cut.map(|cut| time(cut.1)));
@@ -522,6 +522,9 @@ pub fn frame_range(
     start: Option<f64>,
     end: Option<f64>,
 ) -> Result<(usize, usize)> {
+    if start.into_iter().chain(end).any(f64::is_nan) {
+        return invalid("a time of the range is not a number");
+    }
     let first = start.map_or(0.0, |start| {
         ((start - RANGE_TOLERANCE) * fps).ceil().max(0.0)
     }) as usize;
@@ -628,6 +631,14 @@ mod tests {
         assert_eq!(frame_range(24.0, 80, Some(1.0), None).unwrap(), (24, 56));
         assert!(frame_range(24.0, 80, Some(10.0), None).is_err());
         assert!(frame_range(24.0, 80, Some(2.0), Some(1.0)).is_err());
+        for (start, end) in [(Some(f64::NAN), None), (None, Some(f64::NAN))] {
+            let refused = frame_range(24.0, 80, start, end);
+            assert!(matches!(refused, Err(Error::InvalidArgument(_))));
+        }
+        assert_eq!(
+            frame_range(24.0, 80, None, Some(f64::INFINITY)).unwrap(),
+            (0, 80)
+        );
         // A frame a little before the start time (within 1 ms) is in the range.
         assert_eq!(
             frame_range(24.0, 80, Some(1.0004), Some(1.0)).unwrap(),

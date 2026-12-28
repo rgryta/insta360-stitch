@@ -16,7 +16,8 @@ cargo run --release -p insta360-stitch-viewer                                   
 cargo run --release -p insta360-stitch-viewer -- VID_20260101_100000_00_001.insv  # Opens the file
 ```
 
-Select **Open**, drop a file on the window, or give the file on the command line. The viewer opens `.insp`, `.jpg`,
+Select **Open**, drop a file on the window, or give the file on the command line. On Linux with Wayland, a drop does
+nothing: use **Open**. The viewer opens `.insp`, `.jpg`,
 `.insv` and `.lrv` files of the [supported cameras](cameras.md). It finds the other files of a recording by their names,
 in the same folder: the second lens, the next parts of a split recording and the small copy (`.lrv`). If it cannot join
 one of the parts, it shows the parts before that one, and a note gives the reason. If it cannot show a file, the window
