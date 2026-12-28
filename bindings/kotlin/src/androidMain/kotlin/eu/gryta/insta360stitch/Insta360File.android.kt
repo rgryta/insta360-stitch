@@ -50,7 +50,7 @@ actual class Insta360File private constructor(value: Long) : Insta360FileBase(va
     actual companion object {
         @JvmSynthetic
         actual suspend fun open(path: String, gpu: GpuMode): Insta360File =
-            withContext(Dispatchers.IO) { openBlocking(path, gpu) }
+            createOnIo { openBlocking(path, gpu) }
 
         /** See the `suspend` form. */
         @JvmStatic
@@ -74,7 +74,7 @@ actual class Insta360File private constructor(value: Long) : Insta360FileBase(va
          */
         @JvmSynthetic
         suspend fun open(file: ParcelFileDescriptor, gpu: GpuMode = GpuMode.AUTO): Insta360File =
-            withContext(Dispatchers.IO) { openBlocking(file, gpu) }
+            createOnIo { openBlocking(file, gpu) }
 
         /** See the `suspend` form. */
         @JvmStatic

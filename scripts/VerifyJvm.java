@@ -17,6 +17,9 @@ public class VerifyJvm {
         check(
             Insta360File.class.getResource("/META-INF/insta360-stitch/LICENSE-THIRD-PARTY.txt") != null,
             "the jar has no licences of the crates");
+        check(
+            Insta360File.class.getResource("/META-INF/insta360-stitch/LICENSE-THIRD-PARTY-VIEWER.txt") == null,
+            "the jar has the licences of the viewer");
         check(Insta360Stitch.FFMPEG_FILTER.contains("maskedmerge"), "FFMPEG_FILTER");
         try {
             Insta360File.open(args[0] + ".missing");

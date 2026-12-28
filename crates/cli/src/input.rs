@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use insta360_stitch::{
-    read_trailer, Recording, RecordingOptions, RecordingPart, Stitcher, Trailer,
+    check_different_files, read_trailer, Recording, RecordingOptions, RecordingPart, Stitcher,
+    Trailer,
 };
 
 use crate::{program, Result};
@@ -62,14 +63,16 @@ pub fn open_recording(
         parts.push(Part {
             input: input.clone(),
             frames: probe.frame_count,
+            gap: 0,
             probe,
         });
     }
     same_pictures(&parts)?;
     let recording = Recording::open(&mut files, parts[0].probe.fps, options)
         .map_err(|error| recording_error(&error))?;
-    for (part, &frames) in parts.iter_mut().zip(&recording.part_frames) {
-        part.frames = frames;
+    let frames = recording.part_frames.iter().zip(&recording.part_gaps);
+    for (part, (&frames, &gap)) in parts.iter_mut().zip(frames) {
+        (part.frames, part.gap) = (frames, gap);
         part.probe.wrong_times = !recording.file_times;
     }
     Ok((parts, recording))
@@ -88,7 +91,10 @@ pub struct Probe {
     /// The frame rate as ffprobe gives it (for example 60000/1001), and as a number.
     pub rate: String,
     pub fps: f64,
+    /// The frames that the two lens streams have.
     pub frame_count: usize,
+    /// The frames of each lens stream, in the order of `parse_probe`.
+    pub stream_frames: [usize; 2],
     /// The colour tags of the source, as ffmpeg options for the raw pipe input. A raw pipe does not keep them.
     pub colour_args: Vec<String>,
     /// The source is full range (pc), as all supported cameras except the X6 record.
@@ -122,6 +128,22 @@ pub struct Part {
     pub probe: Probe,
     /// The number of output frames.
     pub frames: usize,
+    /// How many of them are after the last frame of the file (see `Recording::part_gaps`).
+    pub gap: usize,
+}
+
+impl Part {
+    /// The frames of the file for the output frames `range` of this part. In the gap, the last frame of the file repeats.
+    pub fn file_range(&self, range: FrameRange) -> FrameRange {
+        let end = self.frames - self.gap;
+        let first = range.first.min(end - 1);
+        let count = range.count.min(end - first);
+        FrameRange {
+            first,
+            count,
+            repeat_last: range.count - count,
+        }
+    }
 }
 
 /// Refuses parts that do not have the pictures of the first part.
@@ -141,6 +163,22 @@ pub fn same_pictures(parts: &[Part]) -> Result<()> {
     }
 }
 
+/// Tells that the two lens files of a recording have a different length: one is of another recording, or it is not
+/// complete. The files of a recording can differ by a frame, or by some lost frames. From half a second, it is not the
+/// same recording (the viewer has this limit for a small copy).
+pub fn different_lengths(input: &Path, probe: &Probe) -> Option<String> {
+    let second_lens = probe.second_lens.as_deref()?;
+    let [a, b] = probe.stream_frames;
+    (a.abs_diff(b) as f64 >= 0.5 * probe.fps).then(|| {
+        format!(
+            "the files of the two lenses do not have the same length: {} has {a} frames, {} has {b} frames. One of them \
+             is of another recording, or it is not complete",
+            input.display(),
+            second_lens.display()
+        )
+    })
+}
+
 /// The next file of a split recording, by the names of the camera: only the last number of the name changes.
 pub fn next_part_of(input: &Path) -> Option<PathBuf> {
     let (start, number) = input.file_stem()?.to_str()?.rsplit_once('_')?;
@@ -155,7 +193,7 @@ pub fn next_part_of(input: &Path) -> Option<PathBuf> {
 pub struct FrameRange {
     pub first: usize,
     pub count: usize,
-    /// The copies of the last frame after it (see `studio_frame_count`).
+    /// The copies of the last frame after it (see `studio_frame_count` and `Part::file_range`).
     pub repeat_last: usize,
 }
 
@@ -217,6 +255,13 @@ pub fn probe(ffprobe: &str, input: &Path, second_lens: Option<&Path>) -> Result<
         None => None,
     };
     if let Some(file) = &second_file {
+        if check_different_files(input, file).is_err() {
+            return Err(format!(
+                "the file of the second lens is the input {}: give the file with the other lens",
+                input.display()
+            )
+            .into());
+        }
         let other = streams_of(ffprobe, file)?;
         text.push('\n');
         text.push_str(other.lines().find(is_stream).unwrap_or(""));
@@ -229,7 +274,7 @@ pub fn probe(ffprobe: &str, input: &Path, second_lens: Option<&Path>) -> Result<
                 file.display()
             )
             .into(),
-            None => error,
+            None => format!("{}: {error}", input.display()).into(),
         }
     })?;
     probe.second_lens = second_file;
@@ -341,10 +386,11 @@ pub fn parse_probe(text: &str) -> Result<Probe> {
         return Err(format!("invalid frame rate {rate}").into());
     }
     // The two streams can differ by a frame. The CLI stitches the frames that both streams have.
-    let frame_count = match (number(first, "nb_frames"), number(second, "nb_frames")) {
-        (Some(a), Some(b)) => a.min(b),
+    let stream_frames = match (number(first, "nb_frames"), number(second, "nb_frames")) {
+        (Some(a), Some(b)) => [a, b],
         _ => return Err("ffprobe gives no frame count for the lens streams".into()),
     };
+    let frame_count = stream_frames[0].min(stream_frames[1]);
     if frame_count == 0 {
         return Err("the lens streams have no frames".into());
     }
@@ -368,6 +414,7 @@ pub fn parse_probe(text: &str) -> Result<Probe> {
         rate,
         fps,
         frame_count,
+        stream_frames,
         colour_args,
         full_range: first.get("color_range") == Some(&"pc"),
         file_bitrate: 0,
@@ -476,6 +523,14 @@ pub fn decoder_command(
         };
         format!("[{lens0}]{clock}[l0];[{lens1}]{clock}[l1];[l0][l1]")
     };
+    // trim: one lens stream can have a frame more.
+    let repeat = match range.repeat_last {
+        0 => String::new(),
+        n => format!(
+            "trim=end_frame={},tpad=stop={n}:stop_mode=clone,",
+            range.count
+        ),
+    };
     let mut command = program(options.ffmpeg);
     command.args(["-v", "error", "-nostdin"]);
     // One filter thread is sufficient for vstack and the format change.
@@ -505,11 +560,11 @@ pub fn decoder_command(
     }
     command
         .arg("-filter_complex")
-        .arg(format!("{lenses}vstack=inputs=2,{scale}{last}[v]"))
+        .arg(format!("{lenses}vstack=inputs=2,{repeat}{scale}{last}[v]"))
         // passthrough: after the clock, no frame is dropped or repeated.
         .args(["-map", "[v]", "-fps_mode", "passthrough"])
         // The decoder stops by itself after the last frame of the range. Else it writes errors to a closed pipe.
-        .args(["-frames:v", &range.count.to_string()]);
+        .args(["-frames:v", &(range.count + range.repeat_last).to_string()]);
     command.args(["-f", "rawvideo", "-pix_fmt", format, "pipe:1"]);
     command
 }

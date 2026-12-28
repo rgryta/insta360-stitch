@@ -205,7 +205,7 @@ class Recording:
         """The number of output frames of the whole recording."""
     @property
     def part_frames(self) -> list[int]:
-        """The number of output frames of each file."""
+        """The number of output frames of each file. If a file has fewer frames, repeat its last frame."""
     @property
     def file_times(self) -> bool:
         """Is ``False`` if the frame times in the files are not usable.

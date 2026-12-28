@@ -69,7 +69,8 @@ full range. The packages for Node.js, Python, Kotlin and Java have it too.
 recording (`RecordingPart::open`), the frame rate and the options (`RecordingOptions`). The parts of a split recording become
 one recording. The result has the `stitcher`, the range of output frames that Insta360 Studio keeps (`first`), and the
 rotation of each frame of that range (`rotations`). Output frame n is at the time n / fps. When the camera did not write
-a frame, show the frame before it again: the filter `fps` of ffmpeg does this. If `file_times` is `false`, the
+a frame, show the frame before it again: the filter `fps` of ffmpeg does this, but not at the end of a file (see
+[Video](#video) for the filter). If `file_times` is `false`, the
 frame times of the files are not usable: use each frame of the files as one output frame. `notes` has the messages for
 the user. The packages for Node.js, Python, Kotlin and Java have it too.
 
@@ -129,8 +130,8 @@ start. `addSphericalMetadata` refuses a fragmented MP4 file (`-movflags frag_key
 4 GB with 32-bit data offsets. It writes a
 temporary file next to the output and renames it. Thus, after an error, the output did not change.
 
-Do not change or transfer the input buffer of `stitchPhoto`, `stitchPhotoBand`, `Denoiser.push` or a `VideoStitcher`
-until the promise is done: they read the buffer without a copy.
+Do not change or transfer the input buffer of `stitchPhoto`, `stitchPhotoBand`, `stitchBracket`, `Denoiser.push`,
+`Defringer.apply` or a `VideoStitcher` until the promise is done: they read the buffer without a copy.
 
 Each stitch uses one thread of the libuv thread pool until it is complete. The pool has 4 threads.
 To make it larger, set `UV_THREADPOOL_SIZE`.
@@ -330,7 +331,9 @@ The options of `Recording` are `stabilization` (`"lock"`, `"follow"` or `"off"`)
 
 For a jump, `video.frame(n, frame)` gives frame n of the range at once, and `video.seek(n)` starts the sequence again at
 frame n. `video.gpu` and `video.gpu_reason` tell which one stitches the frames. The async forms are
-`Recording.open_async`, `push_async`, `finish_async` and `frame_async`.
+`Recording.open_async`, `push_async`, `finish_async` and `frame_async`. The constructor of `VideoStitcher` and of `Denoiser`
+starts the GPU, which can take seconds, and has no async form: in asyncio, use
+`await asyncio.to_thread(VideoStitcher, recording, 3840)`.
 
 ### The data of a recording
 
@@ -689,17 +692,22 @@ recording of one file from an X4, an X5 or an X4 Air, with the frame rate `30000
 
 ```sh
 ffmpeg -v error -i VID_20260101_100000_00_001.insv -filter_complex "
-  [0:v:1]setpts=PTS-STARTPTS,fps=30000/1001:start_time=0[lens0];
-  [0:v:0]setpts=PTS-STARTPTS,fps=30000/1001:start_time=0[lens1];
+  [0:v:1]setpts=PTS-STARTPTS,fps=30000/1001:start_time=0:eof_action=pass[lens0];
+  [0:v:0]setpts=PTS-STARTPTS,fps=30000/1001:start_time=0:eof_action=pass[lens1];
   [lens0][lens1]vstack=inputs=2,trim=start_frame=FIRST:end_frame=END,format=yuvj420p[v]" \
   -map "[v]" -fps_mode passthrough -f rawvideo -pix_fmt yuvj420p pipe:1
 ```
+
+The last frame of a file can be shorter than half a frame. Without `eof_action=pass`, ffmpeg drops it.
 
 Get the size, the frame rate and the number of frames of the lens streams from ffprobe (`width`, `r_frame_rate` and
 `nb_frames`). Other files:
 
 - **More than one file.** The camera splits a long recording. Give all the files to one `Recording`, and decode them one
   after the other: `part_frames` (`partFrames` in Node.js and Kotlin) has the number of output frames of each file.
+  Cut each file to that number with the filter `trim`: ffmpeg can give one frame more.
+  A file can have fewer frames, because its last frames are missing: repeat its last frame. In ffmpeg, put
+  `tpad=stop=-1:stop_mode=clone` before the filter `trim`.
 - **One file for each lens** (X3, ONE X2, ONE X). Give the `_10_` file as the second lens. In ffmpeg, lens 0 is `0:v:0`
   of the `_00_` file and lens 1 is `0:v:0` of the `_10_` file.
 - **A small copy (.lrv).** It has one stream with the two lenses side by side, lens 0 on the left: use the filter `crop`
@@ -762,15 +770,15 @@ before the first photo. In Rust, `Stitcher::photo_into` and `Stitcher::photo_ban
 
 The GPU option is the same as "Image Processing Acceleration" in Insta360 Studio. `auto` (the default) uses the GPU
 when there is one, and the processor when the GPU cannot do the work. `off` always uses the processor. The option is
-on the file (for the full photos) and on the `Denoiser`:
+on the file (for the full photos), on the `Denoiser` and on the `VideoStitcher`:
 
-| Language | File | Denoiser |
-| --- | --- | --- |
-| Rust | `Stitcher::new(trailer).with_gpu(GpuMode::Off)` | `Denoiser::with_gpu(width, height, strength, settings, GpuMode::Off)` |
-| Node.js | `Insta360File.open(path, 'off')` | `new Denoiser(width, height, strength, settings, 'off')`, `Denoiser.create(...)` |
-| Python | `Insta360File(path, gpu="off")`, `open_async(path, gpu="off")` | `Denoiser(width, height, gpu="off")` |
-| Kotlin | `Insta360File.open(path, GpuMode.OFF)` (also the `ParcelFileDescriptor` and async forms) | `Denoiser(width, height, gpu = GpuMode.OFF)`, `Denoiser.create(...)` |
-| Java | `Insta360File.open(path, GpuMode.OFF)`, `Insta360File.openAsync(path, executor, GpuMode.OFF)` | `new Denoiser(width, height, 1f, null, GpuMode.OFF)` |
+| Language | File | Denoiser | VideoStitcher |
+| --- | --- | --- | --- |
+| Rust | `Stitcher::new(trailer).with_gpu(GpuMode::Off)` | `Denoiser::with_gpu(width, height, strength, settings, GpuMode::Off)` | `VideoStitcherOptions { gpu: GpuMode::Off, ..Default::default() }` |
+| Node.js | `Insta360File.open(path, 'off')` | `new Denoiser(width, height, strength, settings, 'off')`, `Denoiser.create(...)` | `recording.videoStitcher(lensSize, { gpu: 'off' })` |
+| Python | `Insta360File(path, gpu="off")`, `open_async(path, gpu="off")` | `Denoiser(width, height, gpu="off")` | `VideoStitcher(recording, lens_size, gpu="off")` |
+| Kotlin | `Insta360File.open(path, GpuMode.OFF)` (also the `ParcelFileDescriptor` and async forms) | `Denoiser(width, height, gpu = GpuMode.OFF)`, `Denoiser.create(...)` | `VideoStitcherOptions(gpu = GpuMode.OFF)` |
+| Java | `Insta360File.open(path, GpuMode.OFF)`, `Insta360File.openAsync(path, executor, GpuMode.OFF)` | `new Denoiser(width, height, 1f, null, GpuMode.OFF)` | `options.setGpu(GpuMode.OFF)` |
 
 A value other than `auto` or `off` is an invalid argument (Python: `ValueError`). On iOS, the processor always does
 the work.

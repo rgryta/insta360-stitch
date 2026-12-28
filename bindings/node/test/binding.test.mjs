@@ -362,6 +362,10 @@ test('a jump in a video gives one frame at once, and seek starts the sequence ag
   assert.equal((await video.frame(2, frames[2])).length, video.outputFrameBytes);
   assert.deepEqual(await stitchAll(video, frames.slice(1)), all);
   await assert.rejects(video.frame(3, frames[2]), /invalid argument: .*3 frames/);
+  for (const n of [NaN, -1, 1.7, 2 ** 32]) {
+    await assert.rejects(video.frame(n, frames[0]), /invalid argument: .* is not the number of a frame/, `frame ${n}`);
+    await assert.rejects(video.seek(n), /invalid argument: .* is not the number of a frame/, `seek ${n}`);
+  }
   await assert.rejects(video.push(Buffer.alloc(10)), /invalid argument/);
 });
 
@@ -378,6 +382,24 @@ test('close frees the video stitcher, not during a call, and a later call is an 
   await assert.rejects(video.seek(0), /invalid argument: the video stitcher is closed/);
 });
 
+// The garbage collector starts by the memory that it knows, and the size of a class of napi-rs is not in it.
+test('the garbage collector knows the size of a recording', () => {
+  const module = Object.keys(require.cache).find((path) => path.endsWith('.node'));
+  const script = `
+    const { Recording } = require(process.argv[1]);
+    const parts = [{ path: process.argv[2], frameCount: 100_000 }];
+    (async () => {
+      const recordings = [];
+      for (let i = 0; i < 30; i++) recordings.push(new WeakRef(await Recording.open(parts, 10)));
+      console.log(recordings.filter((recording) => recording.deref()).length);
+    })();`;
+  // A small heap: with the default one, V8 15 starts only at about 1 GB of external memory.
+  const args = ['--max-old-space-size=64', '-e', script, module, videoFixture('synthetic_video.insv')];
+  const { stdout, stderr } = spawnSync(process.execPath, args, { encoding: 'utf8' });
+  const left = Number(stdout.trim() || NaN);
+  assert.ok(left < 20, `${left} of 30 recordings are left ${stderr}`);
+});
+
 test('joins the parts of a recording, and refuses wrong files and options', async () => {
   const part = (start) => ({ path: syntheticX5(field(24, start), 'VID_1.insv', undefined, start), frameCount: 3 });
   const [first, second] = [part(1_000_000), part(1_300_000)];
@@ -391,6 +413,9 @@ test('joins the parts of a recording, and refuses wrong files and options', asyn
   await assert.rejects(Recording.open([{ path: videoFixture('synthetic_video.yuv'), frameCount: 3 }], 10), /unsupported: .*synthetic_video/);
   await assert.rejects(Recording.open([], 10), /invalid argument/);
   await assert.rejects(openVideo({ stabilization: 'on' }), /invalid argument: stabilization/);
+  await assert.rejects(openVideo({ start: NaN }), /invalid argument: a time of the range is not a number$/);
+  await assert.rejects(openVideo({ end: NaN }), /invalid argument/);
+  assert.equal((await openVideo({ end: Infinity })).count, 3);
   await assert.rejects(openVideo({ bulletTimeView: true }), /invalid argument: .*Bullet Time/);
   await assert.rejects(joined.videoStitcher(64, { seamMix: true }), /invalid argument: .*seam model/);
   await assert.rejects(joined.videoStitcher(64, { seamModel: '/not/there.onnx' }), /i\/o error: .*there\.onnx/);
@@ -598,6 +623,55 @@ test('a worker does not keep the frames after the first worker ends', () => {
   // `again` can still be there.
   assert.ok(Number(stdout.trim() || NaN) <= 2, `${stdout.trim()} frames are left ${stderr}`);
 });
+
+// With many JS objects, the garbage collection that the size of the recording starts is a stop of the event loop too.
+for (const objects of [0, 1_200_000]) {
+  test(`a worker with ${objects} objects that ends at the end of Recording.open does not keep the recording`, () => {
+    const module = Object.keys(require.cache).find((path) => path.endsWith('.node'));
+    const script = `
+      const { Worker, isMainThread, workerData } = require('node:worker_threads');
+      if (isMainThread) (async () => {
+        const [, script, module, path, objects] = process.argv;
+        require(module);
+        const run = () => new Promise((done) => {
+          const turns = new Int32Array(new SharedArrayBuffer(4));
+          const worker = new Worker(script, {
+            eval: true, workerData: { module, path, objects, turns }, resourceLimits: { maxOldGenerationSizeMb: 200 },
+          });
+          let [ended, last, since] = [false, 0, 0];
+          worker.on('exit', () => { ended = true; done(); });
+          // A stop of the event loop is the end of the call, which makes the object: the worker ends in that time.
+          const watch = () => {
+            const turn = Atomics.load(turns, 0);
+            if (turn !== last) [last, since] = [turn, performance.now()];
+            else if (turn > 0 && performance.now() - since > 10) return worker.terminate();
+            if (!ended) setImmediate(watch);
+          };
+          watch();
+        });
+        await run();
+        const before = process.memoryUsage().rss;
+        for (let i = 0; i < 6; i++) await run();
+        console.log(Math.round((process.memoryUsage().rss - before) / 2 ** 20));
+      })(); else {
+        const { module, path, objects, turns } = workerData;
+        const { Recording } = require(module);
+        globalThis.objects = Array.from({ length: objects }, (_, i) => ({ i, list: [i] }));
+        const turn = () => { Atomics.add(turns, 0, 1); setImmediate(turn); };
+        turn();
+        Recording.open([{ path, frameCount: 1_000_000 }], 30).then(() => process.exit());
+      }`;
+    const args = ['-e', script, script, module, videoFixture('synthetic_video.insv'), String(objects)];
+    const { stdout, stderr } = spawnSync(process.execPath, args, {
+      encoding: 'utf8',
+      // As in the test of the output below.
+      env: { ...process.env, MALLOC_ARENA_MAX: '1' },
+    });
+    const megabytes = Number(stdout.trim() || NaN);
+    // One recording has about 115 MB.
+    assert.ok(megabytes < 200, `${megabytes} MB are left after 6 workers ${stderr}`);
+  });
+}
 
 test('a worker that ends during a call does not keep the output', () => {
   const module = Object.keys(require.cache).find((path) => path.endsWith('.node'));

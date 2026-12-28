@@ -337,12 +337,14 @@ impl Trailer {
 
     /// Adds the camera data of the next file of the same recording: the camera starts a new file when a long recording
     /// gets too large. Then the frame times and the rotations of the two files come from one table and one attitude.
-    /// `frame_count` and `fps`: the frames before the next file, and their rate. For the motion data, use
-    /// [`read_imu_of_parts`]. The two files have some of the same exposures: only one of each stays. The trim at the end
-    /// is that of the next file. All other fields (GPS, flicker, highlights, preview) stay those of the first file.
+    /// `frame_count` and `fps`: the frames before the next file, and their rate. Also count the missing frames that the
+    /// exposure table has. For the motion data, use [`read_imu_of_parts`]. The two files have some of the same exposures:
+    /// only one of each stays. The trim at the end is that of the next file. All other fields (GPS, flicker, highlights,
+    /// preview) stay those of the first file.
     ///
     /// Gives an error, and changes nothing, if `next` is from an other camera, or if its first frame is not at the end of
-    /// this recording (within 1 s). A TimeShift, a timelapse and a Bullet Time clip are not supported.
+    /// this recording (within 1 s, or later if the exposure tables show the frames up to it). A TimeShift, a
+    /// timelapse and a Bullet Time clip are not supported.
     pub fn join_next_part(&mut self, next: &Trailer, frame_count: usize, fps: f64) -> Result<()> {
         let other_clock = |t: &Trailer| {
             t.frame_times.is_some()
@@ -370,7 +372,17 @@ impl Trailer {
         }
         .unwrap_or(first + frame_count as f64 * step);
         let late = (next_first - end) / 1e6;
-        if late.is_nan() || late.abs() > MAX_PART_GAP_S {
+        // 1 ms: the times of lens 1 can be some microseconds before those of lens 0.
+        let before = |e: &Exposure| e.timestamp_us < next_first - 1000.0;
+        let has_next = |table: &Vec<Exposure>| first_exposure(table, Some(next_first), 1).is_some();
+        // The camera exposed frames up to the next file, but it did not write them. One of the tables must have the first
+        // frame of the next file: it gives the number of these frames.
+        let goes_on = self.exposures.as_ref().is_some_and(|table| {
+            let last = table[..table.partition_point(before)].last();
+            last.is_some_and(|e| next_first - e.timestamp_us < 2.0 * step)
+                && (has_next(table) || next.exposures.as_ref().is_some_and(has_next))
+        });
+        if late.is_nan() || late < -MAX_PART_GAP_S || (late > MAX_PART_GAP_S && !goes_on) {
             return invalid(format!(
                 "the file is not the next part of the recording: its first frame is {:.1} s {} the end of the file before",
                 late.abs(),
@@ -381,12 +393,18 @@ impl Trailer {
             (&mut self.exposures, &next.exposures),
             (&mut self.exposures_lens1, &next.exposures_lens1),
         ] {
-            // 1 ms: the times of lens 1 can be some microseconds before those of lens 0.
-            let before = |e: &Exposure| e.timestamp_us < next_first - 1000.0;
             *table = match (table.take(), next) {
                 (Some(mut table), Some(next)) => {
-                    table.truncate(table.partition_point(before));
-                    table.extend_from_slice(&next[next.partition_point(before)..]);
+                    // The next table can be without its first frame.
+                    let kept = match has_next(next) {
+                        true => table.partition_point(before),
+                        false => table.partition_point(|e| e.timestamp_us <= next_first + 1000.0),
+                    };
+                    table.truncate(kept);
+                    // Also the frames before the next file that only its table has.
+                    let end = table.last().map_or(f64::MIN, |e| e.timestamp_us + 1000.0);
+                    table
+                        .extend_from_slice(&next[next.partition_point(|e| e.timestamp_us < end)..]);
                     Some(table)
                 }
                 _ => None,
@@ -394,6 +412,13 @@ impl Trailer {
         }
         self.trim_ms[1] = next.trim_ms[1];
         Ok(())
+    }
+
+    /// The number of entries of the exposure table from the first frame of this recording to that of its part `next`.
+    /// `None` if the table does not have the two.
+    pub(crate) fn exposures_before(&self, next: &Trailer) -> Option<usize> {
+        let at = |time: Option<f64>| first_exposure(self.exposures.as_ref()?, Some(time?), 1);
+        at(next.first_frame_us)?.checked_sub(at(self.first_frame_us)?)
     }
 
     /// `Some` for the ONE X and the ONE X2: their motion samples are in ms, g and rad/s, not raw, and the times of the

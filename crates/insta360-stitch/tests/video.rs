@@ -1117,10 +1117,20 @@ fn rolling_rotations_span_the_sweep_around_the_frame_time() {
 /// The camera data of a part of a recording: the motion samples `samples` (one each ms from 1 s, with a gyroscope bias
 /// of 8 raw units), the entries `entries` of `exposure_table` and the first frame.
 fn part(samples: std::ops::Range<usize>, entries: std::ops::Range<usize>, first: u64) -> Vec<u8> {
+    turning_part(0, samples, entries, first)
+}
+
+/// As `part`, with a camera that turns: `turn` raw units of the gyroscope.
+fn turning_part(
+    turn: u16,
+    samples: std::ops::Range<usize>,
+    entries: std::ops::Range<usize>,
+    first: u64,
+) -> Vec<u8> {
     let start = 1_000_000 + samples.start as u64 * 1000;
     let mut imu = imu_samples(samples.len(), 1000, [0, 0, -1024], start);
     for sample in imu.chunks_mut(20) {
-        sample[18..20].copy_from_slice(&32776u16.to_le_bytes());
+        sample[18..20].copy_from_slice(&(32776 + turn).to_le_bytes());
     }
     let table =
         |shift| exposure_table(500, shift, |_| 0.01)[entries.start * 16..entries.end * 16].to_vec();
@@ -1168,11 +1178,14 @@ fn a_file_that_does_not_continue_the_recording_is_refused() {
         let error = first.clone().join_next_part(next, frames, 25.0);
         error.unwrap_err().to_string()
     };
+    // The camera stopped after frame 50.
+    let mut stopped = first.clone();
+    stopped.exposures.as_mut().unwrap().truncate(60);
     // The same file, the wrong order, and a recording that starts 2 s after the end.
     for (a, b, frames) in [
         (&first, &first, 100),
         (&next, &first, 300),
-        (&first, &next, 50),
+        (&stopped, &next, 50),
     ] {
         let error = refused(a, b, frames);
         assert!(error.contains("not the next part"), "{error}");
@@ -1233,6 +1246,278 @@ fn a_recording_of_two_parts_gives_the_rotations_of_the_whole_recording() {
     };
     let from = open(&mut parts, &from).unwrap();
     assert_eq!((from.first, from.rotations.len()), (100, 151));
+}
+
+/// The `moov` box of a video at 25 fps with a frame at each of the places `frames`.
+fn moov(frames: &[usize]) -> Vec<u8> {
+    let make = |kind: &[u8], body: &[&[u8]]| {
+        let body = body.concat();
+        [&(8 + body.len() as u32).to_be_bytes(), kind, &body].concat()
+    };
+    let number = |n: usize| (n as u32).to_be_bytes();
+    // Each frame stays to the next one, and the last frame for one place.
+    let mut steps: Vec<_> = frames.windows(2).map(|two| two[1] - two[0]).collect();
+    steps.push(1);
+    let steps: Vec<u8> = steps
+        .into_iter()
+        .flat_map(|step| [number(1), number(step)].concat())
+        .collect();
+    let stts = make(b"stts", &[&[0; 4], &number(frames.len()), &steps]);
+    let stsd = make(b"stsd", &[&[0; 4], &number(1), &make(b"hvc1", &[])]);
+    let minf = make(b"minf", &[&make(b"stbl", &[&stsd, &stts])]);
+    let mdhd = make(b"mdhd", &[&[0; 12], &number(25), &[0; 8]]);
+    let hdlr = make(b"hdlr", &[&[0; 8], b"vide", &[0; 13]]);
+    let mdia = make(b"mdia", &[&mdhd, &hdlr, &minf]);
+    make(b"moov", &[&make(b"trak", &[&mdia])])
+}
+
+type Part = RecordingPart<std::io::Cursor<Vec<u8>>>;
+
+/// A file with the frames `frames` of a recording of 300 frames. The camera turns 1 degree for each frame.
+fn file_of(frames: &[usize], entries: std::ops::Range<usize>) -> Part {
+    let first = frames[0];
+    // The motion data starts and ends some seconds before and after the frames.
+    let end = (frames[frames.len() - 1] * 40 + 7000).min(20_000);
+    let start = if first == 0 { 0 } else { first * 40 + 2500 };
+    let trailer = turning_part(410, start..end, entries, first as u64);
+    let places: Vec<usize> = frames.iter().map(|n| n - first).collect();
+    recording_part([moov(&places), trailer].concat(), frames.len())
+}
+
+fn without_table(mut file: Part) -> Part {
+    file.trailer.exposures = None;
+    file
+}
+
+/// The frames 0 to `end` without `missing`.
+fn without(end: usize, missing: std::ops::Range<usize>) -> Vec<usize> {
+    (0..end).filter(|n| !missing.contains(n)).collect()
+}
+
+/// The full recording of `parts` from the time `start`.
+fn open_from(parts: &mut [Part], start: Option<f64>) -> Result<Recording> {
+    let options = RecordingOptions {
+        camera_trim: false,
+        start,
+        ..Default::default()
+    };
+    Recording::open(parts, 25.0, &options)
+}
+
+/// Checks the recording of the files with the frames `frames`: each output frame has the rotation in `whole` of the last
+/// frame before it.
+fn check_joined(
+    parts: &mut [Part],
+    frames: &[&[usize]],
+    gaps: &[usize],
+    whole: &Recording,
+    name: &str,
+) {
+    let joined = open_from(parts, None).unwrap();
+    assert_eq!(joined.part_gaps, gaps, "{name}");
+    assert_eq!(joined.part_frames.iter().sum::<usize>(), 300, "{name}");
+    assert_eq!((joined.frame_count, joined.rotations.len()), (300, 300));
+    let frames = frames.concat();
+    for (n, rotation) in joined.rotations.iter().enumerate() {
+        let shown = frames.iter().rfind(|&&frame| frame <= n).unwrap();
+        assert!(*rotation == whole.rotations[*shown], "{name}: frame {n}");
+    }
+}
+
+#[test]
+fn a_long_gap_before_a_file_without_a_usable_table_keeps_the_place_of_the_file_or_is_refused() {
+    let whole = open_from(&mut [file_of(&without(300, 0..0), 0..400)], None).unwrap();
+    let mut by_rate = [without_table(file_of(&without(300, 0..0), 0..400))];
+    let by_rate = open_from(&mut by_rate, None).unwrap();
+    let last: Vec<usize> = (100..300).collect();
+    let next = || file_of(&last, 90..400);
+    // The table of the next file does not have its first frame.
+    let no_first = || {
+        let mut next = next();
+        next.trailer.exposures.as_mut().unwrap().remove(10);
+        next
+    };
+    for end in [60, 90, 98] {
+        let first = without(end, 0..0);
+        let gaps = [100 - end, 0];
+        let frames = [&first[..], &last];
+        let mut parts = [file_of(&first, 0..175), without_table(next())];
+        check_joined(&mut parts, &frames, &gaps, &by_rate, "no table");
+        let mut parts = [file_of(&first, 0..175), no_first()];
+        check_joined(&mut parts, &frames, &gaps, &whole, "no first frame");
+    }
+    // The table of the first file ends one frame before the next file: no table has the place of the next file.
+    for next in [without_table(next()), no_first()] {
+        let error = open_from(&mut [file_of(&without(60, 0..0), 0..100), next], None);
+        let error = error.err().expect("no error").to_string();
+        assert!(error.contains("not the next part"), "{error}");
+    }
+}
+
+#[test]
+fn missing_frames_in_a_file_without_a_table_do_not_stop_the_join() {
+    let mut whole = [without_table(file_of(&without(300, 0..0), 0..400))];
+    let whole = open_from(&mut whole, None).unwrap();
+    let last: Vec<usize> = (100..300).collect();
+    let first = without(100, 40..70);
+    let mut parts = [&first, &last].map(|frames| without_table(file_of(frames, 0..400)));
+    check_joined(
+        &mut parts,
+        &[&first, &last],
+        &[0, 0],
+        &whole,
+        "30 in one file",
+    );
+    let first = without(100, 40..55);
+    let middle: Vec<usize> = (100..200).filter(|n| !(140..155).contains(n)).collect();
+    let last: Vec<usize> = (200..300).collect();
+    let frames = [&first[..], &middle, &last];
+    let mut parts = frames.map(|frames| without_table(file_of(frames, 0..400)));
+    check_joined(&mut parts, &frames, &[0, 0, 0], &whole, "15 in two files");
+    // A time that is 2 s too long, but the table of the file shows its end.
+    let wrong: Vec<usize> = (0..100).map(|n| n + n / 50 * 50).collect();
+    let last: Vec<usize> = (100..300).collect();
+    let mut parts = [file_of(&wrong, 0..110), file_of(&last, 90..400)];
+    let joined = open_from(&mut parts, None).unwrap();
+    let whole = open_from(&mut [file_of(&without(300, 0..0), 0..400)], None).unwrap();
+    assert_eq!(joined.part_frames, [150, 200]);
+    assert!(joined.rotations[150..] == whole.rotations[100..]);
+}
+
+#[test]
+fn a_table_without_a_frame_of_the_first_file_does_not_move_the_rotations_of_the_next_part() {
+    let whole = open_from(&mut [file_of(&without(300, 0..0), 0..400)], None).unwrap();
+    let last: Vec<usize> = (100..300).collect();
+    let no_entry = |frames: &[usize], entry: usize| {
+        let mut file = file_of(frames, 0..175);
+        file.trailer.exposures.as_mut().unwrap().remove(entry);
+        file
+    };
+    // The file has the frame 50.
+    let mut parts = [no_entry(&without(100, 0..0), 50), file_of(&last, 90..400)];
+    let joined = open_from(&mut parts, None).unwrap();
+    assert_eq!(joined.part_frames, [100, 200]);
+    assert!(joined.rotations[100..] == whole.rotations[100..]);
+    // The file does not have the frame 12, and the next file has no table: the frame rate gives the times.
+    let mut by_rate = [without_table(file_of(&without(300, 0..0), 0..400))];
+    let by_rate = open_from(&mut by_rate, None).unwrap();
+    let first = without(100, 12..13);
+    let mut parts = [no_entry(&first, 12), without_table(file_of(&last, 90..400))];
+    check_joined(
+        &mut parts,
+        &[&first, &last],
+        &[0, 0],
+        &by_rate,
+        "by the frame rate",
+    );
+}
+
+#[test]
+fn missing_frames_do_not_move_the_rotations_and_the_time_of_the_next_part() {
+    let open = |parts: &mut [_], start: Option<f64>| open_from(parts, start).unwrap();
+    let part = |samples, entries, first| turning_part(410, samples, entries, first);
+    let whole = open(&mut [recording_part(part(0..20_000, 0..400, 0), 300)], None);
+    assert!(whole.rotations[98] != whole.rotations[100]);
+    // A file with the frames `frames` of the recording.
+    let file = |frames: &[usize], trailer: Vec<u8>| {
+        let places: Vec<usize> = frames.iter().map(|n| n - frames[0]).collect();
+        recording_part([moov(&places), trailer].concat(), frames.len())
+    };
+    let last: Vec<usize> = (100..300).collect();
+    // The frames of the first file, the entries of its table, and the missing frames at its end.
+    for (name, frames, entries, gap) in [
+        ("none", without(100, 0..0), 0..175, 0),
+        ("2 at the end", without(98, 0..0), 0..175, 2),
+        (
+            "1 in the middle, 1 at the end",
+            without(99, 12..13),
+            0..175,
+            1,
+        ),
+        ("1.6 s in the middle", without(100, 40..80), 0..175, 0),
+        ("1.6 s at the end", without(60, 0..0), 0..175, 40),
+        (
+            "2 that only the next table has",
+            without(98, 0..0),
+            0..98,
+            2,
+        ),
+    ] {
+        let mut parts = [
+            file(&frames, part(0..11_003, entries, 0)),
+            file(&last, part(6501..20_000, 90..400, 100)),
+        ];
+        let joined = open(&mut parts, None);
+        assert_eq!(joined.part_frames, [100, 200], "{name}");
+        assert_eq!(joined.part_gaps, [gap, 0], "{name}");
+        assert_eq!((joined.frame_count, joined.rotations.len()), (300, 300));
+        for (n, rotation) in joined.rotations.iter().enumerate() {
+            let shown = frames.iter().chain(&last).rfind(|&&frame| frame <= n);
+            let want = &whole.rotations[*shown.unwrap()];
+            assert!(rotation == want, "{name}: frame {n}");
+        }
+        assert!(joined.file_times && joined.notes.len() <= 1, "{name}");
+        // A range that starts in the gap: the last frame of the first file stays.
+        let from = open(&mut parts, Some(3.96));
+        assert_eq!((from.first, from.rotations.len()), (99, 201));
+        assert!(from.rotations[..] == joined.rotations[99..], "{name}");
+    }
+    // The table also does not have the frame 12: it has fewer entries than the time has frames.
+    let mut first = file(&without(98, 12..13), part(0..11_003, 0..175, 0));
+    first.trailer.exposures.as_mut().unwrap().remove(12);
+    let next = || file(&last, part(6501..20_000, 90..400, 100));
+    let joined = open(&mut [first, next()], None);
+    assert_eq!(
+        (&joined.part_frames[..], &joined.part_gaps[..]),
+        (&[100, 200][..], &[2, 0][..])
+    );
+    assert!(joined.rotations[100..] == whole.rotations[100..]);
+    // Three files, and a gap at the end of two of them.
+    let mut parts = [
+        file(&without(98, 0..0), part(0..11_003, 0..175, 0)),
+        file(
+            &(100..197).collect::<Vec<_>>(),
+            part(6501..15_000, 90..250, 100),
+        ),
+        file(
+            &(200..300).collect::<Vec<_>>(),
+            part(12_000..20_000, 190..400, 200),
+        ),
+    ];
+    let joined = open(&mut parts, None);
+    assert_eq!(
+        (&joined.part_frames[..], &joined.part_gaps[..]),
+        (&[100, 100, 100][..], &[2, 3, 0][..])
+    );
+    assert!(joined.rotations[100..197] == whole.rotations[100..197]);
+    assert!(joined.rotations[200..] == whole.rotations[200..]);
+    // Without usable times in the files, each frame of the files is one output frame.
+    let wrong: Vec<usize> = (0..98).map(|n| n + n / 50 * 4_000_000_000).collect();
+    let trailer = || part(0..11_003, 0..175, 0);
+    for (first, times) in [
+        (recording_part(trailer(), 98), true),
+        (file(&wrong, trailer()), false),
+    ] {
+        let joined = open(&mut [first, next()], None);
+        assert_eq!((joined.frame_count, joined.file_times), (298, times));
+        assert_eq!(
+            (&joined.part_frames[..], &joined.part_gaps[..]),
+            (&[98, 200][..], &[0, 0][..])
+        );
+        assert!(joined.rotations[..98] == whole.rotations[..98]);
+        assert!(joined.rotations[98..] == whole.rotations[100..]);
+    }
+    // No table has the missing frames: the next file starts one frame after the end of the first one.
+    let mut parts = [
+        file(&without(98, 0..0), part(0..11_003, 0..98, 0)),
+        file(&last, part(6501..20_000, 100..400, 100)),
+    ];
+    let joined = open(&mut parts, None);
+    assert_eq!(
+        (&joined.part_frames[..], &joined.part_gaps[..]),
+        (&[98, 200][..], &[0, 0][..])
+    );
+    assert!(joined.rotations[98..] == whole.rotations[100..]);
 }
 
 #[test]
