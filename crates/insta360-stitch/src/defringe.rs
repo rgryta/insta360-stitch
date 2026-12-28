@@ -587,13 +587,17 @@ mod tests {
         frame
     }
 
-    /// The mean distance of U from grey in the rims, in levels of 8 bits.
-    fn blue<S: Samples>(before: &[u8], after: &[u8], w: usize, h: usize) -> f32 {
+    /// The mean distance of U and of V from grey in the rims, in levels of 8 bits.
+    fn colour<S: Samples>(before: &[u8], after: &[u8], w: usize, h: usize) -> [f32; 2] {
         let at = w * h * S::BYTES;
         let (before, after) = (&before[at..], &after[at..]);
-        let rims = (0..w * h / 4).filter(|&i| S::get(before, i) * S::STEP > 150.0);
-        let blue: Vec<f32> = rims.map(|i| S::get(after, i) * S::STEP - 128.0).collect();
-        blue.iter().sum::<f32>() / blue.len() as f32
+        let rims: Vec<usize> = (0..w * h / 4)
+            .filter(|&i| S::get(before, i) * S::STEP > 150.0)
+            .collect();
+        [0, w * h / 4].map(|plane| {
+            let colour = |&i: &usize| S::get(after, plane + i) * S::STEP - 128.0;
+            rims.iter().map(colour).sum::<f32>() / rims.len() as f32
+        })
     }
 
     #[test]
@@ -632,11 +636,11 @@ mod tests {
             let mut after = before.clone();
             filter.apply(&mut after).unwrap();
             assert!(before[..w * h * S::BYTES] == after[..w * h * S::BYTES]);
-            let (was, is) = (
-                blue::<S>(&before, &before, w, h),
-                blue::<S>(&before, &after, w, h),
-            );
-            assert!(is < 0.6 * was, "{w}: {was} -> {is}");
+            let [u, v] = colour::<S>(&before, &before, w, h);
+            let [new_u, new_v] = colour::<S>(&before, &after, w, h);
+            assert!(new_u < 0.6 * u, "{w}: {u} -> {new_u}");
+            // V has its own change: it goes up.
+            assert!((v + 3.0..v + 15.0).contains(&new_v), "{w}: {v} -> {new_v}");
         }
         check::<EightBits>(Defringer::new(1920, 960).unwrap(), 1);
         check::<EightBits>(Defringer::new(3840, 1920).unwrap(), 2);

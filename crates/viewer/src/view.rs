@@ -407,6 +407,30 @@ mod tests {
     }
 
     #[test]
+    fn a_high_picture_is_complete() {
+        let Some(gpu) = gpu() else {
+            return skipped("INSTA360_EXPECT_GPU", "no GPU");
+        };
+        // The upper half is black, the lower half is white. The picture goes to the GPU in more than one block.
+        let (width, height) = (64, 1200);
+        let level = |i: usize| if i < width * height / 2 { 0 } else { 255 };
+        let picture = Picture {
+            width,
+            height,
+            yuv: false,
+            data: (0..width * height).flat_map(|i| [level(i); 4]).collect(),
+        };
+        for (pitch, level) in [(60f32, 0), (-60.0, 255)] {
+            let view = View {
+                pitch: pitch.to_radians(),
+                ..View::default()
+            };
+            let shown = drawn(&gpu, &picture, view, (64, 64));
+            assert!(shown.chunks(4).all(|p| p[..3] == [level; 3]), "{pitch}");
+        }
+    }
+
+    #[test]
     fn the_shader_changes_yuv_to_the_colours_of_bt_709() {
         let Some(gpu) = gpu() else {
             return skipped("INSTA360_EXPECT_GPU", "no GPU");

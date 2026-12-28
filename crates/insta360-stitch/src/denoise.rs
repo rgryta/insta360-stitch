@@ -1537,4 +1537,36 @@ mod tests {
         let mut denoiser = Denoiser::new(128, 96, 1.0).unwrap();
         assert!(denoiser.push(&[0u8; 10], &mut Vec::new()).is_err());
     }
+
+    #[test]
+    fn the_colour_noise_goes_down_with_ten_bits_as_with_eight() {
+        /// The noise of the colour that stays in the frame in the middle, in levels of 8 bits.
+        fn colour_noise<S: Samples>() -> f32 {
+            let mut rng = Rng(31);
+            let frames: Vec<Vec<u8>> = (0..9)
+                .map(|_| {
+                    let mut frame = vec![0; W * H * 3 / 2 * S::BYTES];
+                    for i in 0..W * H * 3 / 2 {
+                        S::put(&mut frame, i, S::GREY + 3.0 * rng.normal() / S::STEP);
+                    }
+                    frame
+                })
+                .collect();
+            let settings = DenoiseSettings::default();
+            let denoiser = Denoiser::build(W, H, settings, GpuMode::Off, S::BYTES == 2).unwrap();
+            let out = &run_with(denoiser, &frames)[4];
+            let noise = (W * H..W * H * 3 / 2).map(|i| (S::get(out, i) - S::GREY) * S::STEP);
+            (noise.map(|v| v * v).sum::<f32>() / (W * H / 2) as f32).sqrt()
+        }
+        let (eight, ten) = (colour_noise::<EightBits>(), colour_noise::<TenBits>());
+        assert!((eight - ten).abs() < 0.1 * eight, "{eight} {ten}");
+    }
+
+    #[test]
+    fn a_sample_of_more_than_ten_bits_does_not_stop_the_filter() {
+        let mut frames = vec![[144, 1].repeat(W * H * 3 / 2); 9];
+        frames[4][W * H + 100..][..2].fill(255);
+        let denoiser = Denoiser::with_ten_bits(W, H, 1.0, None, GpuMode::Off).unwrap();
+        assert_eq!(run_with(denoiser, &frames).len(), 9);
+    }
 }

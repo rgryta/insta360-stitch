@@ -193,7 +193,7 @@ impl Source {
 }
 
 /// The key frames of all the parts. `None` if the times of the file are not usable: the decoder then counts all frames.
-fn keys_of(parts: &[Part], fps: f64) -> Option<Vec<usize>> {
+pub fn keys_of(parts: &[Part], fps: f64) -> Option<Vec<usize>> {
     let (mut keys, mut before) = (Vec::new(), 0);
     for part in parts {
         if part.probe.wrong_times {
@@ -393,6 +393,17 @@ impl Track {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_photo_is_not_wider_than_the_limit() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/synthetic_x5.insp"
+        );
+        // The photo has 64 pixels.
+        let widths = [64, 63].map(|limit| photo(path.as_ref(), limit).unwrap().width);
+        assert_eq!(widths, [64, 32]);
+    }
 
     #[test]
     fn finds_the_next_parts_and_the_small_copies_by_name() {

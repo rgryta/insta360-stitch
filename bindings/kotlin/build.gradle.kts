@@ -39,6 +39,7 @@ val generateTestFixtures = tasks.register("generateTestFixtures") {
                 constant("SYNTHETIC_ISO_400", "synthetic_iso400.insp") +
                 constant("SYNTHETIC_MARKS", "synthetic_marks.insp") +
                 constant("SYNTHETIC_VIDEO", "synthetic_video.insv") +
+                constant("SYNTHETIC_BULLET_TIME", "synthetic_bullet_time.insv") +
                 constant("SYNTHETIC_VIDEO_FRAMES", "synthetic_video.yuv"),
         )
     }
