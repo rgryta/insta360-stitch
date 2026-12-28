@@ -1579,6 +1579,29 @@ fn a_recording_refuses_wrong_arguments() {
     );
 }
 
+#[test]
+fn a_bullet_time_clip_is_cut_only_with_the_camera_trim() {
+    let open = |camera_trim| {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/synthetic_bullet_time.insv"
+        );
+        let part = RecordingPart::open(path, None::<&str>, 240).unwrap();
+        let options = RecordingOptions {
+            camera_trim,
+            ..Default::default()
+        };
+        Recording::open(&mut [part], 30.0, &options).unwrap()
+    };
+    let cut = open(true);
+    let (first, last) = cut.bullet_time_cut.expect("a cut");
+    assert!(0 < first && first < last && last < 239 && !cut.to_end);
+    assert_eq!((cut.first, cut.rotations.len()), (first, last - first + 1));
+    let all = open(false);
+    assert_eq!((all.bullet_time_cut, all.first), (None, 0));
+    assert!(all.rotations.len() == 240 && all.to_end);
+}
+
 /// The number of frames of the videos below.
 const VIDEO: usize = 6;
 
@@ -1807,6 +1830,32 @@ fn a_video_stitcher_on_the_gpu_gives_the_frames_in_order_also_with_a_jump() {
             "jump: {jump}"
         );
     }
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+fn a_seek_drops_the_frame_that_is_on_the_gpu() {
+    let (frames, pictures, rotations) = moving_video(false, 4);
+    let options = VideoStitcherOptions {
+        seam_flow: false,
+        color_fusion: false,
+        ..Default::default()
+    };
+    let mut video = VideoStitcher::new(frames, rotations, &options);
+    if video.gpu().is_none() {
+        return skipped("INSTA360_EXPECT_REAL_GPU", video.gpu_reason().unwrap());
+    }
+    video.seek(2);
+    let want = sequence(&mut video, &pictures[2..]);
+    assert_eq!(want.len(), 2);
+    video.seek(0);
+    for picture in &pictures[..2] {
+        video.push(picture.clone()).unwrap();
+    }
+    video.seek(2);
+    let out = sequence(&mut video, &pictures[2..]);
+    assert_eq!(out.len(), 2);
+    assert!(out == want);
 }
 
 /// Frame `n` of the video of the binding tests: lens 0 on top, `size` x `2 * size`, then U and V. The tests of the

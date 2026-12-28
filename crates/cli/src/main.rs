@@ -3189,6 +3189,30 @@ mod tests {
     }
 
     #[test]
+    fn joined_parts_have_the_duration_of_all_and_the_mean_bitrate() {
+        // At 25 frames/s, each frame has 40 ms.
+        let part = |frames: usize, file_bitrate| {
+            let probe = Probe {
+                frame_count: frames,
+                duration_us: Some(frames as u64 * 40_000),
+                file_bitrate,
+                ..probe_of("25/1")
+            };
+            let input = PathBuf::new();
+            Part {
+                input,
+                probe,
+                frames,
+                gap: 0,
+            }
+        };
+        let joined = joined_probe(&[part(100, 8000), part(300, 4000), part(100, 5000)]);
+        assert_eq!(joined.frame_count, 500);
+        assert_eq!(joined.duration_us, Some(20_000_000));
+        assert_eq!(joined.file_bitrate, 5000);
+    }
+
+    #[test]
     fn encoder_args_add_quality_only_for_x264_and_x265() {
         let probe = probe_of("24/1");
         let mut options = test_video_options();

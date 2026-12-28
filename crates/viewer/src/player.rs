@@ -974,4 +974,20 @@ mod tests {
             });
         }
     }
+
+    #[test]
+    fn the_key_frames_of_the_next_part_come_after_the_first_part() {
+        let Some((_one, folder, input)) = recording("keys", false) else {
+            return;
+        };
+        let part = || crate::input::Part {
+            input: input.clone(),
+            probe: crate::input::probe("ffprobe", &input, None).unwrap(),
+            frames: 60,
+            gap: 0,
+        };
+        let keys = crate::media::keys_of(&[part(), part()], 30.0).unwrap();
+        assert_eq!(keys, (0..120).step_by(10).collect::<Vec<_>>());
+        std::fs::remove_dir_all(folder).ok();
+    }
 }

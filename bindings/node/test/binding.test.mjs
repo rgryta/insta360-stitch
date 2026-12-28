@@ -352,6 +352,28 @@ test('each option of a video changes the frames', async () => {
   }
 });
 
+test('each option of a Bullet Time recording does its work', async () => {
+  const picture = videoFrame(64, 0);
+  // The values of the recording, and its frame 120.
+  const stitched = async (options) => {
+    const recording = await Recording.open([{ path: videoFixture('synthetic_bullet_time.insv'), frameCount: 240 }], 30, options);
+    const video = await recording.videoStitcher(64, { gpu: 'off' });
+    const values = [recording.first, recording.count, recording.toEnd, recording.bulletTimeCut];
+    return [values, await video.frame(120 - recording.first, picture)];
+  };
+  const [cut, usual] = await stitched();
+  assert.deepEqual(cut, [65, 138, false, [65, 202]]);
+  // Without the cut, frame 120 is the same.
+  const [all, same] = await stitched({ cameraTrim: false });
+  assert.deepEqual(all, [0, 240, true, null]);
+  assert.ok(same.equals(usual));
+  for (const options of [{ rollingShutter: false }, { bulletTimeView: true }]) {
+    const [values, frame] = await stitched(options);
+    assert.deepEqual(values, cut);
+    assert.ok(!frame.equals(usual), JSON.stringify(options));
+  }
+});
+
 test('a jump in a video gives one frame at once, and seek starts the sequence again', async () => {
   const video = await (await openVideo()).videoStitcher(64, { gpu: 'off' });
   const frames = [0, 1, 2].map((n) => videoFrame(64, n));

@@ -340,6 +340,28 @@ fn a_wrong_frame_time_in_one_lens_stream_does_not_stop_the_picture_of_that_lens(
         let (error, frames) = stitch(&input, &[]);
         assert_eq!((error, frames.len()), (None, FRAMES), "{name}");
         assert!(frames == want, "{name}");
+        if first {
+            // The same with one file for each lens. The first stream is lens 1.
+            let lens = |stream: &str, name: &str| {
+                let status = Command::new("ffmpeg")
+                    .args(["-v", "error", "-y", "-copyts", "-i"])
+                    .arg(dir.join("lenses.mp4"))
+                    .args(["-map", stream, "-c", "copy", "-f", "mp4"])
+                    .args(["-video_track_timescale", "30000"])
+                    .arg(dir.join(name))
+                    .status()
+                    .unwrap();
+                assert!(status.success());
+                dir.join(name)
+            };
+            let input = dir.join("VID_20260101_100000_00_001.insv");
+            let lens_0 = lens("0:v:1", "lens_0.mp4");
+            add_camera_data(&lens_0, &input, 0..10_000, 0..FRAMES, 0, &[]);
+            lens("0:v:0", "VID_20260101_100000_10_001.insv");
+            let (error, frames) = stitch(&input, &[]);
+            assert_eq!((error, frames.len()), (None, FRAMES), "two files");
+            assert!(frames == want, "two files");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
     std::fs::remove_dir_all(&good_dir).unwrap();
@@ -863,6 +885,22 @@ fn files_that_are_not_the_parts_of_one_recording_are_refused_and_a_part_names_th
         let error = error.expect("exit code 0");
         assert!(error.contains(message), "{error}");
     }
+    // The next part, but with smaller pictures.
+    let small = dir.join("small.mp4");
+    let status = Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-i"])
+        .arg(dir.join("part1.mp4"))
+        .args(["-map", "0", "-filter:v", "scale=64:64"])
+        .args(["-c:v", "libx264", "-c:a", "copy"])
+        .arg(&small)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let other = dir.join("small.insv");
+    add_camera_data(&small, &other, 5201..10_000, 25..60, 30, &[]);
+    let (error, _) = stitch(&other, &[&path(&first)]);
+    let error = error.expect("exit code 0");
+    assert!(error.contains("different picture size"), "{error}");
     let run = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
         .args(["video", &path(&first), &path(&second)])
         .output()
@@ -874,6 +912,62 @@ fn files_that_are_not_the_parts_of_one_recording_are_refused_and_a_part_names_th
     let text = String::from_utf8_lossy(&run.stderr);
     assert!(run.status.success(), "{text}");
     assert!(text.contains(&path(&second)), "{text}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn frames_that_are_missing_in_a_part_do_not_move_the_frames_of_the_next_part() {
+    if no_ffmpeg() {
+        return;
+    }
+    let gap = "setpts=N*1000,select='not(between(n,10,19))'";
+    let (dir, input) = recording("part-gap", [gap; 2], |_| true);
+    let (error, want) = whole(&input);
+    assert_eq!((error, want.len()), (None, FRAMES));
+    let [first, second] = split(&input);
+    let (error, frames) = stitch(&second, &["--end", "1.967", first.to_str().unwrap()]);
+    assert_eq!((error, frames.len()), (None, FRAMES));
+    for (n, frame) in frames.iter().enumerate() {
+        assert!(*frame == want[n], "frame {n}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_sound_has_no_hole_when_that_of_the_next_part_starts_later_than_its_picture() {
+    if no_ffmpeg() {
+        return;
+    }
+    let (dir, input) = recording("late-sound", ["setpts=N*1000"; 2], |_| true);
+    let [first, second] = split(&input);
+    let (part, late) = (dir.join("part1.mp4"), dir.join("late.mp4"));
+    let status = Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-i"])
+        .arg(&part)
+        .args(["-itsoffset", "0.06", "-i"])
+        .arg(&part)
+        .args(["-map", "0:v", "-map", "1:a", "-c", "copy"])
+        .arg(&late)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    add_camera_data(&late, &second, 5201..10_000, 25..60, 30, &[]);
+    let (error, _) = stitch(&second, &["--end", "1.967", first.to_str().unwrap()]);
+    assert_eq!(error, None);
+    // A packet of AAC has 21 ms: a longer step is a hole.
+    let out = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "a"])
+        .args(["-show_entries", "packet=pts_time", "-of", "csv=p=0"])
+        .arg(input.with_file_name("out.mp4"))
+        .output()
+        .unwrap();
+    let times: Vec<f64> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|line| line.trim().trim_end_matches(',').parse().unwrap())
+        .collect();
+    let steps = times.windows(2).map(|pair| pair[1] - pair[0]);
+    let longest = steps.fold(0.0, f64::max);
+    assert!((0.02..0.03).contains(&longest), "{longest} s");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

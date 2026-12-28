@@ -719,6 +719,11 @@ mod tests {
                 assert!(want.contains(&n), "{design:?} lens {l}: {pixels:?}");
             }
         }
+        // Lens 1 sees more at the stick than lens 0.
+        for design in [Design::X5, Design::X4, Design::X6] {
+            let [lens_0, lens_1] = [0, 1].map(|l| reach(design, l)[1]);
+            assert!(lens_0 < lens_1, "{design:?}: {lens_0} {lens_1}");
+        }
     }
 
     #[test]

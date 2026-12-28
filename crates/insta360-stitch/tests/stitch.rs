@@ -1463,6 +1463,7 @@ fn the_motion_of_the_one_x_and_one_x2_gets_the_units_and_axes_of_the_x5() {
         let bytes = trailer(&[
             imu,
             record(0x400, &table),
+            record(0xc00, &table),
             record(0x600, &times),
             metadata(&[
                 field_bytes(2, OLDER_CAMERAS[camera].0.as_bytes()),
@@ -1479,6 +1480,7 @@ fn the_motion_of_the_one_x_and_one_x2_gets_the_units_and_axes_of_the_x5() {
         let exposures = t.exposures.as_ref().unwrap();
         assert_eq!(exposures[1].timestamp_us, 7_034_000.0);
         assert_eq!(exposures[1].duration_s, 0.002);
+        assert_eq!(t.exposures_lens1, t.exposures);
         let full = read_imu(&mut Cursor::new(&bytes), &t).unwrap();
         for imu in [t.imu.as_ref().unwrap(), &full] {
             assert_eq!(imu.ts, [7_000_000.0, 7_004_000.0]);

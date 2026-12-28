@@ -88,6 +88,31 @@ class VideoTest {
     }
 
     @Test
+    fun eachOptionOfABulletTimeRecordingDoesItsWork() = runTest {
+        val picture = videoFrame(64, 0)
+        val file = tempFile("VID_4.insv", SYNTHETIC_BULLET_TIME)
+
+        // The values of the recording, and its frame 120.
+        suspend fun stitched(options: RecordingOptions = RecordingOptions()) =
+            Recording.open(listOf(RecordingPart(file, 240)), 30.0, options).use { recording ->
+                val frame = recording.videoStitcher(64, VideoStitcherOptions(gpu = GpuMode.OFF))
+                    .use { it.frame(120 - recording.first, picture) }
+                listOf(recording.first, recording.count, recording.toEnd, recording.bulletTimeCut) to frame
+            }
+        val (cut, usual) = stitched()
+        assertEquals(listOf(65, 138, false, 65..202), cut)
+        // Without the cut, frame 120 is the same.
+        val (all, same) = stitched(RecordingOptions(cameraTrim = false))
+        assertEquals(listOf(0, 240, true, null), all)
+        assertContentEquals(usual, same)
+        for (options in listOf(RecordingOptions(rollingShutter = false), RecordingOptions(bulletTimeView = true))) {
+            val (values, frame) = stitched(options)
+            assertEquals(cut, values)
+            assertFalse(usual.contentEquals(frame))
+        }
+    }
+
+    @Test
     fun stitchesAVideoOfEachCamera() = runTest {
         suspend fun stitched(part: RecordingPart) = Recording.open(listOf(part), 30.0).use { recording ->
             recording.videoStitcher(64, VideoStitcherOptions(gpu = GpuMode.OFF)).use { it.frame(0, videoFrame(64, 0)) }
