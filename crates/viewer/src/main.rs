@@ -146,7 +146,6 @@ impl App {
         if ui.toggle_value(&mut self.muted, "Mute").clicked() {
             self.player.mute(self.muted);
         }
-        let clock = |time: f64| format!("{}:{:04.1}", time as u64 / 60, time % 60.0);
         let label = format!("{} / {}", clock(time), clock(end));
         ui.label(egui::RichText::new(label).monospace());
         if has_small && ui.checkbox(&mut self.original, "Full quality").changed() && playing {
@@ -284,6 +283,12 @@ impl eframe::App for App {
     }
 }
 
+/// Minutes and seconds.
+fn clock(time: f64) -> String {
+    let tenths = (time * 10.0).round() as u64;
+    format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
+}
+
 #[cfg(test)]
 mod tests {
     use eframe::App as _;
@@ -391,6 +396,41 @@ mod tests {
                 _ => (true, false, false),
             };
             assert_eq!(result, want, "{tabs}: {asked:?}");
+        }
+    }
+
+    #[test]
+    fn the_clock_never_shows_60_seconds() {
+        let times = [0.0, 9.94, 59.94, 59.96, 60.0, 3599.99];
+        let shown = ["0:00.0", "0:09.9", "0:59.9", "1:00.0", "1:00.0", "60:00.0"];
+        assert_eq!(times.map(clock), shown);
+    }
+
+    #[test]
+    fn play_at_the_end_starts_again() {
+        for (time, from) in [(2.0, 0.0), (1.0, 1.0)] {
+            let (context, mut app) = (egui::Context::default(), app());
+            app.player.shown().time = time;
+            draw(&context, &mut app, SPACE);
+            let asked = app.player.asked();
+            assert!(
+                matches!(asked, Some(Want::Play { time, .. }) if time == from),
+                "{asked:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_arrow_asks_for_the_fast_picture_only_with_a_small_copy() {
+        for has_small in [true, false] {
+            let (context, mut app) = (egui::Context::default(), app());
+            app.player.shown().media.as_mut().unwrap().has_small = has_small;
+            draw(&context, &mut app, RIGHT);
+            let asked = app.player.asked();
+            assert!(
+                matches!(asked, Some(Want::Jump { drag, .. }) if drag == has_small),
+                "{asked:?}"
+            );
         }
     }
 

@@ -299,6 +299,13 @@ fn the_video_does_not_replace_a_file_of_a_recording() {
     }
     let (code, text) = video(&["--second-lens".as_ref(), &second, &first, &second]);
     assert_eq!(code, Some(1), "{text}");
+    // A name that does not show the second lens: only the option tells what the file is.
+    let renamed = file("renamed.mp4");
+    std::fs::copy(&second, &renamed).unwrap();
+    let before = std::fs::read(&renamed).unwrap();
+    let (code, text) = video(&["--second-lens".as_ref(), &renamed, &first, &renamed]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(std::fs::read(&renamed).unwrap() == before, "{text}");
 
     // Another video is replaced, also one of this program.
     let output = file("out.mp4");

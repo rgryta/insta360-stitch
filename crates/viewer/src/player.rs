@@ -239,7 +239,7 @@ impl Shared {
             self.show_picture(picture, None);
             return Ok(None);
         }
-        let video = Video::open(&path)?;
+        let video = Video::open(&path, limit)?;
         self.show(|shown| {
             shown.media = Some(MediaInfo {
                 video: Some((video.end, video.fps)),
@@ -907,12 +907,25 @@ mod tests {
     }
 
     #[test]
+    fn a_small_copy_of_another_length_is_not_used() {
+        let Some((_one, folder, input)) = recording("wrong-small", false) else {
+            return;
+        };
+        make(&small_copy_of(&input), 90, 2, &[]);
+        let player = Player::start(8192, || {});
+        open(&player, input);
+        assert!(!player.shown().media.clone().unwrap().has_small);
+        drop(player);
+        std::fs::remove_dir_all(folder).ok();
+    }
+
+    #[test]
     fn a_jump_without_a_picture_from_the_hardware_decoder_uses_the_software_decoder() {
         let Some((_one, folder, input)) = recording("software", false) else {
             return;
         };
         let player = Player::start(8192, || {});
-        let mut video = Video::open(&input).unwrap();
+        let mut video = Video::open(&input, 8192).unwrap();
         // ffmpeg stops without a picture.
         video.sharp.hwaccel = Some("not-there");
         player.0.jump(&mut video, 0.5, false).unwrap();

@@ -176,10 +176,16 @@ expect class VideoStitcher : AutoCloseable {
      */
     suspend fun frame(n: Int, frame: ByteArray): ByteArray
 
-    /** Starts the sequence again: the next [push] is frame [n] of the range. The frames that did not come out are lost. */
+    /**
+     * Starts the sequence again: the next [push] is frame [n] of the range. The frames that did not come out are lost.
+     * It can wait for the GPU: do not call it on the main thread of an app.
+     */
     fun seek(n: Int)
 
-    /** Frees the native memory. A call after `close()` throws `IllegalStateException`. A second `close()` does nothing. */
+    /**
+     * Frees the native memory. A call after `close()` throws `IllegalStateException`. A second `close()` does nothing.
+     * It waits for a running call and for the GPU: do not call it on the main thread of an app.
+     */
     override fun close()
 }
 

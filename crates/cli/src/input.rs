@@ -584,34 +584,13 @@ pub fn audio_range(probe: &Probe, range: FrameRange) -> Vec<String> {
 
 /// The number of channels of the first audio stream, or `None` if the file has no audio.
 pub fn audio_channels(ffprobe: &str, input: &Path) -> Result<Option<usize>> {
-    let probe = program(ffprobe)
-        .args([
-            "-v",
-            "error",
-            "-select_streams",
-            "a:0",
-            "-show_entries",
-            "stream=channels",
-        ])
-        .args(["-of", "csv=p=0", "-i"])
-        .arg(ffmpeg_file(input))
-        .output()
-        .map_err(|e| format!("cannot start {ffprobe}: {e}"))?;
-    if !probe.status.success() {
-        return Err(format!(
-            "ffprobe failed: {}",
-            String::from_utf8_lossy(&probe.stderr).trim()
-        )
-        .into());
-    }
-    let channels = String::from_utf8_lossy(&probe.stdout);
-    let channels = channels.lines().next().unwrap_or_default().trim();
-    if channels.is_empty() {
+    let lines = ffprobe_lines(ffprobe, input, "a:0", "stream=channels")?;
+    let Some((_, channels)) = lines.lines().next().and_then(|line| line.split_once('=')) else {
         return Ok(None);
-    }
-    Ok(Some(channels.trim_end_matches(',').parse().map_err(
-        |_| format!("ffprobe gave no number of audio channels: {channels}"),
-    )?))
+    };
+    Ok(Some(channels.trim().parse().map_err(|_| {
+        format!("ffprobe gave no number of audio channels: {channels}")
+    })?))
 }
 
 /// The decoder of the audio (a stream of `channels` channels): raw f32le stereo.

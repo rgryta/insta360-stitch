@@ -81,7 +81,7 @@ AVX2 if the processor has it. If not, it uses its plain code. The bytes are then
 is the same.
 
 The command stitches the photo on the GPU when there is one (with Vulkan, DirectX 12 or Metal), and shows the name of
-the GPU. Each pixel is within 2 levels of the stitch on the processor. On a 72 MP photo, the JPEG has a PSNR of 72 dB
+the GPU. Nearly every pixel is within 2 levels of the stitch on the processor. On a 72 MP photo, the JPEG has a PSNR of 72 dB
 against the processor. With an RTX 4070 Ti and 24 processor threads, the command takes 0.9 s in place of 1.6 s. On an
 Intel N355 with its integrated GPU, it took 3.2 s in place of 10 to 15 s (on a server with other work, when the JPEG
 encode used only one thread). The GPU needs more

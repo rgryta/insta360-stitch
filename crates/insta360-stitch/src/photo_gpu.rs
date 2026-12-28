@@ -172,14 +172,7 @@ impl GpuStitcher {
         }
         let device = &self.device;
         let scope = crate::gpu::Scopes::push(device);
-        let buffer = |label: &str, size: u64, usage: wgpu::BufferUsages| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size,
-                usage,
-                mapped_at_creation: false,
-            })
-        };
+        let buffer = |label: &str, size, usage| crate::gpu::buffer(device, label, size, usage);
         let input = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
         let params = buffer(
             "params",

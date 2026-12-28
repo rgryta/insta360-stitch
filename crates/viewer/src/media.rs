@@ -94,7 +94,8 @@ pub struct Video {
 }
 
 impl Video {
-    pub fn open(path: &Path) -> Result<Video> {
+    /// `limit`: the largest width of a texture.
+    pub fn open(path: &Path, limit: usize) -> Result<Video> {
         let mut parts = parts_of(path);
         let mut without = None;
         let (source, mut notes) = loop {
@@ -119,7 +120,8 @@ impl Video {
             .filter(|small| {
                 (small.time_of(small.rotations.len() - 1) - end).abs() < LENGTH_TOLERANCE
             });
-        let lenses = 2 * source.parts[0].probe.lens_size;
+        // The GPU stitches a width that is a multiple of 8.
+        let lenses = (2 * source.parts[0].probe.lens_size).min(limit / 8 * 8);
         Ok(Video {
             end,
             fps: source.fps,
@@ -465,7 +467,7 @@ mod tests {
             ]),
         ]));
         std::fs::write(&first, bytes).unwrap();
-        let video = Video::open(&first).unwrap_or_else(|error| panic!("{error}"));
+        let video = Video::open(&first, 8192).unwrap_or_else(|error| panic!("{error}"));
         assert_eq!(video.end, 14.0 / 30.0);
         let notes = video.notes.join("\n");
         assert!(
@@ -523,7 +525,10 @@ mod tests {
             std::fs::write(&file, bytes).unwrap();
             file
         });
-        let mut track = Video::open(&files[0]).unwrap().play;
+        // The lens streams have 256 pixels.
+        let widths = [8192, 500].map(|limit| Video::open(&files[0], limit).unwrap().sharp.width);
+        assert_eq!(widths, [512, 496]);
+        let mut track = Video::open(&files[0], 8192).unwrap().play;
         assert_eq!(track.last(), 49);
         for first in [0, 29, 40] {
             let decode = track.decode(first, usize::MAX).unwrap();

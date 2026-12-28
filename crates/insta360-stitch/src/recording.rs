@@ -179,6 +179,14 @@ impl Recording {
                 None => times_of(&mut part.file, 1),
             };
             same_times = same_times.and(lens_times_agree(first.as_deref(), second.as_deref()));
+            if let Some(times) = first.as_ref().filter(|t| t.len() < part.frame_count) {
+                same_times = Err(format!(
+                    "{} has the times of {} frames, not of {}",
+                    part.name,
+                    times.len(),
+                    part.frame_count
+                ));
+            }
             let first = first.and_then(|times| Some(times.get(..part.frame_count)?.to_vec()));
             times = times.zip(first).map(|(mut all, times)| {
                 all.push(times);
@@ -187,7 +195,7 @@ impl Recording {
         }
         let planned = match &times {
             Some(times) => same_times.and_then(|()| possible_times(times, fps)),
-            None => Ok(()),
+            None => same_times,
         };
         let mut joined = join_parts(parts, times.as_deref().filter(|_| planned.is_ok()), fps)?;
         let planned = planned.and_then(|()| match &joined.video_times {

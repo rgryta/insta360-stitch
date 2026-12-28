@@ -2,6 +2,7 @@ package eu.gryta.insta360stitch
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -11,7 +12,8 @@ internal suspend fun <T : AutoCloseable> createOnIo(make: () -> T): T {
     try {
         return withContext(Dispatchers.IO) { make().also { made = it } }
     } catch (e: CancellationException) {
-        made?.close()
+        // Not on the thread of the caller: the main thread of an app must not wait for the GPU.
+        withContext(NonCancellable + Dispatchers.IO) { made?.close() }
         throw e
     }
 }
