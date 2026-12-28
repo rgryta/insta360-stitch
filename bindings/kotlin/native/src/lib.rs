@@ -397,7 +397,7 @@ mod tests {
         let info = open(path.to_str().unwrap());
         let mut file = std::fs::File::open(&path).unwrap();
         file.seek(SeekFrom::Start(100)).unwrap();
-        std::fs::set_permissions(&path, PermissionsExt::from_mode(0)).unwrap();
+        std::fs::set_permissions(&path, PermissionsExt::from_mode(0o000)).unwrap();
         let by_descriptor = open(&format!("/proc/self/fd/{}", file.as_raw_fd()));
         std::fs::remove_file(&path).unwrap();
         assert_eq!(by_descriptor, info);
