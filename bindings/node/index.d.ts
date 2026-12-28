@@ -340,8 +340,8 @@ export declare class VideoStitcher {
   get gpuReason(): string | null
   /**
    * Adds the next frame. The promise gives the next stitched frame when one is ready, else null: the first one comes
-   * with the third frame, or one frame later on the GPU. Await each call before the next: a call during another call
-   * is an error. Do not change or transfer `frame` until the promise is done.
+   * with the fourth frame (without the seam flow, with the first), or one frame later on the GPU. Await each call before
+   * the next: a call during another call is an error. Do not change or transfer `frame` until the promise is done.
    */
   push(frame: Buffer): Promise<Buffer | null>
   /**

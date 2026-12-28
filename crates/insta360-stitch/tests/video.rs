@@ -1701,20 +1701,20 @@ fn a_video_stitcher_gives_each_frame_with_the_flow_of_5_frames_and_the_fusion_of
     let all = expected(&frames, &pictures, &rotations, 0..VIDEO, (true, true));
     let mut video = VideoStitcher::new(frames, rotations.clone(), &on_processor());
     assert_eq!((video.gpu(), video.gpu_reason().is_some()), (None, true));
-    // Frame t needs the frames to t + 2.
+    // Frame t needs the frames to t + 2, and its stitch runs during the next push.
     for (n, picture) in pictures.iter().enumerate() {
         let out = video.push(picture.clone()).unwrap();
         assert!(
-            out.as_ref() == n.checked_sub(2).map(|n| &all[n]),
+            out.as_ref() == n.checked_sub(3).map(|n| &all[n]),
             "frame {n}"
         );
     }
-    for want in &all[VIDEO - 2..] {
+    for want in &all[VIDEO - 3..] {
         assert!(video.finish().unwrap().as_ref() == Some(want));
     }
     assert!(video.finish().unwrap().is_none());
     // A video that is shorter than the 5 frames.
-    for count in 0..3 {
+    for count in 0..4 {
         video.seek(0);
         let want = expected(
             video.frames(),
@@ -1797,6 +1797,26 @@ fn a_video_stitcher_refuses_wrong_frames_and_goes_on() {
     refused(video.push(pictures[0].clone()), "seek");
 }
 
+#[test]
+fn an_error_in_the_stitch_beside_the_seam_flow_stops_the_sequence_until_a_seek() {
+    let (frames, pictures, mut rotations) = moving_video(false, VIDEO);
+    let from_2 = expected(&frames, &pictures, &rotations, 2..VIDEO, (true, true));
+    rotations[1].centre[0][0] = f64::NAN;
+    let mut video = VideoStitcher::new(frames, rotations, &on_processor());
+    let given: Vec<bool> = pictures[..4]
+        .iter()
+        .map(|picture| video.push(picture.clone()).unwrap().is_some())
+        .collect();
+    assert_eq!(given, [false, false, false, true]);
+    // The stitch of frame 1 runs during the push of frame 4.
+    for text in ["not finite", "use seek"] {
+        let error = video.push(pictures[4].clone()).unwrap_err().to_string();
+        assert!(error.contains(text), "{error}");
+    }
+    video.seek(2);
+    assert!(sequence(&mut video, &pictures[2..]) == from_2);
+}
+
 #[cfg(feature = "gpu")]
 #[test]
 fn a_video_stitcher_on_the_gpu_gives_the_frames_in_order_also_with_a_jump() {
@@ -1816,14 +1836,15 @@ fn a_video_stitcher_on_the_gpu_gives_the_frames_in_order_also_with_a_jump() {
     for jump in [false, true] {
         video.seek(0);
         let mut out = Vec::new();
-        for picture in &pictures[..3] {
+        for picture in &pictures[..4] {
             out.extend(video.push(picture.clone()).unwrap());
         }
         // Frame 0 is on the GPU now.
+        assert!(out.is_empty());
         if jump {
             assert!(near(&video.frame(5, &pictures[5]).unwrap(), &alone[0]));
         }
-        out.extend(sequence(&mut video, &pictures[3..5]));
+        out.extend(sequence(&mut video, &pictures[4..5]));
         assert_eq!(out.len(), 5);
         assert!(
             out.iter().zip(&all).all(|(a, b)| near(a, b)),

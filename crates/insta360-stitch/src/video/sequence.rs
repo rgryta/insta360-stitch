@@ -39,11 +39,30 @@ struct Prepared {
     fusion: Option<FrameFusion>,
 }
 
+/// Runs `a` on a thread of rayon and `b` on this thread, at the same time. It waits for both, also after a panic in one
+/// of them. `b` can wait for the GPU, and such a wait would block a thread of rayon.
+#[cfg(feature = "parallel")]
+fn both<A: Send, B>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B) -> (A, B) {
+    let mut first = None;
+    let second = rayon::in_place_scope(|scope| {
+        scope.spawn(|_| first = Some(a()));
+        b()
+    });
+    (first.expect("the scope waits for it"), second)
+}
+
+#[cfg(not(feature = "parallel"))]
+fn both<A, B>(a: impl FnOnce() -> A, b: impl FnOnce() -> B) -> (A, B) {
+    (a(), b())
+}
+
 /// Stitches the frames of a video: push the decoded frames in order, and take the stitched frames in the same order. For
 /// a jump, [`VideoStitcher::frame`] gives one frame at once.
 ///
-/// The seam flow of a frame is the mean of the flows of 5 frames. Thus, a stitched frame is ready 2 frames later, and one
-/// more on the GPU. The input and output frames are those of [`FrameStitcher::stitch_yuv420_full`].
+/// The seam flow of a frame is the mean of the flows of 5 frames, and the stitch of a frame runs at the same time as the
+/// seam flow of a later one. Thus, a stitched frame is ready 3 frames later, and one more on the GPU. Without the seam
+/// flow, it is ready at once, or one frame later on the GPU. The input and output frames are those of
+/// [`FrameStitcher::stitch_yuv420_full`].
 ///
 /// On the processor, the result is the same to the byte as that of the CLI without denoise. For the denoise, push the
 /// stitched frames into a [`crate::Denoiser`].
@@ -145,7 +164,8 @@ impl VideoStitcher {
     /// Adds the next frame. Gives the oldest stitched frame that is not given yet, if one is ready.
     ///
     /// A frame that is refused ([`crate::Error::InvalidArgument`]) does not change the sequence. After an error of the
-    /// GPU, make a new stitcher.
+    /// GPU, make a new stitcher. After a panic, use [`VideoStitcher::seek`] to start again, not
+    /// [`VideoStitcher::finish`].
     pub fn push(&mut self, frame: Vec<u8>) -> Result<Option<Vec<u8>>> {
         if self.ended {
             return invalid(
@@ -154,14 +174,26 @@ impl VideoStitcher {
         }
         self.check(self.next, &frame)?;
         let mut history = std::mem::take(&mut self.history);
-        let prepared = self.prepare(&frame, &mut history);
+        // The frame before the new one is the last one that the seam flow of the oldest frame needs.
+        let stitch = self.seam_flow && self.held.len() > FLOW_RADIUS;
+        // A panic below leaves a hole in the sequence.
+        self.ended = true;
+        let (prepared, stitched) = both(
+            || self.prepare(&frame, &mut history),
+            || stitch.then(|| self.stitch_oldest()),
+        );
+        self.ended = false;
         self.history = history;
+        if let Some(stitched) = stitched {
+            self.drop_oldest(stitched)?;
+        }
         self.near.push_back(prepared?);
         self.held.push_back((self.next, frame));
         self.next += 1;
-        let radius = if self.seam_flow { FLOW_RADIUS } else { 0 };
-        if self.held.len() > radius {
-            self.stitch_oldest()?;
+        // Without the seam flow, there is no slow work to do beside the stitch: the frame does not wait.
+        if !self.seam_flow {
+            let stitched = self.stitch_oldest();
+            self.drop_oldest(stitched)?;
         }
         Ok(self.ready.pop_front())
     }
@@ -170,7 +202,8 @@ impl VideoStitcher {
     pub fn finish(&mut self) -> Result<Option<Vec<u8>>> {
         self.ended = true;
         while self.ready.is_empty() && !self.held.is_empty() {
-            self.stitch_oldest()?;
+            let stitched = self.stitch_oldest();
+            self.drop_oldest(stitched)?;
         }
         if self.ready.is_empty() {
             return self.take_from_gpu();
@@ -231,20 +264,23 @@ impl VideoStitcher {
     }
 
     /// Stitches the first frame of `held`. The frames after it are in `held` or do not exist.
-    fn stitch_oldest(&mut self) -> Result<()> {
-        let before = self.near.len() - self.held.len();
-        let Some((n, frame)) = self.held.pop_front() else {
-            return Ok(());
-        };
+    fn stitch_oldest(&self) -> Result<Option<Vec<u8>>> {
+        let (n, frame) = &self.held[0];
+        let fusion = &self.near[self.near.len() - self.held.len()].fusion;
         let flows: Vec<&FrameFlow> = self.near.iter().filter_map(|p| p.flow.as_ref()).collect();
         let flow = (!flows.is_empty()).then(|| FrameFlow::mean(&flows));
-        let out = self.stitch(n, flow.as_ref(), self.near[before].fusion.as_ref(), &frame);
+        self.stitch(*n, flow.as_ref(), fusion.as_ref(), frame)
+    }
+
+    /// Removes the first frame of `held` after its stitch, which gave `out`.
+    fn drop_oldest(&mut self, out: Result<Option<Vec<u8>>>) -> Result<()> {
+        if self.near.len() - self.held.len() == FLOW_RADIUS || !self.seam_flow {
+            self.near.pop_front();
+        }
+        self.held.pop_front();
         // An error here leaves a hole in the sequence.
         self.ended |= out.is_err();
         self.ready.extend(out?);
-        if before == FLOW_RADIUS || !self.seam_flow {
-            self.near.pop_front();
-        }
         Ok(())
     }
 
@@ -276,5 +312,116 @@ impl VideoStitcher {
             return self.frames.finish_gpu(gpu);
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    /// A test that is one after the other would wait for the time limit.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn both_run_at_the_same_time() {
+        let limit = std::time::Duration::from_secs(60);
+        let (to_a, from_b) = std::sync::mpsc::channel();
+        let (to_b, from_a) = std::sync::mpsc::channel();
+        let (a, b) = both(
+            move || to_b.send(()).is_ok() && from_b.recv_timeout(limit).is_ok(),
+            move || to_a.send(()).is_ok() && from_a.recv_timeout(limit).is_ok(),
+        );
+        assert!(a && b);
+    }
+
+    /// A stitcher for 8 frames of a small video, and one frame.
+    fn small_video(gpu: GpuMode) -> (VideoStitcher, Vec<u8>) {
+        let photo = include_bytes!("../../../../tests/fixtures/synthetic_x5.insp");
+        let stitcher = crate::Stitcher::new(crate::parse_trailer(photo).unwrap());
+        let frames = stitcher.frame_stitcher(64, None).unwrap();
+        let frame = (0..frames.input_frame_bytes()).map(|k| (40 + k * 7 % 150) as u8);
+        let frame = frame.collect();
+        let turn = |n: usize| crate::math::axis_rotation('z', 9.0 * n as f64);
+        let rotations: Vec<_> = (0..8).map(|n| FrameRotation::fixed(turn(n))).collect();
+        let options = VideoStitcherOptions {
+            gpu,
+            ..Default::default()
+        };
+        (VideoStitcher::new(frames, rotations, &options), frame)
+    }
+
+    #[test]
+    fn after_a_panic_in_the_stitch_the_sequence_needs_a_seek() {
+        let (mut video, frame) = small_video(GpuMode::Off);
+        for _ in 0..3 {
+            assert!(video.push(frame.clone()).unwrap().is_none());
+        }
+        // There is no rotation for this frame.
+        video.held[0].0 = 8;
+        catch_unwind(AssertUnwindSafe(|| video.push(frame.clone()))).unwrap_err();
+        let error = video.push(frame.clone()).unwrap_err().to_string();
+        assert!(error.contains("use seek"), "{error}");
+        video.seek(0);
+        for n in 0..4 {
+            assert_eq!(video.push(frame.clone()).unwrap().is_some(), n == 3);
+        }
+    }
+
+    #[test]
+    fn after_a_panic_before_the_first_stitch_the_sequence_needs_a_seek_too() {
+        let (mut video, frame) = small_video(GpuMode::Off);
+        assert!(video.push(frame.clone()).unwrap().is_none());
+        // A frame without pixels is not possible from outside.
+        let size = std::mem::take(&mut video.frames.lens_size);
+        catch_unwind(AssertUnwindSafe(|| video.push(Vec::new()))).unwrap_err();
+        video.frames.lens_size = size;
+        let error = video.push(frame).unwrap_err().to_string();
+        assert!(error.contains("use seek"), "{error}");
+    }
+
+    #[cfg(feature = "seam-model")]
+    #[test]
+    fn an_error_of_the_seam_flow_does_not_lose_the_frame_of_the_stitch_beside_it() {
+        // The GPU gives a frame one call later: a second stitch of the same frame would come out also.
+        for gpu in [GpuMode::Off, GpuMode::Auto] {
+            let (mut video, frame) = small_video(gpu);
+            // `bad`: before each frame, a push with a network that fails.
+            let mut run = |bad: bool| {
+                let mut out = Vec::new();
+                for _ in 0..8 {
+                    if bad {
+                        video.frames.seam_model = Some(crate::seam_model::tests::nan_model());
+                        let error = video.push(frame.clone()).unwrap_err().to_string();
+                        assert!(error.contains("a value that is not a number"), "{error}");
+                        video.frames.seam_model = None;
+                    }
+                    out.extend(video.push(frame.clone()).unwrap());
+                }
+                while let Some(last) = video.finish().unwrap() {
+                    out.push(last);
+                }
+                video.seek(0);
+                out
+            };
+            let good = run(false);
+            assert!(good.len() == 8 && good[0] != good[1]);
+            assert!(run(true) == good);
+        }
+    }
+
+    #[test]
+    fn a_panic_of_one_of_both_comes_after_the_end_of_the_other() {
+        for first in [true, false] {
+            let done = std::sync::atomic::AtomicUsize::new(0);
+            let part = |fails: bool| {
+                assert!(!fails, "a panic of the test");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                done.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            };
+            catch_unwind(AssertUnwindSafe(|| both(|| part(first), || part(!first)))).unwrap_err();
+            // Without rayon, a panic of the first one stops before the second one starts.
+            let ran = usize::from(cfg!(feature = "parallel") || !first);
+            assert_eq!(done.into_inner(), ran);
+        }
     }
 }

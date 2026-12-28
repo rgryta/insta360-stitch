@@ -289,7 +289,8 @@ class VideoStitcher:
     def push(self, frame: Buffer) -> bytes | None:
         """Adds the next frame. Gives the next stitched frame when one is ready, else ``None``. Releases the GIL.
 
-        The first stitched frame comes with the third frame, or one frame later on the GPU.
+        The first stitched frame comes with the fourth frame (without the seam flow, with the first), or one frame
+        later on the GPU.
         """
     async def push_async(self, frame: Buffer) -> bytes | None:
         """The async form of ``push``. See ``Denoiser.push_async`` for the copy at the end and for a cancelled call."""
