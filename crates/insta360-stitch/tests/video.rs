@@ -1558,9 +1558,11 @@ fn a_recording_refuses_wrong_arguments() {
     );
     refused(&mut [part(0)], 25.0, usual());
     refused(&mut [part(usize::MAX)], 25.0, usual());
-    for fps in [0.0, -25.0, f64::NAN, f64::INFINITY] {
+    for fps in [0.0, -25.0, f64::NAN, f64::INFINITY, 1001.0] {
         refused(&mut [part(100)], fps, usual());
     }
+    // The file has 0.2 MB. A rotation for each frame would need 0.8 GB.
+    assert!(refused(&mut [part(1_000_000)], 25.0, usual()).contains("too small"));
     let late = RecordingOptions {
         start: Some(50.0),
         ..usual()

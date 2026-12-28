@@ -404,8 +404,20 @@ test('close frees the video stitcher, not during a call, and a later call is an 
   await assert.rejects(video.seek(0), /invalid argument: the video stitcher is closed/);
 });
 
+// A recording that is large enough for the frames: at least 64 bytes for each one, here in a free box at the start.
+const longVideo = (t, frames) => {
+  const box = Buffer.alloc(64 * frames);
+  box.writeUInt32BE(box.length);
+  box.write('free', 4);
+  const folder = mkdtempSync(join(tmpdir(), 'insta360-long-'));
+  t.after(() => rmSync(folder, { recursive: true, maxRetries: 5 }));
+  const path = join(folder, 'long.insv');
+  writeFileSync(path, Buffer.concat([box, readFileSync(videoFixture('synthetic_video.insv'))]));
+  return path;
+};
+
 // The garbage collector starts by the memory that it knows, and the size of a class of napi-rs is not in it.
-test('the garbage collector knows the size of a recording', () => {
+test('the garbage collector knows the size of a recording', (t) => {
   const module = Object.keys(require.cache).find((path) => path.endsWith('.node'));
   const script = `
     const { Recording } = require(process.argv[1]);
@@ -416,7 +428,7 @@ test('the garbage collector knows the size of a recording', () => {
       console.log(recordings.filter((recording) => recording.deref()).length);
     })();`;
   // A small heap: with the default one, V8 15 starts only at about 1 GB of external memory.
-  const args = ['--max-old-space-size=64', '-e', script, module, videoFixture('synthetic_video.insv')];
+  const args = ['--max-old-space-size=64', '-e', script, module, longVideo(t, 100_000)];
   const { stdout, stderr } = spawnSync(process.execPath, args, { encoding: 'utf8' });
   const left = Number(stdout.trim() || NaN);
   assert.ok(left < 20, `${left} of 30 recordings are left ${stderr}`);
@@ -648,7 +660,7 @@ test('a worker does not keep the frames after the first worker ends', () => {
 
 // With many JS objects, the garbage collection that the size of the recording starts is a stop of the event loop too.
 for (const objects of [0, 1_200_000]) {
-  test(`a worker with ${objects} objects that ends at the end of Recording.open does not keep the recording`, () => {
+  test(`a worker with ${objects} objects that ends at the end of Recording.open does not keep the recording`, (t) => {
     const module = Object.keys(require.cache).find((path) => path.endsWith('.node'));
     const script = `
       const { Worker, isMainThread, workerData } = require('node:worker_threads');
@@ -683,7 +695,7 @@ for (const objects of [0, 1_200_000]) {
         turn();
         Recording.open([{ path, frameCount: 1_000_000 }], 30).then(() => process.exit());
       }`;
-    const args = ['-e', script, script, module, videoFixture('synthetic_video.insv'), String(objects)];
+    const args = ['-e', script, script, module, longVideo(t, 1_000_000), String(objects)];
     const { stdout, stderr } = spawnSync(process.execPath, args, {
       encoding: 'utf8',
       // As in the test of the output below.

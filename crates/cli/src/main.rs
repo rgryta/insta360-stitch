@@ -1081,19 +1081,29 @@ fn joined_probe(parts: &[Part]) -> Probe {
 /// the sound packet after packet into the next file: in our recording, the sound of the first file is 31 ms longer than
 /// its picture. Thus, the sound of a part starts at the end of the sound before it, and only a larger difference from the
 /// picture (lost sound) makes a gap. When the file before also lost its last frames, a hole in the sound is lost sound.
+/// When only its frames are lost, its sound stops where the next one starts: ffmpeg does not copy sounds that overlap.
 fn write_audio_list(ffprobe: &str, parts: &[Part], list: &Path) -> Result<()> {
     let mut text = String::from("ffconcat version 1.0\n");
     let (mut before, mut sound_end, mut hole) = (0, None::<f64>, 0.1);
-    // The time of the start of each file on the clock of the first.
+    // The time of the start of each file on the clock of the first, and the time in the file where its sound stops.
     let mut starts = Vec::new();
+    let mut stops = vec![String::new(); parts.len()];
+    let mut file_start_before = 0.0;
     for part in parts {
         let picture = parts[0].probe.start_s + before as f64 / part.probe.fps;
         let mut start = picture - part.probe.start_s;
-        if let Some((from, seconds)) = audio_span(ffprobe, &part.input)? {
+        if let Some((from, seconds, file_start)) = audio_span(ffprobe, &part.input)? {
             start = match sound_end {
                 Some(end) if (-0.1..hole).contains(&(start + from - end)) => end - from,
+                Some(end) if start + from < end => {
+                    let last = starts.len() - 1;
+                    let stop = start + from - starts[last] + file_start_before;
+                    stops[last] = format!("outpoint {stop:.6}\n");
+                    start
+                }
                 _ => start,
             };
+            file_start_before = file_start;
             sound_end = Some(start + from + seconds);
         }
         starts.push(start);
@@ -1101,7 +1111,7 @@ fn write_audio_list(ffprobe: &str, parts: &[Part], list: &Path) -> Result<()> {
         hole = if part.gap > 0 { 0.0 } else { 0.1 };
     }
     starts.push(before as f64 / parts[0].probe.fps);
-    for (part, start) in parts.iter().zip(starts.windows(2)) {
+    for ((part, stop), start) in parts.iter().zip(stops).zip(starts.windows(2)) {
         let file = std::path::absolute(&part.input)?;
         let file = file.to_str().ok_or_else(|| {
             format!(
@@ -1110,7 +1120,7 @@ fn write_audio_list(ffprobe: &str, parts: &[Part], list: &Path) -> Result<()> {
             )
         })?;
         text += &format!(
-            "file 'file:{}'\nduration {:.6}\n",
+            "file 'file:{}'\n{stop}duration {:.6}\n",
             file.replace('\'', r"'\''"),
             start[1] - start[0]
         );
@@ -1118,8 +1128,9 @@ fn write_audio_list(ffprobe: &str, parts: &[Part], list: &Path) -> Result<()> {
     std::fs::write(list, text).map_err(|e| format!("cannot write {}: {e}", list.display()).into())
 }
 
-/// The start of the first audio stream after the start of the file, and its duration (s). `None` without audio.
-fn audio_span(ffprobe: &str, input: &Path) -> Result<Option<(f64, f64)>> {
+/// The start of the first audio stream after the start of the file, its duration, and the start of the file (s). `None`
+/// without audio.
+fn audio_span(ffprobe: &str, input: &Path) -> Result<Option<(f64, f64, f64)>> {
     let text = ffprobe_lines(
         ffprobe,
         input,
@@ -1137,7 +1148,8 @@ fn audio_span(ffprobe: &str, input: &Path) -> Result<Option<(f64, f64)>> {
     let (Some((Some(start), Some(duration))), Some((file_start, _))) = (stream, file) else {
         return Ok(None);
     };
-    Ok(Some((start - file_start.unwrap_or(0.0), duration)))
+    let file_start = file_start.unwrap_or(0.0);
+    Ok(Some((start - file_start, duration, file_start)))
 }
 
 fn parse_seconds(text: &str) -> std::result::Result<f64, String> {
