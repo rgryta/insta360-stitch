@@ -870,7 +870,8 @@ fn the_sound_of_a_part_that_is_longer_than_its_pictures_stops_at_the_next_part()
             &[],
         );
         std::fs::rename(&start, &second).unwrap();
-        let (error, frames) = stitch(&second, &[first.to_str().unwrap()]);
+        // To the end, the length of the sound would decide if the last picture comes two times.
+        let (error, frames) = stitch(&second, &["--end", "1.834", first.to_str().unwrap()]);
         assert_eq!((error, frames.len()), (None, 56), "{lenses:?}");
         let tone = tone_start(&input);
         assert!((tone - 26.0 / 30.0).abs() < 0.03, "{lenses:?}: {tone}");
