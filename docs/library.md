@@ -453,6 +453,14 @@ descriptor of a pipe gives `Insta360UnsupportedException`, because the library c
 val file = contentResolver.openFileDescriptor(uri, "r")!!.use { Insta360File.open(it) }
 ```
 
+For a video, give the open files to `RecordingPart` (Java: `RecordingParts.of`), and close them after `Recording.open`:
+
+```kotlin
+val recording = contentResolver.openFileDescriptor(uri, "r")!!.use {
+    Recording.open(listOf(RecordingPart(it, frameCount)), 30000 / 1001.0)
+}
+```
+
 `addSphericalMetadata` needs file paths, also on Android. Give it files in the cache folder of the app.
 
 For a stabilized video, see [Stabilized video](#stabilized-video-2). For a fast preview without stabilization, decode
@@ -832,6 +840,8 @@ Each API has three types of error, and an internal error:
   or a band outside the photo. Correct the calling code.
 - **Internal error**: A bug in the library. Report it as an issue. Node.js: the message starts with `internal error:`.
   Python: `RuntimeError`. Kotlin and Java: `IllegalStateException`.
+
+In Java and Kotlin, a call gives `OutOfMemoryError` when the Java heap has no space for its result.
 
 | | Unsupported | I/O | Invalid argument |
 |---|---|---|---|

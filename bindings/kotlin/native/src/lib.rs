@@ -48,29 +48,29 @@ enum Source {
 /// change: an app that reads the same descriptor (for example with `BitmapFactory.decodeFileDescriptor`) is not
 /// disturbed, and two readers do not need a lock.
 #[cfg(all(unix, not(target_os = "ios")))]
-struct PositionedReader<'a> {
-    file: &'a File,
+struct PositionedReader<F> {
+    file: F,
     position: u64,
 }
 
 #[cfg(all(unix, not(target_os = "ios")))]
-impl std::io::Read for PositionedReader<'_> {
+impl<F: std::borrow::Borrow<File>> std::io::Read for PositionedReader<F> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         use std::os::unix::fs::FileExt;
-        let read = self.file.read_at(buf, self.position)?;
+        let read = self.file.borrow().read_at(buf, self.position)?;
         self.position += read as u64;
         Ok(read)
     }
 }
 
 #[cfg(all(unix, not(target_os = "ios")))]
-impl std::io::Seek for PositionedReader<'_> {
+impl<F: std::borrow::Borrow<File>> std::io::Seek for PositionedReader<F> {
     fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
         use std::io::SeekFrom;
         let (base, offset) = match to {
             SeekFrom::Start(position) => (0, position as i128),
             SeekFrom::Current(offset) => (self.position, offset as i128),
-            SeekFrom::End(offset) => (self.file.metadata()?.len(), offset as i128),
+            SeekFrom::End(offset) => (self.file.borrow().metadata()?.len(), offset as i128),
         };
         let position = u64::try_from(base as i128 + offset).map_err(|_| {
             std::io::Error::new(
@@ -81,6 +81,18 @@ impl std::io::Seek for PositionedReader<'_> {
         self.position = position;
         Ok(position)
     }
+}
+
+/// Duplicates a descriptor of the app: the app can then close its own.
+#[cfg(all(unix, not(target_os = "ios")))]
+fn duplicate(fd: i32) -> Result<File, Failure> {
+    use std::os::fd::BorrowedFd;
+    if fd < 0 {
+        return Err(invalid(format!("the file descriptor {fd} is not valid")));
+    }
+    // SAFETY: the caller keeps `fd` open during this call. The duplicate does not depend on it after the call.
+    let owned = unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned();
+    Ok(File::from(owned.map_err(core::Error::Io)?))
 }
 
 /// The result of a bridge call: a core error or a panic. JNI and C map it to their own errors.
@@ -151,15 +163,7 @@ impl Handle {
     /// close its descriptor.
     #[cfg(all(unix, not(target_os = "ios")))]
     fn open_fd(fd: i32, gpu: core::GpuMode) -> Result<Handle, Failure> {
-        use std::os::fd::BorrowedFd;
-        if fd < 0 {
-            return Err(invalid(format!("the file descriptor {fd} is not valid")));
-        }
-        // SAFETY: the caller keeps `fd` open during this call. The duplicate does not depend on it after the call.
-        let owned = unsafe { BorrowedFd::borrow_raw(fd) }
-            .try_clone_to_owned()
-            .map_err(core::Error::Io)?;
-        let file = File::from(owned);
+        let file = duplicate(fd)?;
         let reader = PositionedReader {
             file: &file,
             position: 0,
@@ -359,7 +363,7 @@ mod tests {
     use std::io::{Seek, SeekFrom};
     use std::os::fd::AsRawFd;
 
-    use super::{core, Handle};
+    use super::{core, video::RecordingHandle, Handle};
 
     const FIXTURE: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -376,6 +380,27 @@ mod tests {
             .unwrap();
         assert_eq!(file.stream_position().unwrap(), 100);
         assert_eq!(handle.preview().ok().unwrap().0, 2);
+        assert_eq!(file.stream_position().unwrap(), 100);
+    }
+
+    /// The app can have the right to read an open file, but not to open it again.
+    #[test]
+    fn a_recording_reads_an_open_file_and_does_not_open_it_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let open = |path: &str| {
+            let parts = vec![(path.to_string(), 3, None)];
+            let recording = RecordingHandle::open(parts, 10.0, None, Default::default());
+            recording.ok().expect("cannot open the recording").info
+        };
+        let path = std::env::temp_dir().join(format!("insta360-fd-{}.insv", std::process::id()));
+        std::fs::copy(FIXTURE.replace("x5.insp", "video.insv"), &path).unwrap();
+        let info = open(path.to_str().unwrap());
+        let mut file = std::fs::File::open(&path).unwrap();
+        file.seek(SeekFrom::Start(100)).unwrap();
+        std::fs::set_permissions(&path, PermissionsExt::from_mode(0o000)).unwrap();
+        let by_descriptor = open(&format!("/proc/self/fd/{}", file.as_raw_fd()));
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(by_descriptor, info);
         assert_eq!(file.stream_position().unwrap(), 100);
     }
 }

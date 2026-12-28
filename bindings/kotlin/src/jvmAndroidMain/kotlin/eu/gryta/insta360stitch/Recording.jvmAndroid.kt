@@ -2,6 +2,7 @@ package eu.gryta.insta360stitch
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.lang.ref.Reference
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executor
 
@@ -66,14 +67,18 @@ actual class Recording private constructor(value: Long) : AutoCloseable {
         @JvmOverloads
         @Throws(IOException::class)
         fun openBlocking(parts: List<RecordingPart>, fps: Double, options: RecordingOptions = RecordingOptions()): Recording =
-            with(options) {
-                Recording(
-                    Native.recordingOpen(
-                        Array(parts.size) { parts[it].path }, IntArray(parts.size) { parts[it].frameCount },
-                        Array(parts.size) { parts[it].secondLens }, fps, stabilization?.option, rollingShutter,
-                        start.orNoValue("start"), end.orNoValue("end"), cameraTrim, bulletTimeView,
-                    ),
-                )
+            try {
+                with(options) {
+                    Recording(
+                        Native.recordingOpen(
+                            Array(parts.size) { parts[it].path }, IntArray(parts.size) { parts[it].frameCount },
+                            Array(parts.size) { parts[it].secondLens }, fps, stabilization?.option, rollingShutter,
+                            start.orNoValue("start"), end.orNoValue("end"), cameraTrim, bulletTimeView,
+                        ),
+                    )
+                }
+            } finally {
+                Reference.reachabilityFence(parts) // See RecordingPart.openFiles.
             }
 
         /** If the future is cancelled, the read continues to its end, and the new recording is closed. */

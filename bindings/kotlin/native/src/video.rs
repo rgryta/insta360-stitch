@@ -1,6 +1,7 @@
 //! The recordings and the video stitcher, for JNI and for the C API.
 
-use std::path::PathBuf;
+use std::fs::File;
+use std::io::BufReader;
 use std::sync::{Arc, Mutex};
 
 use crate::{core, invalid, size, Failure};
@@ -48,6 +49,26 @@ pub fn seconds(value: f64) -> Option<f64> {
     (!value.is_nan()).then_some(value)
 }
 
+/// Opens a file of a recording. `/proc/self/fd/<n>` is an open file of the app (Android `content://` files): the app can
+/// read it, but not always open it again. See `PositionedReader`.
+#[cfg(all(unix, not(target_os = "ios")))]
+fn open_part(path: &str) -> Result<BufReader<crate::PositionedReader<File>>, Failure> {
+    let fd = path.strip_prefix("/proc/self/fd/");
+    let file = match fd.and_then(|fd| fd.parse().ok()) {
+        Some(fd) => crate::duplicate(fd)?,
+        None => core::open_file(path)?,
+    };
+    Ok(BufReader::new(crate::PositionedReader {
+        file,
+        position: 0,
+    }))
+}
+
+#[cfg(not(all(unix, not(target_os = "ios"))))]
+fn open_part(path: &str) -> Result<BufReader<File>, Failure> {
+    Ok(BufReader::new(core::open_file(path)?))
+}
+
 /// A number for Kotlin, where an array has at most `Int.MAX_VALUE` elements.
 fn int(value: usize) -> Result<i32, Failure> {
     i32::try_from(value).map_err(|_| invalid("the video is too large"))
@@ -64,9 +85,10 @@ impl RecordingHandle {
         options.stabilization = stabilization.map(str::parse).transpose()?;
         let mut files = Vec::new();
         for (path, frames, second_lens) in parts {
-            let second_lens = second_lens.map(PathBuf::from);
             let frames = size(frames, "frameCount")?;
-            files.push(core::RecordingPart::open(path, second_lens, frames)?);
+            let file = open_part(&path)?;
+            let second_lens = second_lens.as_deref().map(open_part).transpose()?;
+            files.push(core::RecordingPart::new(path, file, second_lens, frames)?);
         }
         let recording = core::Recording::open(&mut files, fps, &options)?;
         let cut = match recording.bullet_time_cut {

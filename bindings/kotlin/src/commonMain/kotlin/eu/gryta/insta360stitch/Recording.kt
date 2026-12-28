@@ -10,7 +10,10 @@ import kotlin.jvm.JvmOverloads
  *   smaller number.
  * @param secondLens the `_10_` file with lens 1, when each lens has its own file.
  */
-data class RecordingPart @JvmOverloads constructor(val path: String, val frameCount: Int, val secondLens: String? = null)
+data class RecordingPart @JvmOverloads constructor(val path: String, val frameCount: Int, val secondLens: String? = null) {
+    /** Android: the open files of the paths. Without a reference, the garbage collector can close them. */
+    internal var openFiles: Any? = null
+}
 
 /**
  * [LOCK]: a level horizon and a fixed view direction. [FOLLOW]: a level horizon, and the view turns with the camera.
