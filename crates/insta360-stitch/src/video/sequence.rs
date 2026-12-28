@@ -164,7 +164,8 @@ impl VideoStitcher {
     /// Adds the next frame. Gives the oldest stitched frame that is not given yet, if one is ready.
     ///
     /// A frame that is refused ([`crate::Error::InvalidArgument`]) does not change the sequence. After an error of the
-    /// GPU, make a new stitcher.
+    /// GPU, make a new stitcher. After a panic, use [`VideoStitcher::seek`] to start again, not
+    /// [`VideoStitcher::finish`].
     pub fn push(&mut self, frame: Vec<u8>) -> Result<Option<Vec<u8>>> {
         if self.ended {
             return invalid(
@@ -176,15 +177,11 @@ impl VideoStitcher {
         // The frame before the new one is the last one that the seam flow of the oldest frame needs.
         let stitch = self.seam_flow && self.held.len() > FLOW_RADIUS;
         // A panic below leaves a hole in the sequence.
-        self.ended = stitch;
-        let mut prepare = || self.prepare(&frame, &mut history);
-        let (prepared, stitched) = match stitch {
-            true => {
-                let (prepared, stitched) = both(prepare, || self.stitch_oldest());
-                (prepared, Some(stitched))
-            }
-            false => (prepare(), None),
-        };
+        self.ended = true;
+        let (prepared, stitched) = both(
+            || self.prepare(&frame, &mut history),
+            || stitch.then(|| self.stitch_oldest()),
+        );
         self.ended = false;
         self.history = history;
         if let Some(stitched) = stitched {
@@ -368,6 +365,18 @@ mod tests {
         for n in 0..4 {
             assert_eq!(video.push(frame.clone()).unwrap().is_some(), n == 3);
         }
+    }
+
+    #[test]
+    fn after_a_panic_before_the_first_stitch_the_sequence_needs_a_seek_too() {
+        let (mut video, frame) = small_video(GpuMode::Off);
+        assert!(video.push(frame.clone()).unwrap().is_none());
+        // A frame without pixels is not possible from outside.
+        let size = std::mem::take(&mut video.frames.lens_size);
+        catch_unwind(AssertUnwindSafe(|| video.push(Vec::new()))).unwrap_err();
+        video.frames.lens_size = size;
+        let error = video.push(frame).unwrap_err().to_string();
+        assert!(error.contains("use seek"), "{error}");
     }
 
     #[cfg(feature = "seam-model")]
