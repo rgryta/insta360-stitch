@@ -839,6 +839,61 @@ fn the_last_frame_of_a_part_repeats_over_the_frames_that_the_part_does_not_have(
 }
 
 #[test]
+fn the_sound_of_a_part_that_is_longer_than_its_pictures_stops_at_the_next_part() {
+    if no_ffmpeg() {
+        return;
+    }
+    let (dir, input) = recording("split-long-sound", ["setpts=N*1000"; 2], |_| true);
+    let [first, second] = split(&input);
+    // The first file does not have its last 4 pictures. Its exposures also end there: the next file starts at this place.
+    // In the second case, one lens stream has more pictures than the other.
+    for lenses in [[26, 26], [26, 30]] {
+        let short = dir.join("short.mp4");
+        let status = Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-i"])
+            .arg(dir.join("part0.mp4"))
+            .args(["-map", "0", "-c", "copy"])
+            .args(["-bsf:v:0", &format!("noise=drop='gte(n,{})'", lenses[0])])
+            .args(["-bsf:v:1", &format!("noise=drop='gte(n,{})'", lenses[1])])
+            .arg(&short)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        add_camera_data(&short, &first, 0..6503, 0..26, 0, &[]);
+        let start = dir.join("start.insv");
+        add_camera_data(
+            &dir.join("part1.mp4"),
+            &start,
+            5201..10_000,
+            30..60,
+            30,
+            &[],
+        );
+        std::fs::rename(&start, &second).unwrap();
+        // To the end, the length of the sound would decide if the last picture comes two times.
+        let (error, frames) = stitch(&second, &["--end", "1.834", first.to_str().unwrap()]);
+        assert_eq!((error, frames.len()), (None, 56), "{lenses:?}");
+        let tone = tone_start(&input);
+        assert!((tone - 26.0 / 30.0).abs() < 0.03, "{lenses:?}: {tone}");
+        // No hole in the sound: a packet has 21 ms.
+        let out = Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "a:0"])
+            .args(["-show_entries", "packet=pts_time", "-of", "csv=p=0"])
+            .arg(input.with_file_name("out.mp4"))
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        let times: Vec<f64> = text
+            .lines()
+            .filter_map(|line| line.trim_matches([',', ' ']).parse().ok())
+            .collect();
+        assert!(times.len() > 80, "{text}");
+        assert!(times.windows(2).all(|t| t[1] - t[0] < 0.045), "{text}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_damaged_part_does_not_move_the_frames_of_the_next_part() {
     if no_ffmpeg() {
         return;

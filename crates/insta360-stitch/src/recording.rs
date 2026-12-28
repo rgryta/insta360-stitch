@@ -12,7 +12,7 @@ use crate::trailer::{
 use crate::video::FrameRotation;
 use crate::Stitcher;
 use std::fs::File;
-use std::io::{BufReader, Read, Seek};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 /// A file of a recording. The camera splits a long recording into more files.
@@ -134,10 +134,11 @@ impl Recording {
         fps: f64,
         options: &RecordingOptions,
     ) -> Result<Recording> {
-        let Some(first_part) = parts.first() else {
+        if parts.is_empty() {
             return invalid("a recording needs at least one file");
-        };
-        if !(fps.is_finite() && fps > 0.0) {
+        }
+        // The work for a follow view and for a Bullet Time view grows with the frame rate. The cameras record up to 240 fps.
+        if !(fps > 0.0 && fps <= 1000.0) {
             return invalid(format!("{fps} is not a frame rate"));
         }
         let possible =
@@ -148,7 +149,17 @@ impl Recording {
                 part.name, part.frame_count
             ));
         }
-        let mut stitcher = Stitcher::new(first_part.trailer.clone());
+        // The header of a small file can give millions of frames, and each one needs memory. A real frame has far more bytes.
+        for part in parts.iter_mut() {
+            let size = part.file.seek(SeekFrom::End(0))?;
+            if part.frame_count as u64 > 1000 + size / 64 {
+                return invalid(format!(
+                    "{} is too small for {} frames",
+                    part.name, part.frame_count
+                ));
+            }
+        }
+        let mut stitcher = Stitcher::new(parts[0].trailer.clone());
         if let Some(why) = stitcher.unsupported_reason() {
             return unsupported(why);
         }
