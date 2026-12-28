@@ -16,8 +16,9 @@ a photo uses the same threads. `--gpu auto|off` is also an option of all command
 in Insta360 Studio: `auto` (the default) uses the GPU for the photo stitch, the video stitch and the denoise when there is one, `off`
 always uses the processor.
 
-The output replaces a file that has the same name. The CLI refuses an output that is the input, or that has the
-extension of a camera file (`.insv`, `.insp`, `.lrv`): thus a mistake in the command does not replace a recording.
+The output replaces a file that has the same name. The CLI refuses an output that is the input, that has the
+extension of a camera file (`.insv`, `.insp`, `.lrv`), or that is a recording of the camera with another extension: thus a
+mistake in the command does not replace a recording.
 The extension of the output does not set the format: `photo` and `preview` always write a JPEG, and `video` always
 writes an MP4. `gpx`, `photo` and `preview` write to `<output>.<process>-<n>.part` and then rename it. If you stop the
 process (kill), this file stays: delete it.
@@ -182,7 +183,11 @@ value).
 The X3, the ONE X2 and the ONE X write one file for each lens: `VID_..._00_001.insv` has lens 0 and the metadata, and
 `VID_..._10_001.insv` has lens 1. Give the `_00_` file: the CLI uses the `_10_` file that is next to it. If that file has a
 different name or folder, give its path with `--second-lens <FILE>`. The CLI refuses the `_10_` file as the input,
-because it has no metadata.
+because it has no metadata. It also refuses the `_10_` file as the output.
+
+The two files must have the same length. If the difference is half a second or more, the CLI gives an error: one file is of
+another recording, or it is not complete. For an incomplete file, the error gives the `--end` time that makes a video of the
+part that both files have. The viewer shows that part, with a note.
 
 ### Long recordings in more parts
 
@@ -194,12 +199,15 @@ this order, before the output. The CLI makes one video of them:
   seam flow, the colour fusion and the denoise continue over it.
 - The audio continues without a gap or a click. In our recording, the camera writes the sound packet after packet into the
   next file.
+- If the last frames of a file are missing, but the exposure table of the camera has them, the last frame that is there
+  repeats until the next file. Thus, the picture, the view and the sound of the next file keep their time.
 - `--start` and `--end` are times in the full recording. The camera trim applies to the start of the first file and to
   the end of the last file.
 - The metadata of the video (for example `creation_time`) is that of the first file.
 
 The CLI refuses a file that does not continue the file before it: a different camera, picture size or frame rate, or a first
-frame that is more than 1 s from the end of the file before. A TimeShift, a timelapse and a Bullet Time clip of more
+frame that is more than 1 s from the end of the file before. A longer time is only possible if the exposure table of the
+file before goes on to that frame. A TimeShift, a timelapse and a Bullet Time clip of more
 than one file are not supported, because we have no such recording. If you give only a part, the video has only that part,
 and the CLI shows the name of the next one. We tested this on one X5 recording with two files.
 

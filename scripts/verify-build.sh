@@ -80,6 +80,7 @@ for package in "$npm_main" "$npm_platform" $(find "$artifacts" -name '*.whl'); d
     *) files=$(tar -tzf "$package") ;;
   esac
   [[ $files == *LICENSE-THIRD-PARTY.txt* ]] || { echo "$package has no LICENSE-THIRD-PARTY.txt"; exit 1; }
+  [[ $files != *LICENSE-THIRD-PARTY-VIEWER* ]] || { echo "$package has the licences of the viewer"; exit 1; }
 done
 done_step
 

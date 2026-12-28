@@ -236,7 +236,7 @@ actual class Insta360File private constructor(file: CPointer<I360File>) : AutoCl
     actual companion object {
         // The C library has no GPU: the processor does the work for each value of gpu.
         @Throws(Exception::class)
-        actual suspend fun open(path: String, gpu: GpuMode): Insta360File = withContext(Dispatchers.IO) {
+        actual suspend fun open(path: String, gpu: GpuMode): Insta360File = createOnIo {
             checked { error ->
                 val out = alloc<CPointerVar<I360File>>()
                 val status = i360_open(path, out.ptr, error)

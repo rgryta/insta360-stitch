@@ -1,7 +1,5 @@
 package eu.gryta.insta360stitch
 
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.lang.ref.Cleaner
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executor
@@ -9,7 +7,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
 import kotlin.concurrent.write
-import kotlin.coroutines.cancellation.CancellationException
 
 /** Frees the native files that the caller did not close. One daemon thread for the library. */
 internal val cleaner: Cleaner = Cleaner.create()
@@ -50,17 +47,6 @@ internal class NativeHandle(
             release(value)
             value = 0
         }
-    }
-}
-
-/** Makes a native object off the calling thread. If the coroutine is cancelled, [make] continues to its end, and the new object is closed. */
-internal suspend fun <T : AutoCloseable> createOnIo(make: () -> T): T {
-    var made: T? = null
-    try {
-        return withContext(Dispatchers.IO) { make().also { made = it } }
-    } catch (e: CancellationException) {
-        made?.close()
-        throw e
     }
 }
 

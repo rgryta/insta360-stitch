@@ -60,7 +60,7 @@ val generateVersion = tasks.register("generateVersion") {
 // jar, of the classes.jar of the AAR and of each sources jar. The own folder: Android removes META-INF/NOTICE, and the
 // names do not collide with the files of other libraries in an app.
 val licenseResources = tasks.register<Sync>("licenseResources") {
-    from(repoRoot) { include("LICENSE-*", "NOTICE") }
+    from(repoRoot) { include("LICENSE-MIT", "LICENSE-APACHE", "LICENSE-THIRD-PARTY.txt", "NOTICE") }
     into(layout.buildDirectory.dir("generated/licenses/META-INF/insta360-stitch"))
 }
 tasks.withType<AbstractCopyTask>().matching { it.name.endsWith("SourcesJar") || it.name == "sourcesJar" }.configureEach {
@@ -256,7 +256,10 @@ mavenPublishing {
     coordinates("eu.gryta", "insta360-stitch", version.toString())
     pom {
         name.set("insta360-stitch")
-        description.set("Stitches Insta360 X5 photos and videos (Kotlin Multiplatform and Java)")
+        description.set(
+            "Stitches the photos and videos of the Insta360 X5, X4, X4 Air, X6, X3, ONE X2 and ONE X into " +
+                "equirectangular panoramas (Kotlin Multiplatform and Java)",
+        )
         inceptionYear.set("2026")
         url.set("https://github.com/rgryta/insta360-stitch")
         licenses {

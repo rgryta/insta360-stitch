@@ -15,6 +15,9 @@ use crate::input::*;
 use crate::sound::SoundPart;
 use crate::Result;
 
+/// The largest difference (s) between the ends of a recording and of its small copy.
+pub const LENGTH_TOLERANCE: f64 = 0.5;
+
 /// A stitched panorama.
 pub struct Picture {
     pub width: usize,
@@ -92,15 +95,30 @@ pub struct Video {
 
 impl Video {
     pub fn open(path: &Path) -> Result<Video> {
-        let parts = parts_of(path);
-        let (source, notes) = Source::open(&parts)?;
+        let mut parts = parts_of(path);
+        let mut without = None;
+        let (source, mut notes) = loop {
+            match Source::open(&parts) {
+                // The user asked only for the first file: the others are there as long as they fit.
+                Err(error) if parts.len() > 1 => without = parts.pop().zip(Some(error)),
+                opened => break opened?,
+            }
+        };
+        if let Some((part, error)) = without {
+            let name = part.file_name().unwrap_or_default().to_string_lossy();
+            notes.push(format!(
+                "The video has only the files before {name}: {error}"
+            ));
+        }
         let source = Rc::new(source);
         let end = source.time_of(source.rotations.len() - 1);
         // A small copy that is not of this recording, or that is damaged, is not necessary for the view.
         let small = small_copies_of(&parts)
             .and_then(|parts| Source::open(&parts).ok())
             .map(|(small, _)| small)
-            .filter(|small| (small.time_of(small.rotations.len() - 1) - end).abs() < 0.5);
+            .filter(|small| {
+                (small.time_of(small.rotations.len() - 1) - end).abs() < LENGTH_TOLERANCE
+            });
         let lenses = 2 * source.parts[0].probe.lens_size;
         Ok(Video {
             end,
@@ -163,7 +181,10 @@ impl Source {
             first: recording.first,
             fps,
         };
-        Ok((source, recording.notes))
+        let lengths = |part: &Part| different_lengths(&part.input, &part.probe);
+        let mut notes = recording.notes;
+        notes.extend(source.parts.iter().filter_map(lengths));
+        Ok((source, notes))
     }
 
     fn time_of(&self, n: usize) -> f64 {
@@ -198,14 +219,16 @@ pub struct Track {
     source: Rc<Source>,
     width: usize,
     seam_flow: bool,
+    /// The value of `-hwaccel` for ffmpeg.
+    pub hwaccel: Option<&'static str>,
     /// It starts with the first picture: it can use much memory of the GPU.
     stitcher: Option<VideoStitcher>,
 }
 
 /// What a decoder gives.
 pub struct Decode {
-    /// One for each file, in order.
-    pub commands: Vec<Command>,
+    /// One for each file, in order, with the number of its first frame.
+    pub commands: Vec<(Command, usize)>,
     /// The number of the first frame.
     pub first: usize,
     pub frame_bytes: usize,
@@ -213,10 +236,16 @@ pub struct Decode {
 
 impl Track {
     fn new(source: Rc<Source>, width: usize, seam_flow: bool) -> Self {
+        // The start of a hardware decoder takes longer than the decode of a small copy (measured: 0.4 s, not 0.16 s).
+        let hwaccel = match source.parts[0].probe.is_small_copy() {
+            true => None,
+            false => Some("auto"),
+        };
         Track {
             source,
             width,
             seam_flow,
+            hwaccel,
             stitcher: None,
         }
     }
@@ -263,12 +292,12 @@ impl Track {
 
     /// Decodes `count` frames from frame `first`, or to the end.
     pub fn decode(&mut self, first: usize, count: usize) -> Result<Decode> {
-        // The start of a hardware decoder takes longer than the decode of a small copy (measured: 0.4 s, not 0.16 s).
-        let hwaccel = match self.source.parts[0].probe.is_small_copy() {
-            true => None,
-            false => Some("auto"),
-        };
-        self.decode_with(first, count, hwaccel, &[])
+        self.decode_with(first, count, self.hwaccel, &[])
+    }
+
+    /// Decodes only frame `n`, without the hardware decoder.
+    pub fn decode_software(&mut self, n: usize) -> Result<Decode> {
+        self.decode_with(n, 1, None, &[])
     }
 
     /// Decodes only the last key frame at or before frame `n`: this is much faster than frame `n` itself. Without known
@@ -332,17 +361,14 @@ impl Track {
             ten_bit: false,
         };
         let (mut commands, lens) = (Vec::new(), self.lens_size());
+        let mut n = first;
         for (part, range) in self.ranges(first, count) {
             let probe = &part.probe;
             let band = band_offset(&source.stitcher.trailer, probe.lens_size, probe.lens_height)?;
-            commands.push(decoder_command(
-                &options,
-                probe,
-                lens,
-                band,
-                &part.input,
-                range,
-            ));
+            let shown = part.file_range(range);
+            let command = decoder_command(&options, probe, lens, band, &part.input, shown);
+            commands.push((command, n));
+            n += range.count;
         }
         Ok(Decode {
             commands,
@@ -407,6 +433,49 @@ mod tests {
     }
 
     #[test]
+    fn a_short_file_of_the_second_lens_gives_the_common_frames_and_a_note() {
+        use crate::trailer;
+        let has = |tool| Command::new(tool).arg("-version").output().is_ok();
+        if !has("ffmpeg") || !has("ffprobe") {
+            return trailer::skipped("INSTA360_EXPECT_FFMPEG", "no ffmpeg");
+        }
+        let folder = std::env::temp_dir().join(format!("i360-lenses-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let lens = |name: &str, frames: &str| {
+            let file = folder.join(name);
+            let status = Command::new("ffmpeg")
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+                .args(["testsrc=size=64x64:rate=30", "-frames:v", frames])
+                .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-f", "mp4"])
+                .arg(&file)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            file
+        };
+        let first = lens("VID_20260101_120000_00_001.insv", "30");
+        lens("VID_20260101_120000_10_001.insv", "15");
+        let mut bytes = std::fs::read(&first).unwrap();
+        let imu = trailer::imu_samples(3000, 1000, [-4096, 0, 0], 1_000_000);
+        bytes.extend(trailer::trailer(&[
+            trailer::record(0x300, &imu),
+            trailer::metadata(&[
+                trailer::field_bytes(5, trailer::OFFSET.as_bytes()),
+                trailer::field_varint(24, 2_000_000),
+            ]),
+        ]));
+        std::fs::write(&first, bytes).unwrap();
+        let video = Video::open(&first).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(video.end, 14.0 / 30.0);
+        let notes = video.notes.join("\n");
+        assert!(
+            notes.contains("30 frames") && notes.contains("15 frames"),
+            "{notes}"
+        );
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
     fn a_large_photo_gets_smaller_by_the_mean() {
         let rgb: Vec<u8> = (0..4 * 2 * 3).map(|i| i * 10).collect();
         let same = rgba(&rgb, 4, 2, 1);
@@ -416,5 +485,61 @@ mod tests {
         assert_eq!((half.width, half.height), (2, 1));
         // Red of the first pixel: the mean of 0, 30, 120 and 150.
         assert_eq!(half.data[..4], [75, 85, 95, 255]);
+    }
+
+    #[test]
+    fn the_last_frame_and_the_sound_of_a_part_stay_until_the_next_part() {
+        let has = |tool| Command::new(tool).arg("-version").output().is_ok();
+        if !has("ffmpeg") || !has("ffprobe") {
+            crate::trailer::skipped("INSTA360_EXPECT_FFMPEG", "no ffmpeg");
+            return;
+        }
+        use crate::trailer::{field_bytes, field_varint, imu_samples, metadata, record, trailer};
+        let folder = std::env::temp_dir().join(format!("i360-gap-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let time = |n: u64| 2_000_000 + n * 1_000_000 / 30;
+        // The first file has the frames 0 to 27 of 30, and its exposure table has all of them.
+        let files = [(1, 0, 28), (2, 30, 20)].map(|(number, first, count)| {
+            let video = folder.join("video.mp4");
+            let status = Command::new("ffmpeg")
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+                .arg(format!("color=size=256x256:rate=30,format=yuv420p,geq=lum=4*(N+{first}):cb=128:cr=128,setparams=range=pc,format=yuvj420p"))
+                .args(["-map", "0", "-map", "0", "-frames:v", &count.to_string()])
+                .args(["-c:v", "libx264", "-qp", "0", "-bf", "0", "-color_range", "pc"])
+                .arg(&video)
+                .status();
+            assert!(status.unwrap().success());
+            let mut bytes = std::fs::read(&video).unwrap();
+            let exposures = (0..60).flat_map(|n| [time(n).to_le_bytes(), 0.001f64.to_le_bytes()]);
+            bytes.extend(trailer(&[
+                record(0x300, &imu_samples(4000, 1000, [-4096, 0, 0], 1_000_000)),
+                record(0x400, &exposures.flatten().collect::<Vec<u8>>()),
+                metadata(&[
+                    field_bytes(5, crate::trailer::OFFSET.as_bytes()),
+                    field_varint(24, time(first)),
+                ]),
+            ]));
+            let file = folder.join(format!("VID_20260101_130000_00_00{number}.insv"));
+            std::fs::write(&file, bytes).unwrap();
+            file
+        });
+        let mut track = Video::open(&files[0]).unwrap().play;
+        assert_eq!(track.last(), 49);
+        for first in [0, 29, 40] {
+            let decode = track.decode(first, usize::MAX).unwrap();
+            let mut shown = Vec::new();
+            for (mut command, _) in decode.commands {
+                let pictures = command.output().unwrap().stdout;
+                let frames = pictures.chunks(decode.frame_bytes);
+                shown.extend(frames.map(|frame| (usize::from(frame[256 * 128 + 128]) + 2) / 4));
+            }
+            let want: Vec<usize> = (first..50)
+                .map(|n| if (28..30).contains(&n) { 27 } else { n })
+                .collect();
+            assert_eq!(shown, want);
+            let seconds: f64 = track.sound(first).iter().map(|part| part.seconds).sum();
+            assert!((seconds - (50 - first) as f64 / 30.0).abs() < 1e-9);
+        }
+        std::fs::remove_dir_all(folder).ok();
     }
 }

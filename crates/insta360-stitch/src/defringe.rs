@@ -639,8 +639,8 @@ mod tests {
             let [u, v] = colour::<S>(&before, &before, w, h);
             let [new_u, new_v] = colour::<S>(&before, &after, w, h);
             assert!(new_u < 0.6 * u, "{w}: {u} -> {new_u}");
-            // V has its own change: it does not go down with U.
-            assert!(new_v > v - 5.0, "{w}: {v} -> {new_v}");
+            // V has its own change: it goes up.
+            assert!((v + 3.0..v + 15.0).contains(&new_v), "{w}: {v} -> {new_v}");
         }
         check::<EightBits>(Defringer::new(1920, 960).unwrap(), 1);
         check::<EightBits>(Defringer::new(3840, 1920).unwrap(), 2);

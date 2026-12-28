@@ -6,7 +6,8 @@ use crate::error::{at_path, invalid, open_file, unsupported, Error, Result};
 use crate::mp4::{video_sample_times, MAX_SAMPLES};
 use crate::orientation::Stabilization;
 use crate::trailer::{
-    frame_times_us, read_imu_of_parts, read_trailer, uses_recorded_frame_times, Imu, Trailer,
+    frame_times_us, read_imu_of_parts, read_trailer, uses_exposure_table,
+    uses_recorded_frame_times, Imu, Trailer,
 };
 use crate::video::FrameRotation;
 use crate::Stitcher;
@@ -95,8 +96,11 @@ pub struct Recording {
     pub stitcher: Stitcher,
     /// The number of output frames of the whole recording.
     pub frame_count: usize,
-    /// The number of output frames of each file.
+    /// The number of output frames of each file, with those of `part_gaps`.
     pub part_frames: Vec<usize>,
+    /// The number of missing frames between the end of each file and the next file. The last frame of the file repeats for
+    /// this time.
+    pub part_gaps: Vec<usize>,
     /// `false`: the frame times in the files are not usable. Each frame of the files is then one output frame.
     pub file_times: bool,
     /// The first frame of the range.
@@ -143,11 +147,9 @@ impl Recording {
         }
         let mut notes = Vec::new();
 
-        // The times of all frames on the clock of the first part: a part starts one frame after the end of the part before.
+        // The times of the frames of each file.
         let mut same_times = Ok(());
-        let mut video_times = Some(Vec::new());
-        let mut part_frames = Vec::with_capacity(parts.len());
-        let mut before = 0usize;
+        let mut times = Some(Vec::with_capacity(parts.len()));
         for part in parts.iter_mut() {
             let times_of = |file: &mut R, stream| video_sample_times(file, stream).ok().flatten();
             let first = times_of(&mut part.file, 0);
@@ -156,33 +158,43 @@ impl Recording {
                 None => times_of(&mut part.file, 1),
             };
             same_times = same_times.and(lens_times_agree(first.as_deref(), second.as_deref()));
-            let times = first.and_then(|times| Some(times.get(..part.frame_count)?.to_vec()));
-            let frames = match times.as_ref().and_then(|times| times.last()) {
-                Some(&last) => ((last * fps).round() as usize).saturating_add(1),
-                None => part.frame_count,
-            };
-            video_times = video_times.zip(times).map(|(mut all, times)| {
-                all.extend(times.iter().map(|time| before as f64 / fps + time));
+            let first = first.and_then(|times| Some(times.get(..part.frame_count)?.to_vec()));
+            times = times.zip(first).map(|(mut all, times)| {
+                all.push(times);
                 all
             });
-            part_frames.push(frames);
-            before = before.saturating_add(frames);
         }
-        let file_frames = parts.iter().map(|part| part.frame_count).sum();
-        let planned = match &video_times {
-            Some(times) => same_times.and_then(|()| timeline(times, fps)),
-            None => Ok(None),
+        let planned = match &times {
+            Some(times) => same_times.and_then(|()| possible_times(times, fps)),
+            None => Ok(()),
         };
-        let file_times = planned.is_ok();
-        let timeline = planned.unwrap_or_else(|why| {
-            notes.push(format!(
-                "{why}. Each frame of the recording is one output frame"
-            ));
-            video_times = None;
-            part_frames = parts.iter().map(|part| part.frame_count).collect();
-            None
+        let mut joined = join_parts(parts, times.as_deref().filter(|_| planned.is_ok()), fps)?;
+        let planned = planned.and_then(|()| match &joined.video_times {
+            Some(times) => timeline(times, fps),
+            None => Ok(None),
         });
+        let file_times = planned.is_ok();
+        let timeline = match planned {
+            Ok(timeline) => timeline,
+            Err(why) => {
+                notes.push(format!(
+                    "{why}. Each frame of the recording is one output frame"
+                ));
+                joined = join_parts(parts, None, fps)?;
+                None
+            }
+        };
+        let Joined {
+            trailer,
+            video_times,
+            entries,
+            part_frames,
+            part_gaps,
+        } = joined;
+        stitcher.trailer = trailer;
+        let trailer = &stitcher.trailer;
         let timeline = timeline.as_deref();
+        let file_frames = entries.len();
         let frame_count = timeline.map_or(file_frames, <[usize]>::len);
         if timeline.is_some() {
             notes.push(format!(
@@ -190,26 +202,17 @@ impl Recording {
             ));
         }
 
-        let mut before = parts[0].frame_count;
-        for part in &parts[1..] {
-            let joined = stitcher.trailer.join_next_part(&part.trailer, before, fps);
-            let cannot = |why: &dyn std::fmt::Display| format!("cannot join {}: {why}", part.name);
-            joined.map_err(|error| match &error {
-                Error::Unsupported(_) => Error::Unsupported(cannot(&error)),
-                _ => Error::InvalidArgument(cannot(&error)),
-            })?;
-            before += part.frame_count;
-        }
-        let trailer = &stitcher.trailer;
-
-        // The camera data has one entry for each frame of the file, or also entries of missing frames.
-        let all_frames = timeline
-            .zip(video_times.as_deref())
-            .and_then(|(timeline, times)| timeline_of_all_frames(trailer, times, timeline, fps));
-        let (camera_frames, camera_timeline) = match &all_frames {
-            Some((count, entries)) => (*count, Some(entries.as_slice())),
-            None => (file_frames, timeline),
+        // The camera data has one entry for each frame of the files, or also entries of missing frames.
+        let one_for_each = entries.iter().enumerate().all(|(n, &entry)| n == entry);
+        let camera_frames = match entries.iter().max() {
+            Some(&last) if !one_for_each => usable_entries(trailer, last + 1, frame_count),
+            _ => file_frames,
         };
+        let camera_timeline: Option<Vec<usize>> = match timeline {
+            Some(timeline) => Some(timeline.iter().map(|&frame| entries[frame]).collect()),
+            None => (!one_for_each).then(|| entries.clone()),
+        };
+        let camera_timeline = camera_timeline.as_deref();
 
         let trim_ms = if options.camera_trim {
             trailer.trim_ms
@@ -270,7 +273,7 @@ impl Recording {
         drop(levels);
 
         // The cut fills only the ends that have no time.
-        let trimmed = (start, end) != asked;
+        let trimmed = (start.is_some(), end.is_some()) != (asked.0.is_some(), asked.1.is_some());
         let time = |frame: usize| frame as f64 / fps;
         let start = start.or(cut.map(|cut| time(cut.0)));
         let end = end.or(cut.map(|cut| time(cut.1)));
@@ -281,7 +284,15 @@ impl Recording {
                 }
                 error => error,
             })?;
-        if let Some(timeline) = timeline {
+        // The last frame of a file also stays when the range starts in the gap after it.
+        let ends_a_file = |frame: usize| {
+            let mut before = 0;
+            parts.iter().any(|part| {
+                before += part.frame_count;
+                before == frame + 1
+            })
+        };
+        if let Some(timeline) = timeline.filter(|timeline| !ends_a_file(timeline[first])) {
             start_after_gap(&mut rotations, timeline, first);
         }
         let rotations = rotations_of_range(rotations, (first, count));
@@ -316,8 +327,9 @@ impl Recording {
             }
         }
         // A TimeShift or timelapse has its own capture time for each frame, thus a step in the video is normal there.
-        if mode != Stabilization::Off && trailer.frame_times.is_none() && all_frames.is_none() {
-            let camera_times = frame_times_us(trailer, file_frames, fps);
+        if mode != Stabilization::Off && trailer.frame_times.is_none() {
+            let camera_times = frame_times_us(trailer, camera_frames, fps);
+            let camera_times = on_timeline(camera_times, Some(&entries));
             let end = first + count;
             let end = timeline.map_or(end, |timeline| timeline[end - 1] + 1);
             if let Some(frame) = video_times
@@ -331,6 +343,7 @@ impl Recording {
             stitcher,
             frame_count,
             part_frames,
+            part_gaps,
             file_times,
             first,
             rotations,
@@ -339,6 +352,85 @@ impl Recording {
             notes,
         })
     }
+}
+
+/// The files of a recording as one.
+struct Joined {
+    trailer: Trailer,
+    /// The time (s) of each frame of the files. `None`: each frame of the files is one output frame.
+    video_times: Option<Vec<f64>>,
+    /// The entry of the camera data for each frame of the files. Entry 0 is that of the first frame.
+    entries: Vec<usize>,
+    part_frames: Vec<usize>,
+    part_gaps: Vec<usize>,
+}
+
+/// Joins the camera data of the files and puts their frames on one clock. A file starts one frame after the end of the
+/// file before, or later: at its place in the exposure table, when the table has frames that the file before does not
+/// have. `times`: the times of the frames of each file (s).
+fn join_parts<R>(
+    parts: &[RecordingPart<R>],
+    times: Option<&[Vec<f64>]>,
+    fps: f64,
+) -> Result<Joined> {
+    let mut trailer = parts[0].trailer.clone();
+    let mut video_times = times.map(|_| Vec::new());
+    let mut entries = Vec::new();
+    let (mut part_frames, mut part_gaps) = (Vec::<usize>::new(), Vec::new());
+    // The number of entries to the end of the file before.
+    let mut end = 0usize;
+    for (n, part) in parts.iter().enumerate() {
+        let mut start = end;
+        if n > 0 {
+            // A table that has the frames of the files, but ends before `end`, shows that a time in the files is wrong.
+            let has = |count| uses_exposure_table(&trailer, count);
+            let before = match has(entries.len()) && !has(end) {
+                true => entries.len(),
+                false => end,
+            };
+            // The join drops the table when the next file has none.
+            let place = trailer.exposures_before(&part.trailer);
+            let joined = trailer.join_next_part(&part.trailer, before, fps);
+            let cannot = |why: &dyn std::fmt::Display| format!("cannot join {}: {why}", part.name);
+            joined.map_err(|error| match &error {
+                Error::Unsupported(_) => Error::Unsupported(cannot(&error)),
+                _ => Error::InvalidArgument(cannot(&error)),
+            })?;
+            let joined_place = trailer.exposures_before(&part.trailer);
+            start = joined_place.or(place).unwrap_or(end);
+            if times.is_some() {
+                part_gaps[n - 1] = start.saturating_sub(end);
+                part_frames[n - 1] += part_gaps[n - 1];
+            }
+        }
+        let times = times.map(|times| times[n].as_slice());
+        let frames = times.map_or(part.frame_count, |times| place_after(times, fps));
+        let own = times.and_then(|times| entries_of_frames(&part.trailer, times, fps));
+        end = match &own {
+            Some(own) => start + own.last().map_or(0, |last| last + 1),
+            None => start + frames,
+        };
+        let own = own.unwrap_or_else(|| (0..part.frame_count).collect());
+        entries.extend(own.iter().map(|entry| start + entry));
+        let before: usize = part_frames.iter().sum();
+        if let (Some(all), Some(times)) = (&mut video_times, times) {
+            all.extend(times.iter().map(|time| before as f64 / fps + time));
+        }
+        part_frames.push(frames);
+        part_gaps.push(0);
+    }
+    // Without a table for all the frames, the frame rate gives the times: the entries are then the places of the frames.
+    let count = entries.iter().max().map_or(0, |last| last + 1);
+    if let (false, Some(times)) = (uses_exposure_table(&trailer, count), &video_times) {
+        entries = entries_of_frames(&trailer, times, fps).unwrap_or(entries);
+    }
+    Ok(Joined {
+        trailer,
+        video_times,
+        entries,
+        part_frames,
+        part_gaps,
+    })
 }
 
 /// The requested stabilization, else the default of Insta360 Studio: follow for a TimeShift recording, else lock.
@@ -374,6 +466,26 @@ fn stabilize<T>(
     }
 }
 
+/// The number of output frames to the end of the last frame of a file. `video_s`: the times of its frames (s).
+fn place_after(video_s: &[f64], fps: f64) -> usize {
+    (video_s.last()).map_or(0, |&last| ((last * fps).round() as usize).saturating_add(1))
+}
+
+/// Refuses a wrong time in the files: it would give an output without end. `Recording` then does not use the times.
+fn possible_times(files: &[impl AsRef<[f64]>], fps: f64) -> std::result::Result<(), String> {
+    let files = files.iter().map(AsRef::as_ref);
+    let frames: usize = files.clone().map(<[f64]>::len).sum();
+    let count = files.fold(0usize, |all, times| {
+        all.saturating_add(place_after(times, fps))
+    });
+    match count > 10 * frames {
+        true => Err(format!(
+            "the recording has {frames} frames in the time of {count}: its frame times are not usable"
+        )),
+        false => Ok(()),
+    }
+}
+
 /// The frame of the file that ffmpeg shows in each output frame. Output frame n is at the time n / `fps`: a frame that
 /// the camera did not write repeats the frame before it. `video_s`: the times of the frames of the file (s). `None` if
 /// each frame of the file is one output frame.
@@ -382,14 +494,8 @@ fn timeline(video_s: &[f64], fps: f64) -> std::result::Result<Option<Vec<usize>>
     if video_s.iter().enumerate().all(|(n, &t)| place(t) == n) {
         return Ok(None);
     }
-    let count = video_s.last().map_or(0, |&t| place(t).saturating_add(1));
-    // A wrong time in the file would give an output without end. `Recording` then does not use the times.
-    if count > 10 * video_s.len() {
-        return Err(format!(
-            "the recording has {} frames in the time of {count}: its frame times are not usable",
-            video_s.len()
-        ));
-    }
+    possible_times(&[video_s], fps)?;
+    let count = place_after(video_s, fps);
     let mut frame = 0;
     let shown = (0..count).map(|n| {
         while video_s.get(frame + 1).is_some_and(|&t| place(t) <= n) {
@@ -445,7 +551,7 @@ fn frames_without_motion(
         .collect()
 }
 
-/// The value of each output frame, from the entries of the camera data (see `timeline` and `timeline_of_all_frames`).
+/// The value of each output frame, from the entries of the camera data (see `timeline` and `entries_of_frames`).
 fn on_timeline<T: Clone>(values: Vec<T>, timeline: Option<&[usize]>) -> Vec<T> {
     match timeline {
         Some(timeline) if !values.is_empty() => {
@@ -455,26 +561,28 @@ fn on_timeline<T: Clone>(values: Vec<T>, timeline: Option<&[usize]>) -> Vec<T> {
     }
 }
 
-/// The number of entries of the camera data, and the entry for each output frame, when the camera data also has frames that
-/// are not in the video (all or some of them, see `timeline`). `None` if the entries fit the frames of the file, or if
-/// they do not fit at all.
-fn timeline_of_all_frames(
-    trailer: &Trailer,
-    video_s: &[f64],
-    timeline: &[usize],
-    fps: f64,
-) -> Option<(usize, Vec<usize>)> {
+/// The largest number of entries of the camera data up to `most` that have their times from the same source as `least`
+/// entries: a recorded table, or the frame rate.
+fn usable_entries(trailer: &Trailer, least: usize, most: usize) -> usize {
+    let recorded = |count: usize| uses_recorded_frame_times(trailer, count);
+    let counts: Vec<usize> = (least..=most.max(least)).collect();
+    let usable = counts.partition_point(|&count| recorded(count) == recorded(least));
+    counts[usable - 1]
+}
+
+/// The entry of the camera data for each frame of a file. The camera data can also have frames that are not in the video
+/// (all or some of them, see `timeline`). `None` if the entries do not fit the frames. `video_s`: the times of the
+/// frames (s).
+fn entries_of_frames(trailer: &Trailer, video_s: &[f64], fps: f64) -> Option<Vec<usize>> {
     let frames = video_s.len();
     let fits = |times: &[f64]| first_unmatched_frame(video_s, times, fps, frames).is_none();
+    let no_gap = (video_s.iter().enumerate()).all(|(n, &t)| (t * fps).round() as usize == n);
     // A TimeShift or timelapse has one time for each frame of the file.
-    if trailer.frame_times.is_some() || fits(&frame_times_us(trailer, frames, fps)) {
-        return None;
+    if no_gap || trailer.frame_times.is_some() || fits(&frame_times_us(trailer, frames, fps)) {
+        return Some((0..frames).collect());
     }
     // The table can have fewer entries than there are output frames.
-    let recorded = |count: usize| uses_recorded_frame_times(trailer, count);
-    let counts: Vec<usize> = (frames..=timeline.len().max(frames)).collect();
-    let more = counts.partition_point(|&count| recorded(count) == recorded(frames));
-    let count = counts[more - 1];
+    let count = usable_entries(trailer, frames, place_after(video_s, fps));
     let times = frame_times_us(trailer, count, fps);
     // From the entry of one frame, the entry of the next frame is the one with the nearest time step.
     let mut entries = vec![0];
@@ -485,12 +593,7 @@ fn timeline_of_all_frames(
         entries.push(last + times[last..].windows(2).take_while(nearer).count());
     }
     let of_file: Vec<f64> = entries.iter().map(|&entry| times[entry]).collect();
-    fits(&of_file).then(|| {
-        (
-            count,
-            timeline.iter().map(|&frame| entries[frame]).collect(),
-        )
-    })
+    fits(&of_file).then_some(entries)
 }
 
 /// The first frame before `end` where the step from the frame before it in the video (`video_s`, s) and in the camera
@@ -522,6 +625,9 @@ pub fn frame_range(
     start: Option<f64>,
     end: Option<f64>,
 ) -> Result<(usize, usize)> {
+    if start.into_iter().chain(end).any(f64::is_nan) {
+        return invalid("a time of the range is not a number");
+    }
     let first = start.map_or(0.0, |start| {
         ((start - RANGE_TOLERANCE) * fps).ceil().max(0.0)
     }) as usize;
@@ -628,6 +734,14 @@ mod tests {
         assert_eq!(frame_range(24.0, 80, Some(1.0), None).unwrap(), (24, 56));
         assert!(frame_range(24.0, 80, Some(10.0), None).is_err());
         assert!(frame_range(24.0, 80, Some(2.0), Some(1.0)).is_err());
+        for (start, end) in [(Some(f64::NAN), None), (None, Some(f64::NAN))] {
+            let refused = frame_range(24.0, 80, start, end);
+            assert!(matches!(refused, Err(Error::InvalidArgument(_))));
+        }
+        assert_eq!(
+            frame_range(24.0, 80, None, Some(f64::INFINITY)).unwrap(),
+            (0, 80)
+        );
         // A frame a little before the start time (within 1 ms) is in the range.
         assert_eq!(
             frame_range(24.0, 80, Some(1.0004), Some(1.0)).unwrap(),

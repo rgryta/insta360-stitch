@@ -733,7 +733,8 @@ def test_a_recording_joins_its_parts_and_refuses_wrong_files_and_options(tmp_pat
             Recording(parts, 10)
     with pytest.raises(UnsupportedError, match="synthetic_video.yuv"):
         Recording([(VIDEO.with_suffix(".yuv"), 3)], 10)
-    for parts, options in (([], {}), ([first], {"stabilization": "on"}), ([first], {"bullet_time_view": True})):
+    wrong = ({"stabilization": "on"}, {"bullet_time_view": True}, {"start": float("nan")}, {"end": float("nan")})
+    for parts, options in (([], {}), *(([first], options) for options in wrong)):
         with pytest.raises(ValueError):
             Recording(parts, 10, **options)
     for options in ({"seam_mix": True}, {"width": 126}, {"gpu": "on"}):
