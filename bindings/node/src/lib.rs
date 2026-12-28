@@ -966,7 +966,7 @@ pub struct Recording {
     /// The number of output frames of the whole recording.
     #[napi(readonly)]
     pub frame_count: u32,
-    /// The number of output frames of each file.
+    /// The number of output frames of each file. If a file has fewer frames, repeat its last frame.
     #[napi(readonly)]
     pub part_frames: Vec<u32>,
     /// Is `false` if the frame times in the files are not usable. Each frame of the files is then one output frame: do

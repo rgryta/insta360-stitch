@@ -69,7 +69,8 @@ full range. The packages for Node.js, Python, Kotlin and Java have it too.
 recording (`RecordingPart::open`), the frame rate and the options (`RecordingOptions`). The parts of a split recording become
 one recording. The result has the `stitcher`, the range of output frames that Insta360 Studio keeps (`first`), and the
 rotation of each frame of that range (`rotations`). Output frame n is at the time n / fps. When the camera did not write
-a frame, show the frame before it again: the filter `fps` of ffmpeg does this. If `file_times` is `false`, the
+a frame, show the frame before it again: the filter `fps` of ffmpeg does this, but not at the end of a file (see
+[Video](#video) for the filter). If `file_times` is `false`, the
 frame times of the files are not usable: use each frame of the files as one output frame. `notes` has the messages for
 the user. The packages for Node.js, Python, Kotlin and Java have it too.
 
@@ -703,6 +704,8 @@ Get the size, the frame rate and the number of frames of the lens streams from f
 - **More than one file.** The camera splits a long recording. Give all the files to one `Recording`, and decode them one
   after the other: `part_frames` (`partFrames` in Node.js and Kotlin) has the number of output frames of each file.
   Cut each file to that number with the filter `trim`: ffmpeg can give one frame more.
+  A file can have fewer frames, because its last frames are missing: repeat its last frame. In ffmpeg, put
+  `tpad=stop=-1:stop_mode=clone` before the filter `trim`.
 - **One file for each lens** (X3, ONE X2, ONE X). Give the `_10_` file as the second lens. In ffmpeg, lens 0 is `0:v:0`
   of the `_00_` file and lens 1 is `0:v:0` of the `_10_` file.
 - **A small copy (.lrv).** It has one stream with the two lenses side by side, lens 0 on the left: use the filter `crop`

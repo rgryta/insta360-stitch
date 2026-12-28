@@ -1080,10 +1080,10 @@ fn joined_probe(parts: &[Part]) -> Probe {
 /// Writes the list of the parts for the ffmpeg input `concat`, which gives their audio as one stream. The camera writes
 /// the sound packet after packet into the next file: in our recording, the sound of the first file is 31 ms longer than
 /// its picture. Thus, the sound of a part starts at the end of the sound before it, and only a larger difference from the
-/// picture (lost sound) makes a gap.
+/// picture (lost sound) makes a gap. When the file before also lost its last frames, a hole in the sound is lost sound.
 fn write_audio_list(ffprobe: &str, parts: &[Part], list: &Path) -> Result<()> {
     let mut text = String::from("ffconcat version 1.0\n");
-    let (mut before, mut sound_end) = (0, None::<f64>);
+    let (mut before, mut sound_end, mut hole) = (0, None::<f64>, 0.1);
     // The time of the start of each file on the clock of the first.
     let mut starts = Vec::new();
     for part in parts {
@@ -1091,13 +1091,14 @@ fn write_audio_list(ffprobe: &str, parts: &[Part], list: &Path) -> Result<()> {
         let mut start = picture - part.probe.start_s;
         if let Some((from, seconds)) = audio_span(ffprobe, &part.input)? {
             start = match sound_end {
-                Some(end) if (start + from - end).abs() < 0.1 => end - from,
+                Some(end) if (-0.1..hole).contains(&(start + from - end)) => end - from,
                 _ => start,
             };
             sound_end = Some(start + from + seconds);
         }
         starts.push(start);
         before += part.frames;
+        hole = if part.gap > 0 { 0.0 } else { 0.1 };
     }
     starts.push(before as f64 / parts[0].probe.fps);
     for (part, start) in parts.iter().zip(starts.windows(2)) {
@@ -2031,7 +2032,7 @@ fn video(
                     lens_size,
                     band,
                     &part.input,
-                    range,
+                    part.file_range(range),
                 );
                 decoders.push((command, range.count * frames.input_frame_bytes()));
             }

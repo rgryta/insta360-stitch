@@ -796,7 +796,7 @@ struct Recording {
     /// The number of output frames of the whole recording.
     #[pyo3(get)]
     frame_count: usize,
-    /// The number of output frames of each file.
+    /// The number of output frames of each file. If a file has fewer frames, repeat its last frame.
     #[pyo3(get)]
     part_frames: Vec<usize>,
     /// Is ``False`` if the frame times in the files are not usable. Each frame of the files is then one output frame.

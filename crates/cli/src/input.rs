@@ -63,14 +63,16 @@ pub fn open_recording(
         parts.push(Part {
             input: input.clone(),
             frames: probe.frame_count,
+            gap: 0,
             probe,
         });
     }
     same_pictures(&parts)?;
     let recording = Recording::open(&mut files, parts[0].probe.fps, options)
         .map_err(|error| recording_error(&error))?;
-    for (part, &frames) in parts.iter_mut().zip(&recording.part_frames) {
-        part.frames = frames;
+    let frames = recording.part_frames.iter().zip(&recording.part_gaps);
+    for (part, (&frames, &gap)) in parts.iter_mut().zip(frames) {
+        (part.frames, part.gap) = (frames, gap);
         part.probe.wrong_times = !recording.file_times;
     }
     Ok((parts, recording))
@@ -126,6 +128,22 @@ pub struct Part {
     pub probe: Probe,
     /// The number of output frames.
     pub frames: usize,
+    /// How many of them are after the last frame of the file (see `Recording::part_gaps`).
+    pub gap: usize,
+}
+
+impl Part {
+    /// The frames of the file for the output frames `range` of this part. In the gap, the last frame of the file repeats.
+    pub fn file_range(&self, range: FrameRange) -> FrameRange {
+        let end = self.frames - self.gap;
+        let first = range.first.min(end - 1);
+        let count = range.count.min(end - first);
+        FrameRange {
+            first,
+            count,
+            repeat_last: range.count - count,
+        }
+    }
 }
 
 /// Refuses parts that do not have the pictures of the first part.
@@ -175,7 +193,7 @@ pub fn next_part_of(input: &Path) -> Option<PathBuf> {
 pub struct FrameRange {
     pub first: usize,
     pub count: usize,
-    /// The copies of the last frame after it (see `studio_frame_count`).
+    /// The copies of the last frame after it (see `studio_frame_count` and `Part::file_range`).
     pub repeat_last: usize,
 }
 
@@ -505,6 +523,14 @@ pub fn decoder_command(
         };
         format!("[{lens0}]{clock}[l0];[{lens1}]{clock}[l1];[l0][l1]")
     };
+    // trim: one lens stream can have a frame more.
+    let repeat = match range.repeat_last {
+        0 => String::new(),
+        n => format!(
+            "trim=end_frame={},tpad=stop={n}:stop_mode=clone,",
+            range.count
+        ),
+    };
     let mut command = program(options.ffmpeg);
     command.args(["-v", "error", "-nostdin"]);
     // One filter thread is sufficient for vstack and the format change.
@@ -534,11 +560,11 @@ pub fn decoder_command(
     }
     command
         .arg("-filter_complex")
-        .arg(format!("{lenses}vstack=inputs=2,{scale}{last}[v]"))
+        .arg(format!("{lenses}vstack=inputs=2,{repeat}{scale}{last}[v]"))
         // passthrough: after the clock, no frame is dropped or repeated.
         .args(["-map", "[v]", "-fps_mode", "passthrough"])
         // The decoder stops by itself after the last frame of the range. Else it writes errors to a closed pipe.
-        .args(["-frames:v", &range.count.to_string()]);
+        .args(["-frames:v", &(range.count + range.repeat_last).to_string()]);
     command.args(["-f", "rawvideo", "-pix_fmt", format, "pipe:1"]);
     command
 }

@@ -80,7 +80,7 @@ expect class Recording : AutoCloseable {
     /** The number of output frames of the whole recording. */
     val frameCount: Int
 
-    /** The number of output frames of each file. */
+    /** The number of output frames of each file. If a file has fewer frames, repeat its last frame. */
     val partFrames: List<Int>
 
     /**
