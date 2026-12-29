@@ -533,29 +533,39 @@ A phone has no ffmpeg: decode the frames with `MediaExtractor` and `MediaCodec`.
 - **Number of frames.** `RecordingPart` needs that of the file: `METADATA_KEY_VIDEO_FRAME_COUNT` of
   `MediaMetadataRetriever`. Do not calculate it from the duration.
 - **Frame rate.** Android can round it to a whole number: 30 is 30000/1001 in most files of the cameras.
+- **Decoders.** Use one `MediaExtractor` and one `MediaCodec` for each track, and open the file once for each extractor: two
+  extractors on one file descriptor change the read position of each other. The default decoder of a phone can be too small
+  for a lens stream of an 8K video (3840 x 3840). Select one with `isSizeSupported` of its `VideoCapabilities`.
 - **Which frame.** Frame n of the range is at the time (`recording.first` + n) / fps. Seek to the key frame before this time
   (`SEEK_TO_PREVIOUS_SYNC`), and decode to the last picture that is not later than this time plus half a frame.
 - **Lenses.** In a `.insv` file with two video tracks, lens 0 is the second one. In a `.lrv` file, lens 0 is the left half of the
   picture: the `lensSize` is then half the width, with `smallCopy = true`.
 - **Pixels.** An `Image` of `MediaCodec` has rows with padding, and often U and V in turns. The stitcher needs the planes
-  without a gap. This function gives the frame of a small copy:
+  without a gap. This function fills `frame` with one input frame of 8 bits:
 
 ```kotlin
-fun lensFrame(image: Image, lensSize: Int): ByteArray {
-    val frame = ByteArray(3 * lensSize * lensSize)
+/** `images`: the pictures of the two tracks, lens 0 first, or the one picture of a small copy. */
+fun lensFrame(images: List<Image>, lensSize: Int, frame: ByteArray) {
     var at = 0
-    image.planes.forEachIndexed { i, plane -> // Y, U, V
+    for (i in 0..2) { // Y, U, V
         val size = if (i == 0) lensSize else lensSize / 2
-        val pixels = plane.buffer
-        for (lens in 0..1) for (y in 0 until size) {
-            val row = y * plane.rowStride + lens * size * plane.pixelStride
-            for (x in 0 until size) frame[at++] = pixels.get(row + x * plane.pixelStride)
+        for (lens in 0..1) {
+            val plane = images[lens % images.size].planes[i]
+            val pixels = plane.buffer
+            val left = if (images.size == 1) lens * size * plane.pixelStride else 0
+            for (y in 0 until size) {
+                val row = y * plane.rowStride + left
+                for (x in 0 until size) frame[at++] = pixels.get(row + x * plane.pixelStride)
+            }
         }
     }
-    return frame
 }
 ```
 
+- **Range.** The stitcher needs full range. When `KEY_COLOR_RANGE` in the output format of the decoder is
+  `COLOR_RANGE_LIMITED` (X6), change each sample, else the picture has too little contrast: Y to `(y - 16) * 255 / 219`, U and V
+  to `(c - 128) * 255 / 224 + 128`, not less than 0 and not more than 255. With 10 bits: `(y - 64) * 1023 / 876` and
+  `(c - 512) * 1023 / 896 + 512`, from 0 to 1023.
 - **10 bits.** `MediaCodec` gives P010, which has the value in the upper 10 bits. Shift each sample 6 bits to the right for
   `tenBits = true`.
 - **Output.** A stitched frame has the planes Y, U and V in full range, with the colours of BT.709. For a view in 360 degrees,
@@ -644,8 +654,16 @@ gives the frame that you pushed. The input does not change. For frames with 10 b
 Defringer(7680, 3840).use { defringer -> for (frame in frames) encode(defringer.apply(frame)) }
 ```
 
-The jar needs Java 21 or later. The Android library needs Android 16 (API level 36) or later. Its native libraries
-are for arm64-v8a and x86_64, aligned to 16 KB pages.
+The jar needs Java 21 or later. The Android library needs Android 16 (API level 36) or later: set `minSdk` to 36, and
+`compileSdk` to 36 or later (37 or later for version 0.0.5 and before). Its native libraries are for arm64-v8a and x86_64,
+aligned to 16 KB pages.
+
+The library needs Kotlin 2.3 or later in your project. The Android Gradle plugin 9 contains a Kotlin compiler, which can be
+older (that of version 9.5 is 2.2.10). For a newer one, put this at the start of the `build.gradle.kts` of the project:
+
+```kotlin
+buildscript { dependencies { classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:2.4.21") } }
+```
 
 ## Java
 
@@ -743,7 +761,19 @@ ffmpeg -v error -i VID_20260101_100000_00_001.insv -filter_complex "
 
 The last frame of a file can be shorter than half a frame. Without `eof_action=pass`, ffmpeg drops it.
 
-Get the size, the frame rate and the number of frames of the lens streams from ffprobe (`width`, `r_frame_rate` and
+This command makes a video from the stitched frames, with the sound of the recording. `START` is `first` / fps and
+`LENGTH` is `count` / fps, in seconds. Without the four colour options, a player shows the video with too much contrast:
+
+```sh
+ffmpeg -v error -f rawvideo -pix_fmt yuv420p -color_range pc -colorspace bt709 -color_primaries bt709 -color_trc bt709 \
+  -s 7680x3840 -framerate 30000/1001 -i pipe:0 -ss START -t LENGTH -i VID_20260101_100000_00_001.insv \
+  -map 0:v -map "1:a?" -c:v libx264 -crf 20 -c:a copy video.mp4
+```
+
+For frames with 10 bits, use `yuv420p10le` and an encoder that has 10 bits, for example `libx265`. Then add the 360-degree
+metadata (`addSphericalMetadata`, `add_spherical_metadata` in Python, `write_spherical_mp4_file` in Rust).
+
+The two commands need ffmpeg 5.1 or later. Get the size, the frame rate and the number of frames of the lens streams from ffprobe (`width`, `r_frame_rate` and
 `nb_frames`). Other files:
 
 - **More than one file.** The camera splits a long recording. Give all the files to one `Recording`, and decode them one
@@ -812,6 +842,24 @@ each call holds its own copy.
 
 The stitch uses all processor cores. To use fewer cores, set the `RAYON_NUM_THREADS` environment
 variable before the process starts (the CLI has `--threads`).
+
+## 360-degree photos for other programs
+
+A stitched photo is only pixels. Other programs show a JPEG of it as a flat picture, until the file has an XMP packet that
+tells that it is a panorama. The CLI writes this packet, and it copies the EXIF data (capture time and GPS). With the
+packages, your program does it. This is the packet, here for a photo of 11904 x 5952:
+
+```xml
+<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:GPano="http://ns.google.com/photos/1.0/panorama/"
+ GPano:ProjectionType="equirectangular" GPano:UsePanoramaViewer="True"
+ GPano:FullPanoWidthPixels="11904" GPano:FullPanoHeightPixels="5952"
+ GPano:CroppedAreaImageWidthPixels="11904" GPano:CroppedAreaImageHeightPixels="5952"
+ GPano:CroppedAreaLeftPixels="0" GPano:CroppedAreaTopPixels="0"/></rdf:RDF></x:xmpmeta>
+```
+
+With sharp (0.34.3 or later): `.withXmp(packet)` before `.toFile`. With Pillow (11 or later): `save("out.jpg", xmp=packet.encode(),
+exif=image.getexif())`, where `image` is the source as `Image.open` gave it.
 
 ## Photo stitch on the GPU
 
@@ -885,7 +933,8 @@ Each API has three types of error, and an internal error:
 
 - **Unsupported**: The library cannot stitch the file, because of the camera, the lens accessory
   or the trailer layout. A retry will not help. Show the preview from the camera instead.
-- **I/O**: A read operation failed, or it gave fewer bytes than necessary. A retry can help.
+- **I/O**: A read operation failed, or it gave fewer bytes than necessary. A retry can help. A video stitcher or a denoiser
+  also gives this error when its GPU stops: then make a new one, because each later frame gives the error again.
 - **Invalid argument**: The calling code gave a wrong value, for example a buffer of the wrong size
   or a band outside the photo. Correct the calling code.
 - **Internal error**: A bug in the library. Report it as an issue. Node.js: the message starts with `internal error:`.
@@ -928,6 +977,6 @@ Then the library gives "unsupported", because it cannot find the trailer.
 Before each release, the release workflow tests the CLI, the Node.js package, the Python package and the
 Kotlin and Java library on each platform in the table: the jar on each desktop platform, the Android library in an
 Android 16 emulator, and the iOS library in the iOS simulator. The Python wheels are `abi3` wheels for Python 3.11 and
-later, and separate wheels for the free-threaded Python 3.14t. There is no source package on PyPI. The release builds for Linux use glibc 2.17. Thus, they also run on older
-distributions, for example Debian. For a different platform, build the package from the source
+later, and separate wheels for the free-threaded Python 3.14t. There is no source package on PyPI. The release builds of the CLI and of the packages for Linux use glibc 2.17. Thus, they also run on older
+distributions, for example Debian. The [viewer](viewer.md) needs a later one. For a different platform, build the package from the source
 code. You need a Rust toolchain for this.

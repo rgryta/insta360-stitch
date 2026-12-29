@@ -58,9 +58,9 @@ Studio export on all measured frames (level within 0.01 degree).
 On the 70 s clip, the rotation is less than 0.03 degree, except 0.12 degree at the first measured
 frame. On a 15 s clip with fast turns (up to 390 degrees per second), all measured frames are within
 0.06 degree of Studio. On a clip of 37 s, single frames are up to 0.2 degree from Studio. Some recordings tell a time to cut at the start and at the end (the camera trim, ExtraMetadata fields 154
-and 155, for example 3 s at each end: 89 frames at 29.97 fps). Studio removes these frames by default. The library
-keeps all frames and gives the trim in `Trailer::trim_ms`. The CLI removes them by default (see
-[CLI](cli.md#time-range)); `--no-camera-trim` keeps all frames.
+and 155, for example 3 s at each end: 89 frames at 29.97 fps). Studio removes these frames by default. `Recording`
+and the CLI also remove them by default (see [CLI](cli.md#time-range)); `camera_trim: false` and `--no-camera-trim` keep all
+frames. `Trailer::trim_ms` has the trim.
 
 Other tests also use clips at 25 fps (see [CLI](cli.md#denoise)).
 

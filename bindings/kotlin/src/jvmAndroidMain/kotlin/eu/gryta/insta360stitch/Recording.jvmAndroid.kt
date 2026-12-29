@@ -78,7 +78,8 @@ actual class Recording private constructor(value: Long) : AutoCloseable {
                     )
                 }
             } finally {
-                Reference.reachabilityFence(parts) // See RecordingPart.openFiles.
+                // See RecordingPart.openFiles. Not only `parts`: R8 removes a field that nobody reads.
+                parts.forEach { Reference.reachabilityFence(it.openFiles) }
             }
 
         /** If the future is cancelled, the read continues to its end, and the new recording is closed. */
@@ -95,7 +96,7 @@ actual class Recording private constructor(value: Long) : AutoCloseable {
 
 /**
  * See the common class. Java: each operation has a blocking form (`push`) and a `CompletableFuture` form (`pushAsync`).
- * `push`, `finish` and `frame` throw [IOException] if the GPU stops during the stitch.
+ * `push`, `finish` and `frame` throw [IOException] if the GPU stops during the stitch. Then close this object and make a new one.
  */
 actual class VideoStitcher internal constructor(value: Long) : AutoCloseable {
     private val handle = NativeHandle(value, "video stitcher", Native::videoFree)
