@@ -8,20 +8,17 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use clap::{error::ErrorKind, CommandFactory, Parser, Subcommand, ValueEnum};
-use image::{ImageFormat, ImageReader};
 use insta360_stitch::math::IDENTITY;
 #[cfg(feature = "gpu")]
 use insta360_stitch::GpuStitcher;
 use insta360_stitch::{
-    band_offset, check_different_files, check_photo_layout, gps_track, merge_bracket_owned,
-    preview_rgb, read_preview, stitch_photo_band_with, trailer_length, write_spherical_mp4_file,
-    Defringer, DenoiseSettings, Denoiser, FrameFlow, FrameFusion, FrameOptions, GpuMode, Image,
-    LensModel, PhotoSeam, RecordingOptions, SeamModel, Stabilization, Stitcher, Trailer,
-    MAX_VIDEO_WIDTH, TAIL_LENGTH,
+    band_offset, check_different_files, gps_track, merge_bracket_owned, preview_rgb, read_preview,
+    stitch_photo_band_with, trailer_length, write_spherical_mp4_file, Defringer, DenoiseSettings,
+    Denoiser, FrameFlow, FrameFusion, FrameOptions, GpuMode, Image, LensModel, PhotoSeam,
+    RecordingOptions, SeamModel, Stabilization, Stitcher, Trailer, MAX_VIDEO_WIDTH, TAIL_LENGTH,
 };
 use jpeg_encoder::{ColorType, Encoder, EncodingError};
 use rayon::prelude::*;
-use zune_jpeg::zune_core::{bytestream::ZCursor, options::DecoderOptions as JpegOptions};
 
 /// In place of `eprintln!` of std, which stops the program when nobody reads the messages (`2>&1 | head -1`).
 macro_rules! eprintln {
@@ -751,48 +748,6 @@ fn exif_segment(jpeg: impl Read) -> Option<Vec<u8>> {
     }
 }
 
-/// Decodes the JPEG of a .insp file (a usual JPEG with the trailer at the end). The decoder of `image` fills the part
-/// of a damaged photo that it cannot read with grey, and gives no error. Thus a strict decode comes first. When only
-/// the strict decode fails, the photo is damaged: `damaged` gets a message with its path and the reason. The strict decode finds
-/// data that is not there and most wrong data, but not a part that is all zeros.
-fn decode_photo(path: &Path, damaged: &mut Vec<String>) -> Result<image::RgbImage> {
-    let mut bytes = Vec::new();
-    open(path)?.read_to_end(&mut bytes)?;
-    // The camera writes a restart marker (0xd0 to 0xd7) directly before the end mark. The strict decode takes it as damage.
-    // With 0xff in its place, these are fill bytes, which are correct.
-    for at in 0..bytes.len().saturating_sub(3) {
-        if matches!(bytes[at..at + 4], [0xff, 0xd0..=0xd7, 0xff, 0xd9]) {
-            bytes[at + 1] = 0xff;
-        }
-    }
-    let options = JpegOptions::default()
-        .set_strict_mode(true)
-        .set_max_width(usize::MAX)
-        .set_max_height(usize::MAX);
-    let mut strict = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(&bytes[..]), options);
-    let strict = strict.decode().map(|pixels| {
-        let (width, height) = strict.dimensions()?;
-        image::RgbImage::from_raw(width as u32, height as u32, pixels)
-    });
-    let decoded = match strict {
-        Ok(Some(decoded)) => decoded,
-        strict => {
-            let decoded = ImageReader::with_format(std::io::Cursor::new(&bytes), ImageFormat::Jpeg)
-                .decode()
-                .map_err(|e| format!("cannot decode the photo {}: {e}", path.display()))?
-                .into_rgb8();
-            if let Err(error) = strict {
-                let error = error.to_string();
-                let (path, why) = (path.display(), error.trim_matches('"'));
-                damaged.push(format!("the photo {path} is damaged ({why})"));
-            }
-            decoded
-        }
-    };
-    check_photo_layout(decoded.width() as usize, decoded.height() as usize)?;
-    Ok(decoded)
-}
-
 /// Tells if the file ends as each file of the camera, also when its data is damaged. An error if it cannot be read: it can
 /// be a recording. A device or a pipe is not read.
 fn is_recording(path: &Path) -> Result<bool> {
@@ -810,10 +765,14 @@ fn is_recording(path: &Path) -> Result<bool> {
     Ok(trailer_length(&tail, size).is_ok())
 }
 
-/// The file with lens 0 of a `_10_` file, which has no trailer (see `second_lens_of`).
-fn first_lens_of(path: &Path) -> Option<PathBuf> {
-    let (start, end) = path.file_name()?.to_str()?.rsplit_once("_10_")?;
-    Some(path.with_file_name(format!("{start}_00_{end}")))
+/// Refuses an input with one of the extensions `other`, which is for the command `command`.
+fn check_command(input: &Path, other: &[&str], command: &str) -> Result<()> {
+    let extension = input.extension().and_then(|e| e.to_str()).unwrap_or("");
+    if other.iter().any(|e| extension.eq_ignore_ascii_case(e)) {
+        let name = input.display();
+        return Err(format!("{name} is a {command}: use the command `{command}`").into());
+    }
+    Ok(())
 }
 
 /// Refuses an output that is the input, that has the extension of a camera file, or that is a recording with another
@@ -895,6 +854,7 @@ fn stitch_photo_file(
     damaged: &mut Vec<String>,
 ) -> Result<()> {
     check_output(input, output)?;
+    check_command(input, &["insv", "lrv", "mp4"], "video")?;
     // The GPU starts while the photo is decoded: its setup can take half a second.
     #[cfg(feature = "gpu")]
     let gpu = (gpu == GpuMode::Auto).then(|| std::thread::spawn(GpuStitcher::new));
@@ -1595,6 +1555,9 @@ impl Decoder {
             for line in messages.split(b'\n').map_while(|line| line.ok()) {
                 let line = String::from_utf8_lossy(&line);
                 eprintln!("{}", line.trim_end());
+                if is_old_ffmpeg(&line) {
+                    eprintln!("insta360-stitch: {OLD_FFMPEG}");
+                }
                 // The second one is from the H.264 decoder. The HEVC decoder does not see all damage.
                 if [
                     "Invalid data found when processing input",
@@ -1842,6 +1805,11 @@ fn video(
 ) -> Result<()> {
     for input in inputs {
         check_output(input, output)?;
+        check_command(input, &["insp"], "photo")?;
+    }
+    if let Some(model) = &options.seam_model {
+        check_different_files(model, output)
+            .map_err(|_| "the output must be a different file than the seam model")?;
     }
     let input = &inputs[0];
     if inputs.len() > 1 && options.second_lens.is_some() {
@@ -2582,6 +2550,8 @@ mod tests {
         std::fs::write(&whole, fixture).unwrap();
         let cut = folder.join("cut.insp");
         std::fs::write(&cut, &fixture[..fixture.len() - 1000]).unwrap();
+        let cut_video = folder.join("cut.insv");
+        std::fs::copy(&cut, &cut_video).unwrap();
         let photo = |input: &Path, level: Option<&Path>, bracket: &[PathBuf]| {
             photo(input, &output, 95, level, bracket, GpuMode::Off).unwrap_err()
         };
@@ -2593,7 +2563,7 @@ mod tests {
             photo(&whole, Some(&cut), &[]),
             photo(&whole, None, &[whole.clone(), cut.clone()]),
             video(
-                std::slice::from_ref(&cut),
+                std::slice::from_ref(&cut_video),
                 &output,
                 &test_video_options(),
                 1,
@@ -2602,7 +2572,7 @@ mod tests {
             .unwrap_err(),
         ] {
             let error = error.to_string();
-            assert!(error.contains("cut.insp"), "{error}");
+            assert!(error.contains("cut.ins"), "{error}");
             assert!(error.contains("a copy that did not finish"), "{error}");
         }
         std::fs::remove_dir_all(&folder).unwrap();
@@ -2626,6 +2596,8 @@ mod tests {
         file[at..][..5].copy_from_slice(b"_1121");
         let other = folder.join("other.insp");
         std::fs::write(&other, &file).unwrap();
+        let other_video = folder.join("other.insv");
+        std::fs::write(&other_video, &file).unwrap();
 
         let output = folder.join("out.jpg");
         let whole = folder.join("whole.insp");
@@ -2640,7 +2612,7 @@ mod tests {
             photo(&whole, &[whole.clone(), other.clone()]),
             // ffprobe finds no lens streams in this file.
             video(
-                std::slice::from_ref(&other),
+                std::slice::from_ref(&other_video),
                 &output,
                 &test_video_options(),
                 1,
@@ -2650,7 +2622,7 @@ mod tests {
             .to_string(),
         ] {
             assert!(error.contains("unsupported lens type 97"), "{error}");
-            assert!(error.contains("other.insp"), "{error}");
+            assert!(error.contains("other.ins"), "{error}");
         }
         assert!(photo(&x5, &[]).contains("layout 16x16"));
         std::fs::remove_dir_all(&folder).unwrap();
@@ -2897,8 +2869,10 @@ mod tests {
         photo(&good, &out, 90, None, &[], GpuMode::Off).unwrap();
         // The camera writes a restart marker between the last data and the end mark. This is not damage.
         let data = &jpeg[..jpeg.len() - 2];
-        let camera = write("camera.insp", &[data, &[0xff, 0xd2, 0xff, 0xd9]].concat());
-        photo(&camera, &out, 90, None, &[], GpuMode::Off).unwrap();
+        for marker in 0xd0..=0xd7 {
+            let camera = write("camera.insp", &[data, &[0xff, marker, 0xff, 0xd9]].concat());
+            photo(&camera, &out, 90, None, &[], GpuMode::Off).unwrap();
+        }
         std::fs::remove_file(&out).unwrap();
         let error = photo(&cut, &out, 90, None, &[], GpuMode::Off).unwrap_err();
         let error = error.to_string();
@@ -2918,6 +2892,29 @@ mod tests {
         let ended = write("ended.insp", &ended);
         let error = photo(&ended, &out, 90, None, &[], GpuMode::Off).unwrap_err();
         assert!(error.to_string().contains("damaged"), "{error}");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_photo_with_a_wrong_size_in_its_header_is_refused_before_the_decode() {
+        let folder = test_folder("photo-size");
+        let mut bytes = include_bytes!("../../../tests/fixtures/synthetic_x5.insp").to_vec();
+        let header = bytes
+            .windows(2)
+            .position(|two| two == [0xff, 0xc0])
+            .unwrap();
+        // The height, then the width.
+        bytes[header + 5..header + 7].copy_from_slice(&8194u16.to_be_bytes());
+        bytes[header + 7..header + 9].copy_from_slice(&16388u16.to_be_bytes());
+        let (input, output) = (folder.join("large.insp"), folder.join("out.jpg"));
+        std::fs::write(&input, bytes).unwrap();
+        let error = photo(&input, &output, 90, None, &[], GpuMode::Off).unwrap_err();
+        let error = error.to_string();
+        assert!(
+            error.contains("large.insp") && error.contains("16388 x 8194"),
+            "{error}"
+        );
+        assert!(!output.exists());
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

@@ -2,14 +2,16 @@
 //! file too (crates/viewer).
 
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use image::{ImageFormat, ImageReader};
 use insta360_stitch::{
-    check_different_files, read_trailer, Recording, RecordingOptions, RecordingPart, Stitcher,
-    Trailer,
+    check_different_files, check_photo_layout, read_trailer, Error, Recording, RecordingOptions,
+    RecordingPart, Stitcher, Trailer,
 };
+use zune_jpeg::zune_core::{bytestream::ZCursor, options::DecoderOptions as JpegOptions};
 
 use crate::{program, Result};
 
@@ -19,8 +21,71 @@ pub fn open(path: &Path) -> Result<File> {
 }
 
 pub fn trailer_of(path: &Path) -> Result<Trailer> {
-    read_trailer(&mut BufReader::new(open(path)?))
-        .map_err(|e| format!("cannot read {}: {e}", path.display()).into())
+    read_trailer(&mut BufReader::new(open(path)?)).map_err(|error| {
+        let name = path.display();
+        match (first_lens_of(path), error) {
+            // Only the file of lens 0 has the camera data.
+            (Some(first), Error::Unsupported(_)) => format!(
+                "{name} is the file of the second lens: give the file of the first lens, {}",
+                first.display()
+            ),
+            (_, error) => format!("cannot read {name}: {error}"),
+        }
+        .into()
+    })
+}
+
+/// The width of the largest photo. That of an X5 has 11904 pixels.
+const MAX_PHOTO_WIDTH: usize = 16384;
+
+/// Decodes the JPEG of a .insp file (a usual JPEG with the trailer at the end). The decoder of `image` fills the part
+/// of a damaged photo that it cannot read with grey, and gives no error. Thus a strict decode comes first. When only
+/// the strict decode fails, the photo is damaged: `damaged` gets a message with its path and the reason. The strict decode finds
+/// data that is not there and most wrong data, but not a part that is all zeros.
+pub fn decode_photo(path: &Path, damaged: &mut Vec<String>) -> Result<image::RgbImage> {
+    let mut bytes = Vec::new();
+    open(path)?.read_to_end(&mut bytes)?;
+    // The camera writes a restart marker (0xd0 to 0xd7) directly before the end mark. The strict decode takes it as damage.
+    // With 0xff in its place, these are fill bytes, which are correct.
+    for at in 0..bytes.len().saturating_sub(3) {
+        if matches!(bytes[at..at + 4], [0xff, 0xd0..=0xd7, 0xff, 0xd9]) {
+            bytes[at + 1] = 0xff;
+        }
+    }
+    let options = JpegOptions::default()
+        .set_strict_mode(true)
+        .set_max_width(usize::MAX)
+        .set_max_height(usize::MAX);
+    let mut strict = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(&bytes[..]), options);
+    // The header of a small file can give any size, and the decode takes the memory for it.
+    strict.decode_headers().ok();
+    if let Some((width, height)) = strict.dimensions() {
+        if width > MAX_PHOTO_WIDTH || height > MAX_PHOTO_WIDTH / 2 {
+            let path = path.display();
+            return Err(format!("the photo {path} is too large: {width} x {height} pixels").into());
+        }
+    }
+    let strict = strict.decode().map(|pixels| {
+        let (width, height) = strict.dimensions()?;
+        image::RgbImage::from_raw(width as u32, height as u32, pixels)
+    });
+    let decoded = match strict {
+        Ok(Some(decoded)) => decoded,
+        strict => {
+            let decoded = ImageReader::with_format(std::io::Cursor::new(&bytes), ImageFormat::Jpeg)
+                .decode()
+                .map_err(|e| format!("cannot decode the photo {}: {e}", path.display()))?
+                .into_rgb8();
+            if let Err(error) = strict {
+                let error = error.to_string();
+                let (path, why) = (path.display(), error.trim_matches('"'));
+                damaged.push(format!("the photo {path} is damaged ({why})"));
+            }
+            decoded
+        }
+    };
+    check_photo_layout(decoded.width() as usize, decoded.height() as usize)?;
+    Ok(decoded)
 }
 
 /// Refuses a file that the library cannot stitch. The commands call this before they look at the pictures: another
@@ -270,7 +335,7 @@ pub fn probe(ffprobe: &str, input: &Path, second_lens: Option<&Path>) -> Result<
     let mut probe = parse_probe(&text).map_err(|error| -> Box<dyn std::error::Error> {
         match second_lens_of(input).filter(|_| streams == 1 && second_file.is_none()) {
             Some(file) => format!(
-                "{error}. The second lens can be in its own file: {} is not there. Give the file with --second-lens",
+                "{error}. The second lens can be in its own file: {} is not there. Put it in the same folder, or give it to the command `video` with --second-lens",
                 file.display()
             )
             .into(),
@@ -301,6 +366,20 @@ pub fn second_lens_of(input: &Path) -> Option<PathBuf> {
     let name = input.file_name()?.to_str()?;
     let at = name.rfind("_00_")?;
     Some(input.with_file_name(format!("{}_10_{}", &name[..at], &name[at + 4..])))
+}
+
+/// The file with lens 0 of a `_10_` file, which has no trailer (see `second_lens_of`).
+pub fn first_lens_of(path: &Path) -> Option<PathBuf> {
+    let (start, end) = path.file_name()?.to_str()?.rsplit_once("_10_")?;
+    Some(path.with_file_name(format!("{start}_00_{end}")))
+}
+
+/// The message for the user when `is_old_ffmpeg` gives `true`.
+pub const OLD_FFMPEG: &str = "ffmpeg is too old: version 5.1 or later is necessary";
+
+/// Tells if `message` is that of an ffmpeg that does not have `-fps_mode`.
+pub fn is_old_ffmpeg(message: &str) -> bool {
+    message.contains("Unrecognized option 'fps_mode'")
 }
 
 /// The ffprobe lines of the video streams and of the file.

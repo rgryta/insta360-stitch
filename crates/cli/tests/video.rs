@@ -198,12 +198,21 @@ fn a_recording_with_one_file_for_each_lens_gives_the_picture_of_one_file() {
     let part = stitch(&first, &["--start".as_ref(), "0.03".as_ref()]).unwrap();
     assert_eq!(part.len(), 5 * frame);
 
+    // The file of the second lens alone: the error gives the name of the first file.
+    let error = stitch(&second, &[]).unwrap_err();
+    assert!(
+        error.contains("VID_20230101_100000_00_001.insv") && error.contains("second lens"),
+        "{error}"
+    );
+
     // Another name: the option gives the file.
     let other = dir.join("other.insv");
     std::fs::rename(&second, &other).unwrap();
     let error = stitch(&first, &[]).unwrap_err();
     assert!(
-        error.contains("VID_20230101_100000_10_001.insv") && error.contains("--second-lens"),
+        error.contains("VID_20230101_100000_10_001.insv")
+            && error.contains("same folder")
+            && error.contains("--second-lens"),
         "{error}"
     );
     same(&stitch(&first, &["--second-lens".as_ref(), other.as_ref()]).unwrap());
@@ -328,6 +337,51 @@ fn the_video_does_not_replace_a_file_of_a_recording() {
         assert_eq!((code, frames(&output)), (Some(0), 7), "{text}");
         assert!(std::fs::read(&output).unwrap() != before);
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_file_for_the_other_command_gives_the_name_of_that_command() {
+    let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/");
+    for (command, input, other) in [
+        ("photo", "synthetic_bullet_time.insv", "video"),
+        ("video", "synthetic_x5.insp", "photo"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+            .args([command, &format!("{fixtures}{input}")])
+            .arg(std::env::temp_dir().join("insta360-not-written"))
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{text}");
+        let want = format!("is a {other}: use the command `{other}`");
+        assert!(text.contains(input) && text.contains(&want), "{text}");
+    }
+}
+
+#[test]
+fn a_video_does_not_replace_the_seam_model() {
+    let dir = std::env::temp_dir().join(format!("insta360-stitch-model-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let model = dir.join("own.onnx");
+    std::fs::write(&model, b"the model of the user").unwrap();
+    let input = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/synthetic_bullet_time.insv"
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+        .args(["video", input])
+        .arg(&model)
+        .arg("--seam-model")
+        .arg(&model)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(
+        text.contains("different file than the seam model"),
+        "{text}"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

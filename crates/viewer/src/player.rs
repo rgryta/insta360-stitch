@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
+use crate::input::{is_old_ffmpeg, OLD_FFMPEG};
 use crate::media::{is_photo, photo, Decode, Picture, Video, LENGTH_TOLERANCE};
 use crate::sound::{Clock, Sound};
 use crate::Result;
@@ -234,8 +235,14 @@ impl Shared {
     /// `None`: a photo.
     fn open(&self, path: PathBuf, limit: usize) -> Result<Option<Video>> {
         if is_photo(&path) {
-            let picture = photo(&path, limit)?;
-            self.show(|shown| shown.media = Some(MediaInfo::default()));
+            let mut notes = Vec::new();
+            let picture = photo(&path, limit, &mut notes)?;
+            self.show(|shown| {
+                shown.media = Some(MediaInfo {
+                    notes,
+                    ..Default::default()
+                })
+            });
             self.show_picture(picture, None);
             return Ok(None);
         }
@@ -410,7 +417,14 @@ fn last_message(messages: impl BufRead) -> Option<String> {
     };
     lines
         .filter(|line| !line.trim_start().starts_with("Last message repeated"))
-        .reduce(|last, line| if after(&line) { last } else { line })
+        .map(|line| match is_old_ffmpeg(&line) {
+            true => OLD_FFMPEG.to_owned(),
+            false => line,
+        })
+        .reduce(|last, line| match after(&line) || last == OLD_FFMPEG {
+            true => last,
+            false => line,
+        })
 }
 
 #[cfg(test)]
@@ -907,6 +921,41 @@ mod tests {
     }
 
     #[test]
+    fn the_player_gives_the_limit_of_the_window_to_the_video() {
+        let Some((_one, folder, input)) = recording("limit", false) else {
+            return;
+        };
+        let player = Player::start(256, || {});
+        open(&player, input);
+        assert_eq!(picture(&player), (256, 0, 0.0));
+        drop(player);
+        std::fs::remove_dir_all(folder).ok();
+    }
+
+    #[test]
+    fn a_damaged_photo_has_a_note() {
+        let folder = std::env::temp_dir().join(format!("i360-damaged-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let photo = include_bytes!("../../../tests/fixtures/synthetic_x5.insp");
+        let tail = &photo[photo.len() - insta360_stitch::TAIL_LENGTH..];
+        let trailer = insta360_stitch::trailer_length(tail, photo.len() as u64).unwrap() as usize;
+        let (jpeg, trailer) = photo.split_at(photo.len() - trailer);
+        for (name, jpeg, notes) in [
+            ("good.insp", jpeg, 0),
+            ("cut.insp", &jpeg[..jpeg.len() - 100], 1),
+        ] {
+            let path = folder.join(name);
+            std::fs::write(&path, [jpeg, trailer].concat()).unwrap();
+            let player = Player::start(8192, || {});
+            open(&player, path);
+            let media = player.shown().media.clone().unwrap();
+            assert_eq!(media.notes.len(), notes, "{name}: {:?}", media.notes);
+            assert!(media.notes.iter().all(|note| note.contains("damaged")));
+        }
+        std::fs::remove_dir_all(folder).ok();
+    }
+
+    #[test]
     fn a_small_copy_of_another_length_is_not_used() {
         let Some((_one, folder, input)) = recording("wrong-small", false) else {
             return;
@@ -944,6 +993,13 @@ mod tests {
         let more = format!("{text}[vost#0:0/rawvideo @ 1] a\n[fc#0 @ 1] a\n{output}\n");
         assert_eq!(last(&more).as_deref(), Some("the reason"));
         assert_eq!(last(output).as_deref(), Some(output));
+        // The last line of an old ffmpeg does not give the option.
+        let old = "Unrecognized option 'fps_mode'.\nError splitting the argument list: Option not found\n";
+        assert!(
+            last(old).unwrap().contains("5.1 or later"),
+            "{:?}",
+            last(old)
+        );
     }
 
     /// Some packages of ffmpeg for Windows have a small program that starts the real ffmpeg. A kill stops only that one.

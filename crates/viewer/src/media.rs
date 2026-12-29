@@ -6,9 +6,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use insta360_stitch::{
-    band_offset, check_photo_layout, stitch_photo, video_key_samples, video_sample_times,
-    FrameOptions, FrameRotation, Image, RecordingOptions, Stitcher, VideoStitcher,
-    VideoStitcherOptions,
+    band_offset, stitch_photo, video_key_samples, video_sample_times, FrameOptions, FrameRotation,
+    Image, RecordingOptions, Stitcher, VideoStitcher, VideoStitcherOptions,
 };
 
 use crate::input::*;
@@ -33,17 +32,12 @@ pub fn is_photo(path: &Path) -> bool {
     ["insp", "jpg", "jpeg"].contains(&extension.to_ascii_lowercase().as_str())
 }
 
-/// Stitches a photo. `limit`: the largest width of a texture.
-pub fn photo(path: &Path, limit: usize) -> Result<Picture> {
+/// Stitches a photo. `limit`: the largest width of a texture. `notes` gets a message about a damaged photo.
+pub fn photo(path: &Path, limit: usize, notes: &mut Vec<String>) -> Result<Picture> {
     let stitcher = Stitcher::new(trailer_of(path)?);
     check_supported(path, &stitcher)?;
-    let file = std::io::BufReader::new(open(path)?);
-    let decoded = image::ImageReader::with_format(file, image::ImageFormat::Jpeg)
-        .decode()
-        .map_err(|e| format!("cannot decode the photo {}: {e}", path.display()))?
-        .into_rgb8();
+    let decoded = decode_photo(path, notes)?;
     let (width, height) = (decoded.width() as usize, decoded.height() as usize);
-    check_photo_layout(width, height)?;
     let source = Image {
         width,
         height,
@@ -403,7 +397,8 @@ mod tests {
             "/../../tests/fixtures/synthetic_x5.insp"
         );
         // The photo has 64 pixels.
-        let widths = [64, 63].map(|limit| photo(path.as_ref(), limit).unwrap().width);
+        let widths =
+            [64, 63].map(|limit| photo(path.as_ref(), limit, &mut Vec::new()).unwrap().width);
         assert_eq!(widths, [64, 32]);
     }
 
