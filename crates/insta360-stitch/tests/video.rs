@@ -1567,6 +1567,7 @@ fn a_recording_refuses_wrong_arguments() {
     }
     // The file has 0.2 MB. A rotation for each frame would need 0.8 GB.
     assert!(refused(&mut [part(1_000_000)], 25.0, usual()).contains("too small"));
+    assert!(refused(&mut [part(100), part(1_000_000)], 25.0, usual()).contains("too small"));
     let late = RecordingOptions {
         start: Some(50.0),
         ..usual()
@@ -1583,6 +1584,17 @@ fn a_recording_refuses_wrong_arguments() {
             && error.contains("not the next part"),
         "{error}"
     );
+}
+
+#[test]
+fn frame_times_do_not_give_more_frames_than_the_size_of_the_file_allows() {
+    // 0.2 MB and 2000 frames, in the time of 17992 frames.
+    let places: Vec<usize> = (0..2000).map(|n| 9 * n).collect();
+    let bytes = [moov(&places), part(0..11_000, 0..175, 0)].concat();
+    let recording = open_from(&mut [recording_part(bytes, 2000)], None).unwrap();
+    assert_eq!((recording.file_times, recording.frame_count), (false, 2000));
+    let note = &recording.notes[0];
+    assert!(note.contains("not usable"), "{note}");
 }
 
 #[test]

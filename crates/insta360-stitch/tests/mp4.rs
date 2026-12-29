@@ -414,6 +414,22 @@ fn gives_the_time_of_each_video_sample_with_a_longer_step_for_a_missing_frame() 
 }
 
 #[test]
+fn a_small_file_does_not_have_the_times_of_millions_of_samples() {
+    let file = timed_mp4(0, 30000, &[(1_000_000, 1001)]);
+    // `err`: a failure must not print the times.
+    let error = video_sample_times(&mut Cursor::new(&file), 0).err();
+    let error = error.expect("no error");
+    assert!(
+        error.to_string().contains("too many MP4 samples"),
+        "{error}"
+    );
+    // The same table in a file with the bytes of these samples.
+    let long = [file, make_box(b"free", &vec![0; 64_000_000])].concat();
+    let times = video_sample_times(&mut Cursor::new(long), 0).unwrap();
+    assert_eq!(times.unwrap().len(), 1_000_000);
+}
+
+#[test]
 fn gives_the_key_frames_of_a_video_track() {
     let file = |samples: &[u32]| {
         let mut stss = (samples.len() as u32).to_be_bytes().to_vec();

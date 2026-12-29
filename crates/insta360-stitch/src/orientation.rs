@@ -731,18 +731,14 @@ fn path_plan(world: &[(Vec3, Vec3)]) -> Vec<f64> {
     set.into_iter().map(|v| v.unwrap_or(0.0)).collect()
 }
 
-/// The box window of Insta360 for the sample times: max(35, int(3 / mean step)) samples.
+/// The box window of Insta360 for the sample times: max(35, int(3 / mean step)) samples. A wrong table can have times that
+/// are nearly the same: the window is then not longer than that of the largest frame rate (1000).
 fn box_size(n: usize, times: Option<&[f64]>) -> usize {
     let dt = match times {
         Some(t) if n > 1 => (t[n - 1] - t[0]) / (n - 1) as f64,
         _ => 0.033,
     };
-    let size = (3.0 / dt) as usize;
-    if size < 36 {
-        35
-    } else {
-        size
-    }
+    ((3.0 / dt) as usize).clamp(35, 3000)
 }
 
 /// The centred box filter (circular mean, the window shrinks at the ends) and 300 passes of the 3-tap mean (the
@@ -976,5 +972,16 @@ mod attitude_tests {
         let y = qrotate(&qconj(&first), &[0.0, 1.0, 0.0]);
         let heading = y[1].atan2(y[0]).to_degrees();
         assert!((heading - 90.0).abs() < 1e-6, "{heading}");
+    }
+
+    #[test]
+    fn the_window_of_the_headings_is_not_longer_than_3_seconds_at_1000_fps() {
+        let size = |step: f64| {
+            let times: Vec<f64> = (0..20_001).map(|n| n as f64 * step).collect();
+            box_size(times.len(), Some(&times))
+        };
+        assert_eq!([size(1.0), size(1.0 / 239.9)], [35, 719]);
+        // A wrong table: all frames in 20 ms, or at one time.
+        assert_eq!([size(1e-6), size(0.0)], [3000, 3000]);
     }
 }
