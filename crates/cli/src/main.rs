@@ -887,7 +887,14 @@ fn stitch_photo_file(
         if let Some(level) = &level {
             stitcher = stitcher.with_level_of(level);
         }
-        check_supported(path, &stitcher)?;
+        check_supported(path, &stitcher).map_err(|error| {
+            match error.to_string().ends_with("no IMU record in trailer") {
+                true => {
+                    format!("{error}. --level-from can take the level from another photo").into()
+                }
+                false => error,
+            }
+        })?;
         Ok(stitcher)
     };
     let mut stitchers = vec![stitcher_for(input, trailer)?];
@@ -2915,6 +2922,28 @@ mod tests {
             "{error}"
         );
         assert!(!output.exists());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_photo_without_motion_data_names_the_option_that_helps() {
+        let folder = test_folder("no-motion");
+        let mut bytes = include_bytes!("../../../tests/fixtures/synthetic_x5.insp").to_vec();
+        let whole = folder.join("whole.insp");
+        std::fs::write(&whole, &bytes).unwrap();
+        // The header of the record with the two IMU samples: its id (0x300) and its length. No record has the new id.
+        let header = [0, 3, 40, 0, 0, 0];
+        let at = bytes.windows(6).position(|w| w == header).unwrap();
+        bytes[at + 1] = 0x7e;
+        let (input, output) = (folder.join("still.insp"), folder.join("out.jpg"));
+        std::fs::write(&input, bytes).unwrap();
+        let error = photo(&input, &output, 95, None, &[], GpuMode::Off).unwrap_err();
+        let error = error.to_string();
+        assert!(
+            error.contains("still.insp") && error.contains("--level-from"),
+            "{error}"
+        );
+        photo(&input, &output, 95, Some(&whole), &[], GpuMode::Off).unwrap();
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
