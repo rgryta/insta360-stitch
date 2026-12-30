@@ -330,7 +330,13 @@ fn top_level<R: Read + Seek>(input: &mut R, last: Option<&[u8; 4]>) -> Result<Ve
 }
 
 /// More samples than 1 day at 120 fps are not a real recording.
-pub(crate) const MAX_SAMPLES: u64 = 120 * 86_400;
+const MAX_SAMPLES: u64 = 120 * 86_400;
+
+/// The largest number of frames in a video file of `size` bytes. The header of a small file can give millions of frames,
+/// and each one needs memory. A real frame has far more bytes.
+pub(crate) fn max_samples(size: u64) -> u64 {
+    MAX_SAMPLES.min(1000 + size / 64)
+}
 
 /// The decode time (s) of each sample of a video track of an MP4 file, from its `mdhd` and `stts` boxes. `track`: 0 is
 /// the first video track; a .insv file has one for each lens. A frame that the camera did not write shows as a longer
@@ -362,7 +368,8 @@ pub fn video_sample_times<R: Read + Seek>(input: &mut R, track: usize) -> Result
     let Some(steps) = steps else {
         return unsupported("invalid MP4 stts box");
     };
-    if steps.iter().map(|&(n, _)| u64::from(n)).sum::<u64>() > MAX_SAMPLES {
+    let most = max_samples(input.seek(SeekFrom::End(0))?);
+    if steps.iter().map(|&(n, _)| u64::from(n)).sum::<u64>() > most {
         return unsupported("too many MP4 samples");
     }
     let mut times = Vec::new();

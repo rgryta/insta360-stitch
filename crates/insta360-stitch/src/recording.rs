@@ -3,7 +3,7 @@
 
 use crate::bullet_time::{bullet_time_cut, bullet_time_rotations};
 use crate::error::{at_path, invalid, open_file, unsupported, Error, Result};
-use crate::mp4::{video_sample_times, MAX_SAMPLES};
+use crate::mp4::{max_samples, video_sample_times};
 use crate::orientation::Stabilization;
 use crate::trailer::{
     frame_times_us, read_imu_of_parts, read_trailer, uses_exposure_table,
@@ -141,23 +141,20 @@ impl Recording {
         if !(fps > 0.0 && fps <= 1000.0) {
             return invalid(format!("{fps} is not a frame rate"));
         }
-        let possible =
-            |part: &RecordingPart<R>| (1..=MAX_SAMPLES).contains(&(part.frame_count as u64));
-        if let Some(part) = parts.iter().find(|part| !possible(part)) {
-            return invalid(format!(
-                "{} cannot have {} frames",
-                part.name, part.frame_count
-            ));
-        }
-        // The header of a small file can give millions of frames, and each one needs memory. A real frame has far more bytes.
+        // The largest number of frames in all the files.
+        let mut most = 0;
         for part in parts.iter_mut() {
-            let size = part.file.seek(SeekFrom::End(0))?;
-            if part.frame_count as u64 > 1000 + size / 64 {
+            if part.frame_count == 0 {
+                return invalid(format!("{} cannot have 0 frames", part.name));
+            }
+            let frames = max_samples(part.file.seek(SeekFrom::End(0))?) as usize;
+            if part.frame_count > frames {
                 return invalid(format!(
                     "{} is too small for {} frames",
                     part.name, part.frame_count
                 ));
             }
+            most += frames;
         }
         let mut stitcher = Stitcher::new(parts[0].trailer.clone());
         if let Some(why) = stitcher.unsupported_reason() {
@@ -194,12 +191,12 @@ impl Recording {
             });
         }
         let planned = match &times {
-            Some(times) => same_times.and_then(|()| possible_times(times, fps)),
+            Some(times) => same_times.and_then(|()| possible_times(times, fps, most)),
             None => same_times,
         };
         let mut joined = join_parts(parts, times.as_deref().filter(|_| planned.is_ok()), fps)?;
         let planned = planned.and_then(|()| match &joined.video_times {
-            Some(times) => timeline(times, fps),
+            Some(times) => timeline(times, fps, most),
             None => Ok(None),
         });
         let file_times = planned.is_ok();
@@ -500,14 +497,19 @@ fn place_after(video_s: &[f64], fps: f64) -> usize {
     (video_s.last()).map_or(0, |&last| ((last * fps).round() as usize).saturating_add(1))
 }
 
-/// Refuses a wrong time in the files: it would give an output without end. `Recording` then does not use the times.
-fn possible_times(files: &[impl AsRef<[f64]>], fps: f64) -> std::result::Result<(), String> {
+/// Refuses a wrong time in the files: it would give an output without end, or with more frames than `most`. `Recording`
+/// then does not use the times.
+fn possible_times(
+    files: &[impl AsRef<[f64]>],
+    fps: f64,
+    most: usize,
+) -> std::result::Result<(), String> {
     let files = files.iter().map(AsRef::as_ref);
     let frames: usize = files.clone().map(<[f64]>::len).sum();
     let count = files.fold(0usize, |all, times| {
         all.saturating_add(place_after(times, fps))
     });
-    match count > 10 * frames {
+    match count > most.min(10 * frames) {
         true => Err(format!(
             "the recording has {frames} frames in the time of {count}: its frame times are not usable"
         )),
@@ -517,13 +519,17 @@ fn possible_times(files: &[impl AsRef<[f64]>], fps: f64) -> std::result::Result<
 
 /// The frame of the file that ffmpeg shows in each output frame. Output frame n is at the time n / `fps`: a frame that
 /// the camera did not write repeats the frame before it. `video_s`: the times of the frames of the file (s). `None` if
-/// each frame of the file is one output frame.
-fn timeline(video_s: &[f64], fps: f64) -> std::result::Result<Option<Vec<usize>>, String> {
+/// each frame of the file is one output frame. `most`: see [`possible_times`].
+fn timeline(
+    video_s: &[f64],
+    fps: f64,
+    most: usize,
+) -> std::result::Result<Option<Vec<usize>>, String> {
     let place = |time: f64| (time * fps).round() as usize;
     if video_s.iter().enumerate().all(|(n, &t)| place(t) == n) {
         return Ok(None);
     }
-    possible_times(&[video_s], fps)?;
+    possible_times(&[video_s], fps, most)?;
     let count = place_after(video_s, fps);
     let mut frame = 0;
     let shown = (0..count).map(|n| {
@@ -724,18 +730,18 @@ mod tests {
         let times = |places: &[f64]| -> Vec<f64> { places.iter().map(|p| p / 30.0).collect() };
         // Each frame of the file is one output frame, also when a time is one tick late.
         assert_eq!(
-            timeline(&times(&[0.0, 1.0, 2.001, 3.0]), 30.0).unwrap(),
+            timeline(&times(&[0.0, 1.0, 2.001, 3.0]), 30.0, 100).unwrap(),
             None
         );
-        assert_eq!(timeline(&[], 30.0).unwrap(), None);
-        let gap = timeline(&times(&[0.0, 1.0, 4.0, 5.0]), 30.0)
+        assert_eq!(timeline(&[], 30.0, 100).unwrap(), None);
+        let gap = timeline(&times(&[0.0, 1.0, 4.0, 5.0]), 30.0, 100)
             .unwrap()
             .unwrap();
         assert_eq!(gap, [0, 1, 1, 1, 2, 3]);
         assert_eq!(on_timeline(vec!['a', 'b', 'c', 'd'], Some(&gap)).len(), 6);
         assert!(on_timeline(Vec::<u8>::new(), Some(&gap)).is_empty());
         // A wrong time in the file does not give an output without end.
-        assert!(timeline(&times(&[0.0, 1000.0]), 30.0).is_err());
+        assert!(timeline(&times(&[0.0, 1000.0]), 30.0, 100).is_err());
     }
 
     #[test]
