@@ -156,9 +156,9 @@ const record = (id, payload) => {
 };
 const OFFSET =
   '2_2645.947_2700.400_2678.170_0.717_0.092_89.898_2646.118_8071.690_2674.010_-1.108_0.204_90.231_10752_5376_1137';
-const syntheticX5 = (extraMetadata = Buffer.alloc(0), name = 'IMG_1.insp', extraRecords = Buffer.alloc(0), start = 1_000_000) => {
-  const imu = Buffer.alloc(40);
-  for (let i = 0; i < 2; i++) {
+const syntheticX5 = (extraMetadata = Buffer.alloc(0), name = 'IMG_1.insp', extraRecords = Buffer.alloc(0), start = 1_000_000, samples = 2) => {
+  const imu = Buffer.alloc(20 * samples);
+  for (let i = 0; i < samples; i++) {
     imu.writeBigUInt64LE(BigInt(start + i * 1000), i * 20);
     for (const [k, value] of [0, 0, -1024, 0, 0, 0].entries()) imu.writeUInt16LE(32_768 + value, i * 20 + 8 + k * 2);
   }
@@ -170,6 +170,24 @@ const syntheticX5 = (extraMetadata = Buffer.alloc(0), name = 'IMG_1.insp', extra
   writeFileSync(path, Buffer.concat([Buffer.from('stand-in image'), trailer]));
   return path;
 };
+
+test('the garbage collector knows the memory of an open file', async () => {
+  // The motion data of 120 s: 8 bytes for the time and 12 for the values of each sample.
+  const path = syntheticX5(field(24, 1_000_000), 'VID_1.insv', undefined, undefined, 120_000);
+  const script = `
+    const { Insta360File } = require(process.argv[1]);
+    (async () => {
+      const files = [];
+      for (let i = 0; i < 60; i++) files.push(new WeakRef(await Insta360File.open(process.argv[2])));
+      console.log(files.filter((file) => file.deref()).length);
+    })();`;
+  const module = Object.keys(require.cache).find((path) => path.endsWith('.node'));
+  // A small heap, as for the recordings below.
+  const args = ['--max-old-space-size=64', '-e', script, module, path];
+  const { stdout, stderr } = spawnSync(process.execPath, args, { encoding: 'utf8' });
+  const left = Number(stdout.trim() || NaN);
+  assert.ok(left < 40, `${left} of 60 files are left ${stderr}`);
+});
 
 test('tells a pure video from the sub media type', async () => {
   // ExtraMetadata field 26 holds the media type; its field 1 is the sub media type. 20 is PUREVIDEO.
@@ -541,6 +559,10 @@ test('stitches off the event loop, in full and in bands', async () => {
   else assert.ok(band.length === rows.length && band.every((b, i) => Math.abs(b - rows[i]) <= 2));
   await assert.rejects(file.stitchPhotoBand(pattern, 64, 32, 3, 30, 7), /^Error: invalid argument/);
   await assert.rejects(file.stitchPhotoBand(pattern, 64, 32, 3, 0, 4_000_000_000), /^Error: invalid argument/);
+  for (const wrong of [6.5, NaN, -1, 2 ** 32]) {
+    await assert.rejects(file.stitchPhotoBand(pattern, 64, 32, 3, 0, wrong), /^Error: invalid argument: .* row/);
+    await assert.rejects(file.stitchPhotoBand(pattern, 64, 32, 3, wrong, 1), /^Error: invalid argument: .* row/);
+  }
   // A photo or a frame of the wrong type throws at the call.
   for (const wrong of ['abc', new ArrayBuffer(64 * 32 * 3), undefined]) {
     assert.throws(() => file.stitchPhoto(wrong, 64, 32, 3), /^Error: invalid argument: .*Buffer/);

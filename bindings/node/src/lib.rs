@@ -134,10 +134,19 @@ pub struct VideoMaps {
 
 /// An Insta360 .insp or .insv file. The open operation reads its trailer and calculates the level rotation one time.
 /// The async tasks share the stitcher, thus a task does not copy the IMU data or calculate the rotation again.
-#[napi]
+#[napi(custom_finalize)]
 pub struct Insta360File {
     path: String,
     stitcher: Arc<core::Stitcher>,
+    /// The memory of the motion data, for the garbage collector: 2.5 MB for a recording of 2 minutes or more. A program
+    /// that looks at 1000 recordings else has 1.8 GB before the first collection.
+    bytes: i64,
+}
+
+impl ObjectFinalize for Insta360File {
+    fn finalize(self, mut env: Env) -> Result<()> {
+        env.adjust_external_memory(-self.bytes).map(drop)
+    }
 }
 
 #[napi]
@@ -339,8 +348,8 @@ impl Insta360File {
         width: u32,
         height: u32,
         channels: u32,
-        first_row: u32,
-        rows: u32,
+        first_row: f64,
+        rows: f64,
     ) -> Result<AsyncTask<StitchPhoto>> {
         Ok(AsyncTask::new(StitchPhoto {
             stitcher: self.stitcher.clone(),
@@ -424,8 +433,15 @@ impl Task for OpenFile {
         })
     }
 
-    fn resolve(&mut self, _env: Env, stitcher: Self::Output) -> Result<Self::JsValue> {
+    fn resolve(&mut self, mut env: Env, stitcher: Self::Output) -> Result<Self::JsValue> {
+        let imu = stitcher.trailer.imu.as_ref();
+        let bytes = imu.map_or(0, |imu| {
+            size_of_val(&imu.ts[..]) + size_of_val(&imu.raw[..])
+        });
+        let bytes = bytes as i64;
+        env.adjust_external_memory(bytes)?;
         Ok(Insta360File {
+            bytes,
             path: std::mem::take(&mut self.path),
             stitcher: Arc::new(stitcher),
         })
@@ -518,7 +534,7 @@ pub struct StitchPhoto {
     height: u32,
     channels: u32,
     /// The first row and the number of rows, or `None` for the full photo.
-    band: Option<(u32, u32)>,
+    band: Option<(f64, f64)>,
 }
 
 impl Task for StitchPhoto {
@@ -538,9 +554,12 @@ impl Task for StitchPhoto {
                 channels,
                 data: self.raw.bytes(),
             };
+            let row = |n| whole_number(n, "row");
             let band = self
                 .band
-                .map(|(first_row, rows)| (first_row as usize, rows as usize));
+                .map(|(first, rows)| Ok((row(first)?, row(rows)?)))
+                .transpose()
+                .map_err(to_js)?;
             self.stitcher.photo(&source, band).map_err(to_js)
         })
     }
@@ -1197,6 +1216,7 @@ impl LiveView {
     /// result has 5 values for each one: x and y in the picture of lens 0, x and y in that of lens 1 (0 to 1, from the top
     /// left corner of the lens picture), and the weight of lens 0 (0 to 1). When a weight is 0, the position in that lens
     /// has no meaning.
+    /// The streams of a Bullet Time clip show only the lower half of each lens. Above it, y is less than 0: draw black.
     /// Between two corners of a mesh, a linear interpolation is sufficient when they are not more than 1 degree apart.
     #[napi]
     pub fn points(&self, n: f64, directions: &[f32]) -> Result<Float32Array> {
@@ -1207,12 +1227,16 @@ impl LiveView {
     }
 }
 
-/// The number of a frame from JS. A conversion to `u32` makes 0 of NaN and of 2^32.
 fn frame_number(n: f64) -> core::Result<usize> {
+    whole_number(n, "frame")
+}
+
+/// The number of a frame or a row from JS. A conversion to `u32` makes 0 of NaN and of 2^32, and cuts a fraction.
+fn whole_number(n: f64, what: &str) -> core::Result<usize> {
     if n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&n) {
         Ok(n as usize)
     } else {
-        let reason = format!("{n} is not the number of a frame");
+        let reason = format!("{n} is not the number of a {what}");
         Err(core::Error::InvalidArgument(reason))
     }
 }
@@ -1327,6 +1351,8 @@ pub fn add_spherical_metadata(input: String, output: String) -> AsyncTask<Spheri
 
 /// The ffmpeg `-filter_complex` for `videoMaps`. Input 0 is the .insv file.
 /// Inputs 1 to 4 are x0, y0, x1 and y1 (`gray16le`). Input 5 is the mask (`gray`).
+/// The X3, the ONE X2 and the ONE X write one file for each lens. Give the `_00_` file as input 0 and the `_10_` file as
+/// input 6, and replace `[0:v:0]` with `[6:v:0]` and then `[0:v:1]` with `[0:v:0]`.
 #[napi]
 pub const FFMPEG_FILTER: &str = core::FFMPEG_FILTER;
 

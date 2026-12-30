@@ -19,6 +19,8 @@ expect class LiveView : AutoCloseable {
      * left corner of the lens picture), and the weight of lens 0 (0 to 1). When a weight is 0, the position in that lens
      * has no meaning.
      *
+     * The streams of a Bullet Time clip show only the lower half of each lens. Above it, y is less than 0: draw black.
+     *
      * It is fast: call it for each frame on the thread that draws. Between two corners of a mesh, a linear interpolation
      * is sufficient when they are not more than 1 degree apart.
      * @throws IllegalArgumentException if [n] is not in the range, or [directions] does not have 3 values for each one.

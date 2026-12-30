@@ -211,9 +211,14 @@ abstract class Insta360FileBase internal constructor(value: Long) : AutoCloseabl
     ): CompletableFuture<VideoMaps> =
         CompletableFuture.supplyAsync({ videoMapsBlocking(lensWidth, lensHeight, width) }, executor)
 
-    /** Frees the native memory. It waits for the calls that run. A second `close()` does nothing. */
+    /**
+     * Makes a live view of a photo, with one frame (0). [lensSize] is the height of the photo in the file. For a video,
+     * use [Recording.liveView].
+     * @throws Insta360UnsupportedException if the library cannot stitch the photo.
+     */
     fun liveView(lensSize: Int): LiveView = LiveView(handle.use { Native.liveNewPhoto(it, lensSize) })
 
+    /** Frees the native memory. It waits for the calls that run. A second `close()` does nothing. */
     override fun close() {
         handle.checkNotInACall()
         cleanable.clean()

@@ -8,6 +8,8 @@ FFMPEG_FILTER: str
 """The ffmpeg ``-filter_complex`` for ``video_maps``.
 
 Input 0 is the .insv file. Inputs 1 to 4 are x0, y0, x1 and y1 (``gray16le``). Input 5 is the mask (``gray``).
+The X3, the ONE X2 and the ONE X write one file for each lens. Give the ``_00_`` file as input 0 and the ``_10_`` file
+as input 6, and replace ``[0:v:0]`` with ``[6:v:0]`` and then ``[0:v:1]`` with ``[0:v:0]``.
 """
 
 class UnsupportedError(ValueError):
@@ -260,6 +262,7 @@ class LiveView:
         (right), y (up) and z (to the centre of the stitched picture). The result has 5 ``float32`` values for each one: x
         and y in the picture of lens 0, x and y in that of lens 1 (0 to 1, from the top left corner of the lens picture),
         and the weight of lens 0 (0 to 1). When a weight is 0, the position in that lens has no meaning.
+        The streams of a Bullet Time clip show only the lower half of each lens. Above it, y is less than 0: draw black.
 
         Between two corners of a mesh, a linear interpolation is sufficient when they are not more than 1 degree apart.
         """

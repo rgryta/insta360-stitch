@@ -93,8 +93,8 @@ other frames: use it for a fast picture while a user moves along the timeline.
 
 `read_preview` and `preview_rgb` give the camera preview. `Stitcher::photo_of_bracket` merges the photos of an HDR
 bracket and stitches the result (`merge_bracket` and `merge_bracket_owned` only merge them). `Trailer::gps_track` and
-`Trailer::gpx` give the GPS track, and `Trailer::highlights_ms` gives the highlight marks. All packages have these
-functions. See the API documentation on docs.rs. It shows only the default features. `cargo doc --open`
+`Trailer::gpx` give the GPS track, and `Trailer::highlights_ms` gives the highlight marks. The marks of a TimeShift are in
+the time of the recording, not in that of its shorter video. All packages have these functions. See the API documentation on docs.rs. It shows only the default features. `cargo doc --open`
 in your project also shows the parts of `gpu`, `wind-filter` and `seam-model`, if your project uses these features.
 
 ## Node.js
@@ -761,18 +761,19 @@ as the CLI. You decode the frames and encode the result.
 
 An input frame is planar YUV 4:2:0 (`yuv420p`, or `yuv420p10le` for 10 bits) in full range, with the two lens pictures
 stacked, lens 0 on top. Output frame n of the recording is at the time n / fps. This command gives these frames for a
-recording of one file from an X4, an X5 or an X4 Air, with the frame rate `30000/1001` and the range of the recording (`FIRST`, and
-`END` = `first` + `count`):
+recording of one file from an X4, an X5 or an X4 Air, with the frame rate `30000/1001`. `COUNT` is the `count` of the recording, and
+`SEEK` is (`first` - 0.25) / fps, in seconds. When `first` is 0, remove `-ss SEEK`:
 
 ```sh
-ffmpeg -v error -i VID_20260101_100000_00_001.insv -filter_complex "
-  [0:v:1]setpts=PTS-STARTPTS,fps=30000/1001:start_time=0:eof_action=pass[lens0];
-  [0:v:0]setpts=PTS-STARTPTS,fps=30000/1001:start_time=0:eof_action=pass[lens1];
-  [lens0][lens1]vstack=inputs=2,trim=start_frame=FIRST:end_frame=END,format=yuvj420p[v]" \
+ffmpeg -v error -ss SEEK -i VID_20260101_100000_00_001.insv -filter_complex "
+  [0:v:1]fps=30000/1001:start_time=0:eof_action=pass[lens0];
+  [0:v:0]fps=30000/1001:start_time=0:eof_action=pass[lens1];
+  [lens0][lens1]vstack=inputs=2,trim=end_frame=COUNT,format=yuvj420p[v]" \
   -map "[v]" -fps_mode passthrough -f rawvideo -pix_fmt yuvj420p pipe:1
 ```
 
-The last frame of a file can be shorter than half a frame. Without `eof_action=pass`, ffmpeg drops it.
+With `-ss`, ffmpeg does not decode the frames before the range. The quarter of a frame makes sure that the first frame of the
+range stays. The last frame of a file can be shorter than half a frame. Without `eof_action=pass`, ffmpeg drops it.
 
 This command makes a video from the stitched frames, with the sound of the recording. `START` is `first` / fps and
 `LENGTH` is `count` / fps, in seconds. Without the four colour options, a player shows the video with too much contrast:
@@ -780,10 +781,14 @@ This command makes a video from the stitched frames, with the sound of the recor
 ```sh
 ffmpeg -v error -f rawvideo -pix_fmt yuv420p -color_range pc -colorspace bt709 -color_primaries bt709 -color_trc bt709 \
   -s 7680x3840 -framerate 30000/1001 -i pipe:0 -ss START -t LENGTH -i VID_20260101_100000_00_001.insv \
-  -map 0:v -map "1:a?" -c:v libx264 -crf 20 -c:a copy video.mp4
+  -map 0:v -map "1:a?" -c:v libx264 -crf 20 -c:a copy -copypriorss 0 -map_metadata 1 video.mp4
 ```
 
-For frames with 10 bits, use `yuv420p10le` and an encoder that has 10 bits, for example `libx265`. Then add the 360-degree
+`-map_metadata 1` keeps the date of the recording. Without `-copypriorss 0`, the file also has some sound from before `START`:
+players do not play it, but other programs can.
+
+For frames with 10 bits, use `yuv420p10le` and an encoder that has 10 bits, for example `libx265`. For HEVC, add
+`-tag:v hvc1`: Apple players need it. Then add the 360-degree
 metadata (`addSphericalMetadata`, `add_spherical_metadata` in Python, `write_spherical_mp4_file` in Rust).
 
 The two commands need ffmpeg 5.1 or later. Get the size, the frame rate and the number of frames of the lens streams from ffprobe (`width`, `r_frame_rate` and
@@ -794,14 +799,33 @@ The two commands need ffmpeg 5.1 or later. Get the size, the frame rate and the 
   Cut each file to that number with the filter `trim`: ffmpeg can give one frame more.
   A file can have fewer frames, because its last frames are missing: repeat its last frame. In ffmpeg, put
   `tpad=stop=-1:stop_mode=clone` before the filter `trim`.
+  For the sound, write a list of the files (`parts.txt`). The duration of a file is its number in `part_frames` / fps:
+
+  ```text
+  ffconcat version 1.0
+  file 'VID_20260101_100000_00_001.insv'
+  duration 1801.8
+  file 'VID_20260101_100000_00_002.insv'
+  duration 612.5
+  ```
+
+  In the command for the video, put `-f concat -safe 0 -auto_convert 0` before `-ss START`, and `parts.txt` in place of the
+  recording. The list does not give the date: add `-i VID_20260101_100000_00_001.insv` after it, and use `-map_metadata 2`.
 - **One file for each lens** (X3, ONE X2, ONE X). Give the `_10_` file as the second lens. In ffmpeg, lens 0 is `0:v:0`
   of the `_00_` file and lens 1 is `0:v:0` of the `_10_` file.
 - **A small copy (.lrv).** It has one stream with the two lenses side by side, lens 0 on the left: use the filter `crop`
-  in place of the two streams, and set the option for a small copy.
+  in place of the two streams, and set the option for a small copy. The ONE X writes its recordings with 50 frames/s in the
+  same form, at the full size: use `crop` there too, but without the option for a small copy.
 - **A source that is not in full range** (X6). Change the range to full in ffmpeg, before the last `format`:
   `scale=in_range=tv:out_range=pc,format=yuv420p12le`. Without the 12 bits, ffmpeg rounds the colours down.
 - **Bullet Time.** The streams have half the height: `band_offset` (`bandOffset` in Node.js and Kotlin) gives the row for the filter
-  `pad`, which makes them square.
+  `pad`, which makes them square. For the flat video of Insta360 Studio, use the option for the Bullet Time view, and this
+  filter in the command for the video (16:9): `v360=e:sg:h_fov=143:v_fov=88.18:w=1920:h=1080`. Studio shows each frame
+  at 30000/1001 frames/s, without sound.
+- **A flat picture of one direction.** ffmpeg cuts it out of the stitched picture, for example 90 degrees wide and 30 degrees
+  to the right: `v360=e:flat:h_fov=90:v_fov=58.72:yaw=30:pitch=0:w=1920:h=1080`.
+- **The end of the recording.** When the recording goes to its end (`to_end`, or `toEnd` in Node.js and Kotlin), Studio and the CLI
+  show the last frame one more time if the duration of the file is a whole number of frames. The stitcher does not.
 - **A narrow output.** For an output that is narrower than two lens streams, scale the lens pictures to half the output width,
   and give this size (S) as the scaled lens size. In ffmpeg, before the last `format`:
   `scale=S:2*S:flags=area:in_h_chr_pos=0:out_h_chr_pos=0` (without the positions, the colours move to the side). The stitch is
@@ -824,7 +848,7 @@ an app then plays the 8K file of an X5 with 30 frames/s. All packages have it, a
 |---|---|---|
 | Rust | `LiveView::video(&stitcher, rotations, lens_size, small_copy)` | `LiveView::photo(&stitcher, lens_size)` |
 | Node.js | `recording.liveView(lensSize, smallCopy)` | `file.liveView(lensSize)` |
-| Python | `recording.live_view(lens_size, small_copy=False)` | `file.live_view(lens_size)` |
+| Python | `recording.live_view(lens_size, *, small_copy=False)` | `file.live_view(lens_size)` |
 | Kotlin, Java | `recording.liveView(lensSize, smallCopy)` | `file.liveView(lensSize)` |
 
 `lens_size` is the size of the lens streams in the file, or the height of the photo in the file. The textures can be smaller.
@@ -836,11 +860,18 @@ an app then plays the 8K file of an X5 with 30 frames/s. All packages have it, a
    which the user looks: x (right), y (up) and z (to the centre of the stitched picture).
 3. For each frame, call `points(n, directions)`: n is the frame of the range (0 for a photo). Each direction gets 5 values:
    x and y in the picture of lens 0, x and y in that of lens 1 (0 to 1, from the top left corner), and the weight of lens 0.
-4. Draw the mesh with these values. The fragment shader mixes the two lenses:
+   Python takes a `float32` array and gives bytes: `numpy.frombuffer(points, numpy.float32)`.
+4. On Android, change each position with the matrix of its `SurfaceTexture`. The matrix starts at the bottom left corner, and
+   it cuts the border that the decoder adds. Get it again after each `updateTexImage` with `getTransformMatrix`. In the
+   vertex shader: `p0 = (matrix0 * vec4(x0, 1.0 - y0, 0.0, 1.0)).xy`. Without it, a lens picture can be upside down.
+5. Draw the mesh with these values. The fragment shader mixes the two lenses:
 
 ```glsl
 color = w >= 1.0 ? texture(lens0, p0) : w <= 0.0 ? texture(lens1, p1) : mix(texture(lens1, p1), texture(lens0, p0), w);
 ```
+
+The streams of a Bullet Time clip show only the lower half of each lens. Use them as they are, without a pad. Where the
+position of the lens has y below 0, draw black.
 
 The picture is the same as that of a stitch without the seam flow and the colour fusion. Thus an object near the camera can
 be double at the seam. When the video stops, show the stitched frame from `VideoStitcher.frame`.
@@ -906,7 +937,7 @@ packages, your program does it. This is the packet, here for a photo of 11904 x 
  GPano:CroppedAreaLeftPixels="0" GPano:CroppedAreaTopPixels="0"/></rdf:RDF></x:xmpmeta>
 ```
 
-With sharp (0.34.3 or later): `.withXmp(packet)` before `.toFile`. With Pillow (11 or later): `save("out.jpg", xmp=packet.encode(),
+With sharp (0.34.3 or later): `.withXmp(packet)` before `.toFile`. sharp does not keep the EXIF data of the source. With Pillow (11 or later): `save("out.jpg", xmp=packet.encode(),
 exif=image.getexif())`, where `image` is the source as `Image.open` gave it.
 
 ## Photo stitch on the GPU
