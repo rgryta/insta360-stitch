@@ -345,6 +345,13 @@ def test_gives_a_photo_in_bands_and_an_error_of_the_handler_stops_it(synthetic_x
     assert calls == [0, 10]
     with pytest.raises(TypeError):
         file.stitch_photo_bands(pattern, 64, 32, 10, None, 4)
+
+    async def coroutine(first_row, band):
+        calls.append(first_row)
+
+    # Nothing would run it.
+    with pytest.raises(TypeError, match="async"), pytest.warns(RuntimeWarning, match="never awaited"):
+        file.stitch_photo_bands(pattern, 64, 32, 10, coroutine, 4)
     for raw, rows in ((pattern, 0), (bytes(10), 10), (memoryview(pattern + pattern)[::2], 10)):
         with pytest.raises(ValueError):
             file.stitch_photo_bands(raw, 64, 32, rows, fails, 4)

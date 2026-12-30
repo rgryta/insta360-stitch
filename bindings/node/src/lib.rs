@@ -1,6 +1,7 @@
 //! The Node.js bindings. A trailer read reads only the records that it needs.
 //! The stitch operations run on the libuv thread pool. Thus, they do not stop the event loop.
 
+use std::cell::RefCell;
 use std::ffi::{c_void, OsString};
 use std::io::BufReader;
 use std::ops::Range;
@@ -8,7 +9,7 @@ use std::path::Path;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use insta360_stitch as core;
 use napi::bindgen_prelude::*;
@@ -627,12 +628,22 @@ impl Task for StitchPhoto {
     }
 }
 
+/// Gives the result of the handler to the stitch.
+type Answer = Sender<Result<()>>;
+
 /// A band for the JS handler. `answer` gets the result of the handler.
 struct Band {
     first_row: usize,
     pixels: Vec<u8>,
-    answer: Sender<Result<()>>,
+    answer: Answer,
+    thrown: Arc<Mutex<Option<Thrown>>>,
 }
+
+/// What a handler threw: an object with the member `value`, because a reference to a string or a symbol is not possible.
+struct Thrown(Ref<()>);
+
+// SAFETY: only the JS thread uses the reference.
+unsafe impl Send for Thrown {}
 
 /// Gives a band to the JS handler. Node.js calls it on the JS thread.
 unsafe extern "C" fn give_band(
@@ -657,11 +668,34 @@ unsafe extern "C" fn give_band(
         };
         let first_row = js.create_uint32(band.first_row as u32)?.into_unknown();
         let pixels = output_buffer(js, band.pixels)?.into_unknown();
-        let result = handler.call(None, &[first_row, pixels]);
-        // The conversion of a thrown value to an error can throw too (a symbol). Node.js ends the process for an exception
-        // that stays.
-        unsafe { sys::napi_get_and_clear_last_exception(env, &mut null_mut()) };
-        if result?.is_promise()? {
+        let arguments = unsafe { [first_row.raw(), pixels.raw()] };
+        let (mut result, mut value) = (null_mut(), null_mut());
+        // SAFETY: the values are from this environment. `call` of napi-rs gives another error for a value that is not a
+        // native `Error`, for example the `AbortError` of a signal.
+        let status = unsafe {
+            let this = js.get_undefined()?.raw();
+            let args = arguments.as_ptr();
+            sys::napi_call_function(env, this, handler.raw(), 2, args, &mut result)
+        };
+        if status == sys::Status::napi_pending_exception {
+            // Node.js ends the process for an exception that stays.
+            check_status!(unsafe { sys::napi_get_and_clear_last_exception(env, &mut value) })?;
+            let mut holder = js.create_object()?;
+            // SAFETY: as above.
+            holder.set_named_property("value", unsafe { Unknown::from_raw(env, value)? })?;
+            *band.thrown.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(Thrown(js.create_reference(holder)?));
+            return Err(Error::from_reason("the handler threw an error"));
+        }
+        check_status!(status)?;
+        // SAFETY: as above.
+        let result = unsafe { Unknown::from_raw(env, result)? };
+        if result.is_promise()? {
+            // Else its error ends the process before the caller sees the error below.
+            let promise: Object = unsafe { result.cast() };
+            let nothing = js.create_function_from_closure("nothing", |_| Ok(()))?;
+            let catch: JsFunction = promise.get_named_property("catch")?;
+            catch.call(Some(&promise), &[nothing.into_unknown()])?;
             return Err(Error::from_reason(
                 "invalid argument: the handler gave a promise; it must not be async",
             ));
@@ -676,26 +710,47 @@ fn process_ends() -> Error {
     Error::from_reason("the process or the Worker ends")
 }
 
-/// Calls `process.<method>('exit', listener)`.
-fn exit_listener(env: Env, method: &str, listener: JsFunction) -> Result<()> {
-    let process: Object = env.get_global()?.get_named_property("process")?;
-    let method: JsFunction = process.get_named_property(method)?;
-    let event = env.create_string("exit")?.into_unknown();
-    let arguments = [event, listener.into_unknown()];
-    method.call(Some(&process), &arguments).map(drop)
+thread_local! {
+    /// The stitches with a handler on this JS thread. `None`: the listener for the end of the process is not there yet.
+    static STITCHES: RefCell<Option<Vec<Weak<Answer>>>> = const { RefCell::new(None) };
+}
+
+/// `process.exit` waits for the libuv threads. A stitch that waits for its handler then waits for all time. Thus, the end
+/// of the process answers in place of the handler. One listener is sufficient for all the stitches of a JS thread.
+fn answer_at_exit(env: Env, answer: &Arc<Answer>) -> Result<()> {
+    if STITCHES.with_borrow(Option::is_none) {
+        let listener = env.create_function_from_closure("stopStitches", |_| {
+            STITCHES.with_borrow(|stitches| {
+                for answer in stitches.iter().flatten().filter_map(Weak::upgrade) {
+                    let _ = answer.send(Err(process_ends()));
+                }
+            });
+            Ok(())
+        })?;
+        let process: Object = env.get_global()?.get_named_property("process")?;
+        // Before the other listeners: after an error in one of them, the next ones do not run.
+        let add: JsFunction = process.get_named_property("prependListener")?;
+        let event = env.create_string("exit")?.into_unknown();
+        add.call(Some(&process), &[event, listener.into_unknown()])?;
+    }
+    STITCHES.with_borrow_mut(|stitches| {
+        let stitches = stitches.get_or_insert_default();
+        stitches.retain(|answer| answer.strong_count() > 0);
+        stitches.push(Arc::downgrade(answer));
+    });
+    Ok(())
 }
 
 /// The JS handler of a photo in bands, for the thread of the stitch. `ThreadsafeFunction` of napi-rs ends the process
 /// when the handler throws, and gives no answer when the environment ended.
 struct BandHandler {
     function: sys::napi_threadsafe_function,
-    answer: Sender<Result<()>>,
+    answer: Arc<Answer>,
     answers: Receiver<Result<()>>,
-    /// The listener for the end of the process.
-    on_exit: Ref<()>,
+    thrown: Arc<Mutex<Option<Thrown>>>,
 }
 
-// SAFETY: each thread can call the function, and only `free` uses the reference, on the JS thread.
+// SAFETY: each thread can call the function.
 unsafe impl Send for BandHandler {}
 
 impl BandHandler {
@@ -706,12 +761,9 @@ impl BandHandler {
             ));
         }
         let (answer, answers) = channel();
-        // `process.exit` waits for the libuv threads. A stitch that waits for its handler then waits for all time.
-        let stop = answer.clone();
-        let listener = env.create_function_from_closure("stopStitch", move |_| {
-            let _ = stop.send(Err(process_ends()));
-            Ok(())
-        })?;
+        let answer = Arc::new(answer);
+        // First: after an error here, there is no function to free.
+        answer_at_exit(env, &answer)?;
         let name = env.create_string("insta360_stitch_bands")?;
         let mut function = null_mut();
         // SAFETY: the values are from this environment.
@@ -730,14 +782,12 @@ impl BandHandler {
                 &mut function,
             )
         })?;
-        let handler = BandHandler {
+        Ok(BandHandler {
             function,
             answer,
             answers,
-            on_exit: env.create_reference(&listener)?,
-        };
-        exit_listener(env, "on", listener)?;
-        Ok(handler)
+            thrown: Default::default(),
+        })
     }
 
     /// Gives a band to the handler and waits for its result.
@@ -745,7 +795,8 @@ impl BandHandler {
         let band = Box::into_raw(Box::new(Band {
             first_row,
             pixels: pixels.to_vec(),
-            answer: self.answer.clone(),
+            answer: Sender::clone(&self.answer),
+            thrown: self.thrown.clone(),
         }));
         // SAFETY: an environment that ends waits for its tasks before it ends its functions, and `free` comes after the task.
         let status = unsafe {
@@ -771,11 +822,35 @@ impl BandHandler {
                 sys::ThreadsafeFunctionReleaseMode::release,
             )
         };
-        // An error in an environment that ended: then the process does not need it.
-        let _ = env
-            .get_reference_value(&self.on_exit)
-            .and_then(|listener| exit_listener(env, "removeListener", listener));
-        self.on_exit.unref(env).map(drop)
+        match self.thrown() {
+            Some(mut thrown) => thrown.0.unref(env).map(drop),
+            None => Ok(()),
+        }
+    }
+
+    fn thrown(&self) -> Option<Thrown> {
+        self.thrown.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// A promise that is rejected with what the handler threw. `None`: it threw nothing.
+    fn rejected(&self, env: Env) -> Result<Option<Unknown>> {
+        let Some(mut thrown) = self.thrown() else {
+            return Ok(None);
+        };
+        let holder = env.get_reference_value::<Object>(&thrown.0);
+        thrown.0.unref(env)?;
+        let value: Unknown = holder?.get_named_property("value")?;
+        let (mut deferred, mut promise) = (null_mut(), null_mut());
+        // SAFETY: the values are from this environment.
+        unsafe {
+            check_status!(sys::napi_create_promise(
+                env.raw(),
+                &mut deferred,
+                &mut promise
+            ))?;
+            check_status!(sys::napi_reject_deferred(env.raw(), deferred, value.raw()))?;
+            Unknown::from_raw(env.raw(), promise).map(Some)
+        }
     }
 }
 
@@ -799,7 +874,7 @@ pub struct StitchPhotoBands {
 
 impl Task for StitchPhotoBands {
     type Output = ();
-    type JsValue = ();
+    type JsValue = Unknown;
 
     fn compute(&mut self) -> Result<Self::Output> {
         guarded(|| {
@@ -824,8 +899,13 @@ impl Task for StitchPhotoBands {
         })
     }
 
-    fn resolve(&mut self, _env: Env, _output: Self::Output) -> Result<Self::JsValue> {
-        Ok(())
+    fn resolve(&mut self, env: Env, _output: Self::Output) -> Result<Self::JsValue> {
+        Ok(env.get_undefined()?.into_unknown())
+    }
+
+    fn reject(&mut self, env: Env, error: Error) -> Result<Self::JsValue> {
+        // napi-rs rejects only with an `Error`. The promise of the task takes the state of this one.
+        self.handler.rejected(env)?.ok_or(error)
     }
 
     fn finally(&mut self, env: Env) -> Result<()> {
@@ -1325,7 +1405,7 @@ pub struct EncoderArgs {
     pub ten_bits: Option<bool>,
     /// The options of the video codec, for example `['-c:v', 'libx264', '-crf', '20']`. More output options are possible
     /// here, for example `-an` for a video without sound. If there are none, the codec is libx264, or libx265 for 10 bits.
-    /// HEVC gets `-tag:v hvc1` before them.
+    /// Else give the codec also: without it, ffmpeg selects one. HEVC gets `-tag:v hvc1` before them.
     pub video: Option<Vec<String>>,
     /// The path of a file with the text of `Recording.soundList`, for a recording of more than one file.
     pub sound_list: Option<String>,

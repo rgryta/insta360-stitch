@@ -1075,12 +1075,13 @@ test('gives a photo to the handler in bands, one after the other', async () => {
     assert.deepEqual(Buffer.concat(bands), whole);
   }
   assert.equal(file.photoGpuReason, 'the GPU is off (gpu option)');
-  assert.equal(process.listenerCount('exit'), listeners);
+  // One listener is sufficient for all photos.
+  await Promise.all(Array.from({ length: 12 }, () => file.stitchPhotoBands(photoPattern, 64, 32, 3, 32, () => {})));
+  assert.ok(process.listenerCount('exit') <= listeners + 1);
 });
 
 test('an error in the handler stops the photo and goes to the caller', async () => {
   const file = await Insta360File.open(syntheticX5(), 'off');
-  const listeners = process.listenerCount('exit');
   const bands = (handler, ...values) => {
     const [raw = photoPattern, width = 64, height = 32, channels = 3, rows = 8] = values;
     return file.stitchPhotoBands(raw, width, height, channels, rows, handler);
@@ -1089,13 +1090,15 @@ test('an error in the handler stops the photo and goes to the caller', async () 
   let calls = 0;
   await assert.rejects(bands(() => { if (++calls === 2) throw error; }), (got) => got === error);
   assert.equal(calls, 2);
-  for (const wrong of ['stop', undefined, Symbol('stop'), Object.create(null)]) {
-    await assert.rejects(bands(() => { throw wrong; }), Error);
+  // A DOMException, for example of `signal.throwIfAborted()`, is not a native error of V8.
+  for (const wrong of ['stop', undefined, Symbol('stop'), Object.create(null), AbortSignal.abort().reason]) {
+    await assert.rejects(bands(() => { throw wrong; }), (got) => got === wrong);
   }
   // The stitch does not wait for a promise, thus an error in it would be lost.
   calls = 0;
   await assert.rejects(bands(async () => { calls++; }), /^Error: invalid argument: .*promise/);
   assert.equal(calls, 1);
+  await assert.rejects(bands(async () => { throw error; }), /^Error: invalid argument: .*promise/);
   const none = () => assert.fail('the handler has a band');
   for (const values of [
     [Buffer.alloc(10)],
@@ -1108,7 +1111,6 @@ test('an error in the handler stops the photo and goes to the caller', async () 
   await assert.rejects(bands(none, Buffer.alloc(27), 3, 3), /^Error: unsupported/);
   for (const wrong of [undefined, 'abc', {}]) assert.throws(() => bands(wrong), /^Error: invalid argument: .*function/);
   assert.throws(() => bands(none, 'abc'), /^Error: invalid argument: .*Buffer/);
-  assert.equal(process.listenerCount('exit'), listeners);
   // The file is usable after the errors, also for photos at the same time.
   const count = async () => { let n = 0; await bands(() => { n++; }); return n; };
   assert.deepEqual(await Promise.all(Array.from({ length: 6 }, count)), [4, 4, 4, 4, 4, 4]);
@@ -1119,6 +1121,8 @@ test('the process ends while a photo waits for the handler', () => {
   const module = Object.keys(require.cache).find((path) => path.endsWith('.node'));
   const script = `
     const [, module, photo, place] = process.argv;
+    // The listeners after it do not run.
+    if (place === 'listener') process.on('exit', () => { throw new Error('stop'); });
     require(module).Insta360File.open(photo, 'off').then((file) => {
       const end = () => { if (place === 'error') throw new Error('stop'); process.exit(3); };
       file.stitchPhotoBands(Buffer.alloc(64 * 32 * 3), 64, 32, 3, 1, place === 'handler' ? end : () => {});
@@ -1129,7 +1133,7 @@ test('the process ends while a photo waits for the handler', () => {
       });
     });`;
   const photo = syntheticX5();
-  for (const [place, code] of [['handler', 3], ['later', 3], ['error', 1]]) {
+  for (const [place, code] of [['handler', 3], ['later', 3], ['error', 1], ['listener', 3]]) {
     const { status, signal } = spawnSync(process.execPath, ['-e', script, module, photo, place], { timeout: 20_000 });
     assert.deepEqual([status, signal], [code, null], place);
   }

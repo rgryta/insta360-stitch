@@ -538,9 +538,16 @@ impl Insta360File {
             data: bytes_of(&raw),
         };
         let each = |first_row: usize, band: &[u8]| {
-            Python::attach(|py| handler.call1(py, (first_row, PyBytes::new(py, band))))
-                .map(drop)
-                .map_err(CallError)
+            Python::attach(|py| {
+                let result = handler
+                    .bind(py)
+                    .call1((first_row, PyBytes::new(py, band)))?;
+                match result.hasattr("__await__")? {
+                    true => Err(PyTypeError::new_err("handler must not be async")),
+                    false => Ok(()),
+                }
+            })
+            .map_err(CallError)
         };
         py.detach(|| guarded(|| Ok(self.stitcher.photo_bands(&source, rows_per_band, each))))?
             .map_err(|error| error.0)
