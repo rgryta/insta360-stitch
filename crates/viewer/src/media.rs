@@ -6,8 +6,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use insta360_stitch::{
-    band_offset, stitch_photo, video_key_samples, video_sample_times, FrameOptions, FrameRotation,
-    Image, RecordingOptions, Stitcher, VideoStitcher, VideoStitcherOptions,
+    band_offset, next_part_of, stitch_photo, video_key_samples, video_sample_times, FrameOptions,
+    FrameRotation, Image, RecordingOptions, Stitcher, VideoStitcher, VideoStitcherOptions,
 };
 
 use crate::input::*;
@@ -137,14 +137,11 @@ fn parts_of(path: &Path) -> Vec<PathBuf> {
     std::iter::successors(Some(path.to_path_buf()), next).collect()
 }
 
-/// The small copies of all the parts, by the names of the camera: `LRV_<date>_<time>_01_<number>.lrv` is that of
-/// `VID_<date>_<time>_00_<number>.insv`.
+/// The small copies of all the parts.
 fn small_copies_of(parts: &[PathBuf]) -> Option<Vec<PathBuf>> {
     let small = |part: &PathBuf| {
-        let name = part.file_stem()?.to_str()?.strip_prefix("VID_")?;
-        let at = name.rfind("_00_")?;
-        let name = format!("LRV_{}_01_{}.lrv", &name[..at], &name[at + 4..]);
-        Some(part.with_file_name(name)).filter(|file| file.exists())
+        let names = insta360_stitch::small_copies_of(part)?;
+        names.into_iter().find(|file| file.exists())
     };
     parts.iter().map(small).collect()
 }

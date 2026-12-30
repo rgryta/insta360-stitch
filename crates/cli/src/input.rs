@@ -8,8 +8,8 @@ use std::process::{Command, Stdio};
 
 use image::{ImageFormat, ImageReader};
 use insta360_stitch::{
-    check_different_files, check_photo_layout, read_trailer, Error, Recording, RecordingOptions,
-    RecordingPart, Stitcher, Trailer,
+    check_different_files, check_photo_layout, first_lens_of, read_trailer, second_lens_of, Error,
+    Recording, RecordingOptions, RecordingPart, Stitcher, Trailer,
 };
 use zune_jpeg::zune_core::{bytestream::ZCursor, options::DecoderOptions as JpegOptions};
 
@@ -244,15 +244,6 @@ pub fn different_lengths(input: &Path, probe: &Probe) -> Option<String> {
     })
 }
 
-/// The next file of a split recording, by the names of the camera: only the last number of the name changes.
-pub fn next_part_of(input: &Path) -> Option<PathBuf> {
-    let (start, number) = input.file_stem()?.to_str()?.rsplit_once('_')?;
-    let next = number.parse::<u32>().ok()?.checked_add(1)?;
-    let width = number.len();
-    let extension = input.extension()?.to_str()?;
-    Some(input.with_file_name(format!("{start}_{next:0width$}.{extension}")))
-}
-
 /// The frames that the command stitches: the number of the first frame, and the number of frames.
 #[derive(Clone, Copy, Debug)]
 pub struct FrameRange {
@@ -358,20 +349,6 @@ pub fn probe(ffprobe: &str, input: &Path, second_lens: Option<&Path>) -> Result<
     }
     probe.file_bitrate = file_bitrate(bytes, probe.frame_count, probe.fps);
     Ok(probe)
-}
-
-/// The file with the second lens, by the names of the camera: `VID_<date>_<time>_00_<number>.insv` has lens 0 and the
-/// camera data, and `VID_<date>_<time>_10_<number>.insv` has lens 1.
-pub fn second_lens_of(input: &Path) -> Option<PathBuf> {
-    let name = input.file_name()?.to_str()?;
-    let at = name.rfind("_00_")?;
-    Some(input.with_file_name(format!("{}_10_{}", &name[..at], &name[at + 4..])))
-}
-
-/// The file with lens 0 of a `_10_` file, which has no trailer (see `second_lens_of`).
-pub fn first_lens_of(path: &Path) -> Option<PathBuf> {
-    let (start, end) = path.file_name()?.to_str()?.rsplit_once("_10_")?;
-    Some(path.with_file_name(format!("{start}_00_{end}")))
 }
 
 /// The message for the user when `is_old_ffmpeg` gives `true`.

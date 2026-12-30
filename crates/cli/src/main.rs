@@ -12,7 +12,8 @@ use insta360_stitch::math::IDENTITY;
 #[cfg(feature = "gpu")]
 use insta360_stitch::GpuStitcher;
 use insta360_stitch::{
-    band_offset, check_different_files, gps_track, merge_bracket_owned, preview_rgb, read_preview,
+    band_offset, check_different_files, exif_segment, first_lens_of, gps_track,
+    merge_bracket_owned, next_part_of, panorama_xmp, preview_rgb, read_preview,
     stitch_photo_band_with, trailer_length, write_spherical_mp4_file, Defringer, DenoiseSettings,
     Denoiser, FrameFlow, FrameFusion, FrameOptions, GpuMode, Image, LensModel, PhotoSeam,
     RecordingOptions, SeamModel, Stabilization, Stitcher, Trailer, MAX_VIDEO_WIDTH, TAIL_LENGTH,
@@ -571,22 +572,6 @@ fn encode_panorama(
     exif: Option<Vec<u8>>,
 ) -> Result<()> {
     let (width, height) = rows.size();
-    let xmp = format!(
-        concat!(
-            "http://ns.adobe.com/xap/1.0/\0",
-            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#,
-            r#"<rdf:Description rdf:about="" xmlns:GPano="http://ns.google.com/photos/1.0/panorama/" "#,
-            r#"GPano:ProjectionType="equirectangular" GPano:UsePanoramaViewer="True" "#,
-            r#"GPano:FullPanoWidthPixels="{w}" GPano:FullPanoHeightPixels="{h}" "#,
-            r#"GPano:CroppedAreaImageWidthPixels="{w}" GPano:CroppedAreaImageHeightPixels="{h}" "#,
-            r#"GPano:CroppedAreaLeftPixels="0" GPano:CroppedAreaTopPixels="0" "#,
-            // The initial view of the Insta360 Studio export.
-            r#"GPano:InitialViewVerticalFOVDegrees="95" GPano:InitialHorizontalFOVDegrees="100" "#,
-            r#"GPano:StitchingSoftware="insta360-stitch"/></rdf:RDF></x:xmpmeta>"#
-        ),
-        w = width,
-        h = height
-    );
     let stripe_rows = 8 * block_size(quality);
     let encode = |rgb: &[u8], segments: Vec<Vec<u8>>| {
         let mut jpeg = Vec::new();
@@ -601,7 +586,10 @@ fn encode_panorama(
         Ok::<_, EncodingError>(jpeg)
     };
     // The header comes from a small image. It has all that is before the data of the first stripe.
-    let segments = exif.into_iter().chain([xmp.into_bytes()]).collect();
+    let segments = exif
+        .into_iter()
+        .chain([panorama_xmp(width, height)])
+        .collect();
     let mut header = encode(&vec![0; width * 3], segments)?;
     let (frame, data) = frame_and_data(&header);
     header[frame + 5..][..2].copy_from_slice(&(height as u16).to_be_bytes());
@@ -720,32 +708,6 @@ fn write_and_rename(
         std::fs::remove_file(&part).ok();
     }
     result
-}
-
-/// The EXIF segment of a JPEG file (the APP1 segment that starts with "Exif\0\0"), without its marker and
-/// length. `None` if the file has no EXIF segment before the image data.
-fn exif_segment(jpeg: impl Read) -> Option<Vec<u8>> {
-    let mut jpeg = BufReader::new(jpeg);
-    let mut two = [0u8; 2];
-    jpeg.read_exact(&mut two).ok()?;
-    if two != [0xff, 0xd8] {
-        return None;
-    }
-    loop {
-        let mut marker = [0u8; 2];
-        jpeg.read_exact(&mut marker).ok()?;
-        // SOS (start of the image data) or not a marker: no more segments.
-        if marker[0] != 0xff || marker[1] == 0xda {
-            return None;
-        }
-        jpeg.read_exact(&mut two).ok()?;
-        let len = usize::from(u16::from_be_bytes(two)).checked_sub(2)?;
-        let mut data = vec![0u8; len];
-        jpeg.read_exact(&mut data).ok()?;
-        if marker[1] == 0xe1 && data.starts_with(b"Exif\0\0") {
-            return Some(data);
-        }
-    }
 }
 
 /// Tells if the file ends as each file of the camera, also when its data is damaged. An error if it cannot be read: it can

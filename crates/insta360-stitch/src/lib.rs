@@ -26,11 +26,13 @@ mod defringe;
 mod denoise;
 mod dis;
 mod error;
+mod files;
 mod fusion;
 mod gps;
 #[cfg(feature = "gpu")]
 mod gpu;
 mod hdr;
+mod jpeg;
 mod lens;
 pub mod math;
 mod metadata;
@@ -60,9 +62,13 @@ pub use denoise::{
 #[doc(hidden)]
 pub use error::open_file;
 pub use error::{Error, Result};
+pub use files::{
+    first_lens_of, group_files, next_part_of, second_lens_of, small_copies_of, CameraFile,
+};
 pub use fusion::FusionHistory;
 pub use gps::{gps_track, gpx};
 pub use hdr::{merge_bracket, merge_bracket_owned, Merged};
+pub use jpeg::{add_photo_metadata, exif_segment, panorama_xmp};
 pub use lens::{band_offset, blend_weight, Lens, LensModel, Mei, RaySample, RowMaps};
 pub use metadata::{HdrMode, HdrProcessType, MctfProcessType, OffsetState, SubMediaType};
 pub use mp4::{
