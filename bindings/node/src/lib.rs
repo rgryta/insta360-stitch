@@ -275,6 +275,17 @@ impl Insta360File {
         self.stitcher.photo_gpu()?.err()
     }
 
+    /// Makes a live view of a photo, with one frame (0). `lensSize` is the height of the photo in the file. For a video,
+    /// use `Recording.liveView`.
+    #[napi]
+    pub fn live_view(&self, lens_size: u32) -> Result<LiveView> {
+        guarded(|| {
+            core::LiveView::photo(&self.stitcher, lens_size as usize)
+                .map(LiveView)
+                .map_err(to_js)
+        })
+    }
+
     /// The width and height of the preview, or null if the trailer has no preview.
     #[napi(getter)]
     pub fn preview_size(&self) -> Option<Size> {
@@ -1028,6 +1039,19 @@ impl Recording {
             .map_err(to_js)
     }
 
+    /// Makes a live view of the frames of the range, for a player. `lensSize` is the size of the lens streams in the file.
+    /// `smallCopy`: the file is a small copy of the camera (.lrv).
+    #[napi]
+    pub fn live_view(&self, lens_size: u32, small_copy: Option<bool>) -> Result<LiveView> {
+        guarded(|| {
+            let small_copy = small_copy.unwrap_or(false);
+            let rotations = self.rotations.clone();
+            core::LiveView::video(&self.stitcher, rotations, lens_size as usize, small_copy)
+                .map(LiveView)
+                .map_err(to_js)
+        })
+    }
+
     /// Makes a stitcher for the frames of the range. `lensSize` is the size of the lens streams in the file. The start
     /// of the GPU can take seconds; it runs on the libuv thread pool.
     #[napi(ts_return_type = "Promise<VideoStitcher>")]
@@ -1154,6 +1178,31 @@ impl Task for CreateVideoStitcher {
             gpu: video.gpu().map(str::to_string),
             gpu_reason: video.gpu_reason().map(str::to_string),
             native: Native::new(env, "video stitcher", video)?,
+        })
+    }
+}
+
+/// Gives where the two lens pictures show the directions of a view, to draw a video or a photo on a screen without a
+/// stitch of the full sphere. From `Recording.liveView` or `Insta360File.liveView`. The app keeps the decoded lens
+/// pictures on the GPU and draws a mesh over its screen: with `points`, each corner of the mesh gets its position in the
+/// two pictures and the weight to mix them. The seam flow and the colour fusion are not in it: at the seam, a stitched
+/// frame is better.
+#[napi]
+pub struct LiveView(core::LiveView);
+
+#[napi]
+impl LiveView {
+    /// The lens positions of frame `n` of the range (0 for a photo) for the directions of a view.
+    /// A direction has 3 values, of any length: x (right), y (up) and z (to the centre of the stitched picture). The
+    /// result has 5 values for each one: x and y in the picture of lens 0, x and y in that of lens 1 (0 to 1, from the top
+    /// left corner of the lens picture), and the weight of lens 0 (0 to 1). When a weight is 0, the position in that lens
+    /// has no meaning.
+    /// Between two corners of a mesh, a linear interpolation is sufficient when they are not more than 1 degree apart.
+    #[napi]
+    pub fn points(&self, n: f64, directions: &[f32]) -> Result<Float32Array> {
+        guarded(|| {
+            let points = frame_number(n).and_then(|n| self.0.points(n, directions));
+            points.map(Float32Array::new).map_err(to_js)
         })
     }
 }

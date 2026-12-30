@@ -467,6 +467,29 @@ test('gives the row of the band streams of a Bullet Time recording', async () =>
   assert.throws(() => usual.bandOffset(64, 32), /unsupported/);
 });
 
+test('gives the lens positions of a live view', async () => {
+  const near = (points, expected) =>
+    expected.forEach((value, i) => assert.ok(Math.abs(points[i] - value) < 1e-3, `${points[i]} is not ${value}`));
+  // To the centre of the stitched picture, to the opposite side, and to the seam on the right.
+  const directions = Float32Array.of(0, 0, 1, 0, 0, -2, 1, 0, 0);
+  const video = (await openVideo()).liveView(64);
+  let points = video.points(2, directions);
+  assert.ok(points instanceof Float32Array);
+  // Each lens shows its side alone.
+  assert.deepEqual([points.length, points[4], points[9]], [15, 0, 1]);
+  near([...points.slice(2, 4), ...points.slice(5, 7)], [0.5027, 0.6437, 0.5028, 0.3693]);
+  const photo = await Insta360File.open(syntheticX5());
+  points = photo.liveView(64).points(0, directions);
+  assert.deepEqual([points[4], points[9]], [0, 1]);
+  // At the seam, the two lenses show the direction near their edge.
+  near(points.slice(10), [0.5109, 0.0576, 0.5075, 0.0658, 0.5]);
+  assert.equal(video.points(0, new Float32Array()).length, 0);
+  assert.throws(() => video.points(3, directions), /invalid argument: .*3 frames/);
+  assert.throws(() => video.points(-1, directions), /invalid argument/);
+  assert.throws(() => video.points(0, directions.subarray(1)), /invalid argument: .*3 values/);
+  assert.throws(() => photo.liveView(7), /unsupported/);
+});
+
 test('the denoiser takes frames with 10 bits', async () => {
   const denoiser = new Denoiser(WIDTH, HEIGHT, 1, null, 'off', true);
   assert.equal(denoiser.frameBytes, WIDTH * HEIGHT * 3);

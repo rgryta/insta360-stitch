@@ -32,6 +32,8 @@ use rayon::prelude::*;
 mod gpu;
 #[cfg(feature = "gpu")]
 pub use gpu::GpuVideo;
+mod live;
+pub use live::LiveView;
 mod sequence;
 pub use sequence::{VideoStitcher, VideoStitcherOptions};
 
@@ -347,15 +349,8 @@ impl FrameStitcher {
         point
     }
 
-    /// The data to draw a live view: for each view direction, where the two lens pictures show it. The app draws only
-    /// the part of the sphere on its screen, directly from the decoded lens pictures: give the directions of the corners
-    /// of a mesh on the screen (one for each 30 to 40 pixels is sufficient), use the positions as texture coordinates and
-    /// mix the two samples with the weight. It needs no stitched frame. The seam flow and the colour fusion are not in it.
-    ///
-    /// A direction is x (right), y (up), z (to the centre of the stitched picture), of any length. The result has for
-    /// each one: x and y in lens 0, x and y in lens 1 (0 to 1 over the lens picture, from its top left corner), and the
-    /// weight of lens 0 (0 to 1).
-    pub fn view_points(&self, rotation: &FrameRotation, directions: &[[f32; 3]]) -> Vec<[f32; 5]> {
+    /// See [`LiveView::points`].
+    fn view_points(&self, rotation: &FrameRotation, directions: &[[f32; 3]]) -> Vec<[f32; 5]> {
         let size = self.lens_size as f32;
         let view = |d: &[f32; 3]| {
             // See `direction`: the centre of the output is at -z.

@@ -154,6 +154,8 @@ internal object Native {
 
     @JvmStatic external fun liveNew(recording: Long, lensSize: Int, smallCopy: Boolean): Long
 
+    @JvmStatic external fun liveNewPhoto(file: Long, lensSize: Int): Long
+
     @JvmStatic external fun liveFree(handle: Long)
 
     /** 3 values for each direction, 5 values for each point. */

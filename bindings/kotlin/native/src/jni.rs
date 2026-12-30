@@ -21,7 +21,7 @@ fn gpu_mode(off: jboolean) -> core::GpuMode {
 
 use crate::{
     add_spherical_metadata, core, guarded, photo_band, size,
-    video::{seconds, LiveHandle, Part, RecordingHandle, VideoArgs, VideoHandle},
+    video::{live_points, seconds, Part, RecordingHandle, VideoArgs, VideoHandle},
     DefringeHandle, DenoiseHandle, Failure, Handle,
 };
 
@@ -948,6 +948,7 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_videoFree<'local>(
     }
 }
 
+/// A live view of a recording.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_eu_gryta_insta360stitch_Native_liveNew<'local>(
     mut env: EnvUnowned<'local>,
@@ -963,6 +964,21 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_liveNew<'local>(
     .resolve::<ThrowJava>()
 }
 
+/// A live view of a photo.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_liveNewPhoto<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    file: jlong,
+    lens_size: jint,
+) -> jlong {
+    env.with_env(|_env| -> JniResult<jlong> {
+        let live = guarded(|| handle(file).live_view(lens_size))?;
+        Ok(Box::into_raw(Box::new(live)) as jlong)
+    })
+    .resolve::<ThrowJava>()
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_eu_gryta_insta360stitch_Native_liveFree<'local>(
     _env: EnvUnowned<'local>,
@@ -970,12 +986,12 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_liveFree<'local>(
     handle: jlong,
 ) {
     if handle != 0 {
-        // SAFETY: `handle` comes from `liveNew`, and Kotlin calls `liveFree` one time, after all other calls.
-        drop(unsafe { Box::from_raw(handle as *mut LiveHandle) });
+        // SAFETY: `handle` comes from `liveNew` or `liveNewPhoto`, and Kotlin calls `liveFree` one time, after all other calls.
+        drop(unsafe { Box::from_raw(handle as *mut core::LiveView) });
     }
 }
 
-/// See `LiveHandle::points`.
+/// See `live_points`.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_eu_gryta_insta360stitch_Native_livePoints<'local>(
     mut env: EnvUnowned<'local>,
@@ -987,9 +1003,9 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_livePoints<'local>(
     env.with_env(|env| -> JniResult<_> {
         let mut values = vec![0.0; directions.len(env)?];
         directions.get_region(env, 0, &mut values)?;
-        // SAFETY: a pointer from `liveNew` that is not freed: Kotlin holds the read lock during this call.
-        let live = unsafe { &*(handle as *const LiveHandle) };
-        let points = guarded(|| live.points(n, &values))?;
+        // SAFETY: a pointer from `liveNew` or `liveNewPhoto` that is not freed: Kotlin holds the read lock during this call.
+        let live = unsafe { &*(handle as *const core::LiveView) };
+        let points = guarded(|| live_points(live, n, &values))?;
         let array = env.new_float_array(points.len())?;
         array.set_region(env, 0, &points)?;
         Ok(array)

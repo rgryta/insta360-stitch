@@ -28,12 +28,6 @@ pub struct VideoHandle {
     pub gpu_reason: Option<String>,
 }
 
-/// The lens positions for a live view. Kotlin keeps a pointer to it, and frees it one time.
-pub struct LiveHandle {
-    frames: core::FrameStitcher,
-    rotations: Arc<[core::FrameRotation]>,
-}
-
 /// A file of a recording: the path, the number of frames and the file with lens 1.
 pub type Part = (String, i32, Option<String>);
 
@@ -163,36 +157,32 @@ impl RecordingHandle {
         })
     }
 
-    /// The data of a live view for the frames of the range. It does not need this recording after the call.
-    pub fn live_view(&self, lens_size: i32, small_copy: bool) -> Result<LiveHandle, Failure> {
-        let options = core::FrameOptions {
-            small_copy,
-            ..Default::default()
-        };
+    /// A live view of the frames of the range. It does not need this recording after the call.
+    pub fn live_view(&self, lens_size: i32, small_copy: bool) -> Result<core::LiveView, Failure> {
         let lens_size = size(lens_size, "lensSize")?;
-        Ok(LiveHandle {
-            frames: self.stitcher.frame_stitcher_with(lens_size, &options)?,
-            rotations: Arc::clone(&self.rotations),
-        })
+        let rotations = Arc::clone(&self.rotations);
+        Ok(core::LiveView::video(
+            &self.stitcher,
+            rotations,
+            lens_size,
+            small_copy,
+        )?)
     }
 }
 
-impl LiveHandle {
-    /// 5 values for each direction (3 values), see `core::FrameStitcher::view_points`.
-    pub fn points(&self, n: i32, directions: &[f32]) -> Result<Vec<f32>, Failure> {
-        let count = self.rotations.len();
-        let rotation = (size(n, "n")?.lt(&count)).then(|| &self.rotations[n as usize]);
-        let rotation = rotation
-            .ok_or_else(|| invalid(format!("the range has {count} frames, no frame {n}")))?;
-        let (directions, rest) = directions.as_chunks::<3>();
-        if !rest.is_empty() {
-            return Err(invalid("a direction has 3 values"));
-        }
-        Ok(self
-            .frames
-            .view_points(rotation, directions)
-            .into_flattened())
+impl crate::Handle {
+    /// A live view of a photo. It does not need this file after the call.
+    pub fn live_view(&self, lens_size: i32) -> Result<core::LiveView, Failure> {
+        Ok(core::LiveView::photo(
+            &self.stitcher,
+            size(lens_size, "lensSize")?,
+        )?)
     }
+}
+
+/// 5 values for each direction (3 values), see `core::LiveView::points`.
+pub fn live_points(view: &core::LiveView, n: i32, directions: &[f32]) -> Result<Vec<f32>, Failure> {
+    Ok(view.points(size(n, "n")?, directions)?)
 }
 
 impl VideoHandle {

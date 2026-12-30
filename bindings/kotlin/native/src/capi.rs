@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 
 use crate::{
     add_spherical_metadata, core, guarded, invalid, photo_band, size,
-    video::{seconds, Part, RecordingHandle, VideoArgs, VideoHandle},
+    video::{live_points, seconds, Part, RecordingHandle, VideoArgs, VideoHandle},
     DefringeHandle, Failure, Handle,
 };
 
@@ -692,6 +692,112 @@ pub unsafe extern "C" fn i360_recording_band_offset(
                 unsafe { recording_arg(recording) }?.band_offset(lens_width, lens_height)?;
             // SAFETY: `row` is not null and valid.
             unsafe { *row = offset };
+            Ok(())
+        }),
+        error,
+    )
+}
+
+/// Writes the live view that `make` gives to `*out`. After a failure, `*out` is null.
+///
+/// # Safety
+/// `out` is null or a valid pointer. `error` is null or valid.
+unsafe fn write_live(
+    out: *mut *mut core::LiveView,
+    error: *mut *mut c_char,
+    make: impl FnOnce() -> Result<core::LiveView, Failure>,
+) -> i32 {
+    status(
+        guarded(|| {
+            if out.is_null() {
+                return Err(invalid("out is null"));
+            }
+            // SAFETY: `out` is not null and valid.
+            unsafe { *out = std::ptr::null_mut() };
+            let live = make()?;
+            // SAFETY: `out` is not null and valid.
+            unsafe { *out = Box::into_raw(Box::new(live)) };
+            Ok(())
+        }),
+        error,
+    )
+}
+
+/// Writes a new live view of the recording to `*out`. It does not need the recording after the call.
+///
+/// # Safety
+/// `recording` is a pointer from `i360_recording_open` that is not freed. `out` is valid. `error` is null or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_live_new(
+    recording: *const RecordingHandle,
+    lens_size: i32,
+    small_copy: bool,
+    out: *mut *mut core::LiveView,
+    error: *mut *mut c_char,
+) -> i32 {
+    // SAFETY: as the function contract says.
+    unsafe {
+        write_live(out, error, || {
+            recording_arg(recording)?.live_view(lens_size, small_copy)
+        })
+    }
+}
+
+/// Writes a new live view of a photo to `*out`. It does not need the file after the call.
+///
+/// # Safety
+/// `file` is a pointer from `i360_open` that is not freed. `out` is valid. `error` is null or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_live_new_photo(
+    file: *const Handle,
+    lens_size: i32,
+    out: *mut *mut core::LiveView,
+    error: *mut *mut c_char,
+) -> i32 {
+    // SAFETY: as the function contract says.
+    unsafe { write_live(out, error, || file_arg(file)?.live_view(lens_size)) }
+}
+
+/// # Safety
+/// `view` is null or a pointer from `i360_live_new` or `i360_live_new_photo`. Free it one time, after all other calls
+/// on it are complete.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_live_free(view: *mut core::LiveView) {
+    if !view.is_null() {
+        // SAFETY: as the function contract says.
+        drop(unsafe { Box::from_raw(view) });
+    }
+}
+
+/// Writes 5 values to `out` for each of the `count` directions (3 values), see `core::LiveView::points`.
+///
+/// # Safety
+/// `view` is a pointer from `i360_live_new` or `i360_live_new_photo` that is not freed. `directions` has `3 * count`
+/// values and `out` has space for `5 * count` values, or `count` is 0. `error` is null or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_live_points(
+    view: *const core::LiveView,
+    n: i32,
+    directions: *const f32,
+    count: usize,
+    out: *mut f32,
+    error: *mut *mut c_char,
+) -> i32 {
+    status(
+        guarded(|| {
+            // SAFETY: as the function contract says.
+            let view = unsafe { view.as_ref() }.ok_or_else(|| invalid("the live view is null"))?;
+            let directions = match count {
+                0 => &[],
+                _ if directions.is_null() || out.is_null() => {
+                    return Err(invalid("a buffer is null"))
+                }
+                // SAFETY: as the function contract says.
+                _ => unsafe { std::slice::from_raw_parts(directions, 3 * count) },
+            };
+            let points = live_points(view, n, directions)?;
+            // SAFETY: `out` is null only without points, and has space for them.
+            unsafe { write_values(&points, out, points.len()) };
             Ok(())
         }),
         error,

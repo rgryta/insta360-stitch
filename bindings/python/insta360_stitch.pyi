@@ -132,6 +132,11 @@ class Insta360File:
     async def stitch_bracket_async(self, raws: Sequence[Buffer], width: int, height: int) -> bytes:
         """The async form of ``stitch_bracket``. At the end, the copy of the photo into Python stops the event loop
         (approximately 0.1 s for a photo of 11904 x 5952)."""
+    def live_view(self, lens_size: int) -> LiveView:
+        """Makes a live view of a photo, with one frame (0). ``lens_size`` is the height of the photo in the file.
+
+        For a video, use ``Recording.live_view``. Releases the GIL.
+        """
     def video_maps(self, lens_width: int, lens_height: int, width: int | None = None) -> dict[str, int | bytes]:
         """Makes the remap planes for a .insv file with lens streams of ``lens_width`` x ``lens_height``.
 
@@ -231,6 +236,32 @@ class Recording:
         """The row at which a lens stream goes in a square of its width, or ``None`` for a square stream.
 
         Bullet Time has streams with half the height: pad each one with the filter ``pad`` of ffmpeg before the stitch.
+        """
+    def live_view(self, lens_size: int, *, small_copy: bool = False) -> LiveView:
+        """Makes a live view of the frames of the range, for a player. Releases the GIL.
+
+        ``lens_size`` is the size of the lens streams in the file. ``small_copy``: the file is a small copy of the camera
+        (.lrv).
+        """
+
+class LiveView:
+    """Gives where the two lens pictures show the directions of a view, to draw a video or a photo on a screen without a
+    stitch of the full sphere. From ``Recording.live_view`` or ``Insta360File.live_view``.
+
+    The app keeps the decoded lens pictures on the GPU and draws a mesh over its screen: with ``points``, each corner of
+    the mesh gets its position in the two pictures and the weight to mix them. The seam flow and the colour fusion are not
+    in it: at the seam, a stitched frame is better.
+    """
+
+    def points(self, n: int, directions: Buffer) -> bytes:
+        """The lens positions of frame ``n`` of the range (0 for a photo) for the directions of a view. Releases the GIL.
+
+        ``directions`` has ``float32`` values (a NumPy array or an ``array("f")``), 3 for each direction, of any length: x
+        (right), y (up) and z (to the centre of the stitched picture). The result has 5 ``float32`` values for each one: x
+        and y in the picture of lens 0, x and y in that of lens 1 (0 to 1, from the top left corner of the lens picture),
+        and the weight of lens 0 (0 to 1). When a weight is 0, the position in that lens has no meaning.
+
+        Between two corners of a mesh, a linear interpolation is sufficient when they are not more than 1 degree apart.
         """
 
 class VideoStitcher:

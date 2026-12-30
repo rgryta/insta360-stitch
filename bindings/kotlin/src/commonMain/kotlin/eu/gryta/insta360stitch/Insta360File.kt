@@ -121,6 +121,13 @@ expect class Insta360File : AutoCloseable {
     /** [videoMaps] with the default width, `2 * lensWidth`. */
     suspend fun videoMaps(lensWidth: Int, lensHeight: Int): VideoMaps
 
+    /**
+     * Makes a live view of a photo, with one frame (0). [lensSize] is the height of the photo in the file. For a video,
+     * use [Recording.liveView].
+     * @throws Insta360UnsupportedException if the library cannot stitch the photo.
+     */
+    fun liveView(lensSize: Int): LiveView
+
     /** Frees the native memory. A call after `close()` throws `IllegalStateException`. A second `close()` does nothing. */
     override fun close()
 

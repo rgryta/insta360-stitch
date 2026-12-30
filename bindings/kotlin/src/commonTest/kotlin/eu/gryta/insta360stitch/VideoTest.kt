@@ -194,6 +194,35 @@ class VideoTest {
     }
 
     @Test
+    fun givesTheLensPositionsOfALiveView() = runTest {
+        fun assertNear(expected: List<Float>, points: List<Float>) =
+            expected.zip(points).forEach { (want, got) -> assertTrue(abs(want - got) < 1e-3, "$got is not $want") }
+        // To the centre of the stitched picture, to the opposite side, and to the seam on the right.
+        val directions = floatArrayOf(0f, 0f, 1f, 0f, 0f, -2f, 1f, 0f, 0f)
+        val video = recording().use { it.liveView(64) }
+        var points = video.points(2, directions).asList()
+        // Each lens shows its side alone.
+        assertEquals(listOf(15f, 0f, 1f), listOf(points.size.toFloat(), points[4], points[9]))
+        assertNear(listOf(0.5027f, 0.6437f, 0.5028f, 0.3693f), points.subList(2, 4) + points.subList(5, 7))
+        val photo = Insta360File.open(tempFile("IMG_1.insp", SYNTHETIC_X5))
+        photo.liveView(64).use { points = it.points(0, directions).asList() }
+        assertEquals(listOf(0f, 1f), listOf(points[4], points[9]))
+        // At the seam, the two lenses show the direction near their edge.
+        assertNear(listOf(0.5109f, 0.0576f, 0.5075f, 0.0658f, 0.5f), points.subList(10, 15))
+        assertEquals(0, video.points(0, FloatArray(0)).size)
+        for (n in listOf(3, -1)) assertFailsWith<IllegalArgumentException> { video.points(n, directions) }
+        assertFailsWith<IllegalArgumentException> { video.points(0, FloatArray(4)) }
+        assertFailsWith<Insta360UnsupportedException> { photo.liveView(7) }
+        assertFailsWith<IllegalArgumentException> { photo.liveView(-64) }
+        recording().use { recording -> assertFailsWith<IllegalArgumentException> { recording.liveView(-64, true) } }
+        photo.close()
+        assertFailsWith<IllegalStateException> { photo.liveView(64) }
+        video.close()
+        video.close()
+        assertFailsWith<IllegalStateException> { video.points(0, directions) }
+    }
+
+    @Test
     fun givesTheRowOfTheBandStreamsOfABulletTimeRecording() = runTest {
         // Field 27: the streams show the lower half of each lens. Field 26: the recording mode.
         val crop = listOf(5376L, 5376, 5312, 2656, 0, 1328).mapIndexed { i, value -> field(i + 1, value) }.reduce(ByteArray::plus)
