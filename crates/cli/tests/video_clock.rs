@@ -1148,7 +1148,7 @@ fn the_sound_has_no_hole_when_that_of_the_next_part_starts_later_than_its_pictur
 
 #[test]
 fn the_video_stitcher_of_the_library_gives_the_frames_of_the_program() {
-    use insta360_stitch::{read_trailer, GpuMode, Recording, RecordingOptions, RecordingPart};
+    use insta360_stitch::{GpuMode, Recording, RecordingOptions, RecordingPart};
     use insta360_stitch::{VideoStitcher, VideoStitcherOptions};
     if no_ffmpeg() {
         return;
@@ -1177,20 +1177,14 @@ fn the_video_stitcher_of_the_library_gives_the_frames_of_the_program() {
         OUT * 3 / 2,
     );
 
-    let mut file = std::fs::File::open(&input).unwrap();
-    let part = RecordingPart {
-        name: "in.insv".into(),
-        trailer: read_trailer(&mut file).unwrap(),
-        file,
-        second_lens: None,
-        frame_count: FRAMES,
-    };
+    // The frame rate and the number of frames come from the file.
+    let part = RecordingPart::open(&input, None::<&str>, None).unwrap();
     let range = RecordingOptions {
         start: Some(0.2),
         end: Some(0.4),
         ..Default::default()
     };
-    let recording = Recording::open(&mut [part], 30.0, &range).unwrap();
+    let recording = Recording::open(&mut [part], None, &range).unwrap();
     let options = VideoStitcherOptions {
         gpu: GpuMode::Off,
         ..Default::default()

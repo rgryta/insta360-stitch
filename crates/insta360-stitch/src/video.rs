@@ -33,7 +33,7 @@ mod gpu;
 #[cfg(feature = "gpu")]
 pub use gpu::GpuVideo;
 mod live;
-pub use live::LiveView;
+pub use live::{view_directions, LiveView};
 mod sequence;
 pub use sequence::{VideoStitcher, VideoStitcherOptions};
 

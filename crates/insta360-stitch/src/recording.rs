@@ -3,11 +3,11 @@
 
 use crate::bullet_time::{bullet_time_cut, bullet_time_rotations};
 use crate::error::{at_path, invalid, open_file, unsupported, Error, Result};
-use crate::mp4::{max_samples, video_sample_times};
+use crate::mp4::{lens_streams, max_samples, video_sample_times, LensStreams};
 use crate::orientation::Stabilization;
 use crate::trailer::{
     frame_times_us, read_imu_of_parts, read_trailer, uses_exposure_table,
-    uses_recorded_frame_times, Imu, Trailer,
+    uses_recorded_frame_times, GpsFix, Imu, Trailer,
 };
 use crate::video::FrameRotation;
 use crate::Stitcher;
@@ -27,14 +27,17 @@ pub struct RecordingPart<R> {
     pub second_lens: Option<R>,
     /// The number of frames that the decoder gives for this file.
     pub frame_count: usize,
+    /// The lens streams of the file. `None` if its header does not have them.
+    pub streams: Option<LensStreams>,
 }
 
 impl RecordingPart<BufReader<File>> {
-    /// Opens the file at `path` and reads its trailer. `second_lens` and `frame_count` are as in the fields.
+    /// Opens the file at `path` and reads its trailer. `second_lens` is as in the fields. `frame_count`: `None` takes the
+    /// number from the header of the file.
     pub fn open(
         path: impl AsRef<Path>,
         second_lens: Option<impl AsRef<Path>>,
-        frame_count: usize,
+        frame_count: impl Into<Option<usize>>,
     ) -> Result<Self> {
         let path = path.as_ref();
         let file = BufReader::new(open_file(path)?);
@@ -44,24 +47,37 @@ impl RecordingPart<BufReader<File>> {
 }
 
 impl<R: Read + Seek> RecordingPart<R> {
-    /// Reads the trailer of `file`. The other arguments are as in the fields.
+    /// Reads the trailer and the header of `file`. The other arguments are as in [`RecordingPart::open`].
     pub fn new(
         name: String,
         mut file: R,
-        second_lens: Option<R>,
-        frame_count: usize,
+        mut second_lens: Option<R>,
+        frame_count: impl Into<Option<usize>>,
     ) -> Result<Self> {
-        let trailer = read_trailer(&mut file).map_err(|error| match error {
+        let named = |error| match error {
             Error::Io(error) => at_path("read", Path::new(&name))(error),
             Error::Unsupported(why) => Error::Unsupported(format!("{name}: {why}")),
             Error::InvalidArgument(why) => Error::InvalidArgument(format!("{name}: {why}")),
-        })?;
+        };
+        let trailer = read_trailer(&mut file).map_err(named)?;
+        let streams = lens_streams(&mut file, second_lens.as_mut());
+        let frame_count = match frame_count.into() {
+            Some(count) => count,
+            None => {
+                streams
+                    .as_ref()
+                    .map_err(|error| named(Error::Unsupported(error.to_string())))?
+                    .frame_count
+            }
+        };
+        let streams = streams.ok();
         Ok(RecordingPart {
             name,
             file,
             trailer,
             second_lens,
             frame_count,
+            streams,
         })
     }
 }
@@ -104,6 +120,10 @@ impl Default for RecordingOptions {
 pub struct Recording {
     /// The calibration and the metadata. For more than one file, the exposures of all of them.
     pub stitcher: Stitcher,
+    /// The frame rate of the output.
+    pub fps: f64,
+    /// The lens streams of the first file. The other files have the same. `None` if the header of the file does not have them.
+    pub streams: Option<LensStreams>,
     /// The number of output frames of the whole recording.
     pub frame_count: usize,
     /// The number of output frames of each file, with those of `part_gaps`.
@@ -126,16 +146,42 @@ pub struct Recording {
 }
 
 impl Recording {
-    /// Reads the frame times and the motion data of the files. `fps`: the frame rate of the video streams.
+    /// Reads the frame times and the motion data of the files. `fps`: the frame rate of the video streams. `None` takes it
+    /// from the header of the first file.
     ///
     /// A rotation with the rolling shutter correction needs 840 bytes: 90 MB for each hour at 30 fps.
     pub fn open<R: Read + Seek>(
         parts: &mut [RecordingPart<R>],
-        fps: f64,
+        fps: impl Into<Option<f64>>,
         options: &RecordingOptions,
     ) -> Result<Recording> {
-        if parts.is_empty() {
+        let Some(first) = parts.first() else {
             return invalid("a recording needs at least one file");
+        };
+        let streams = first.streams.clone();
+        let Some(fps) = fps.into().or(streams.as_ref().map(LensStreams::fps)) else {
+            return unsupported(format!(
+                "{} does not have its frame rate in its header",
+                first.name
+            ));
+        };
+        let pictures = |part: &RecordingPart<R>| {
+            let streams = part.streams.as_ref()?;
+            Some((
+                streams.size,
+                streams.height,
+                streams.side_by_side,
+                streams.rate,
+            ))
+        };
+        let of_first = pictures(first);
+        if let Some(part) = (parts.iter())
+            .find(|part| of_first.is_some() && pictures(part).is_some_and(|p| Some(p) != of_first))
+        {
+            return invalid(format!(
+                "{} is not the next part of the recording: it has a different picture size or frame rate",
+                part.name
+            ));
         }
         // The work for a follow view and for a Bullet Time view grows with the frame rate. The cameras record up to 240 fps.
         if !(fps > 0.0 && fps <= 1000.0) {
@@ -367,6 +413,8 @@ impl Recording {
         }
         Ok(Recording {
             stitcher,
+            fps,
+            streams,
             frame_count,
             part_frames,
             part_gaps,
@@ -377,6 +425,40 @@ impl Recording {
             to_end: end.is_none(),
             notes,
         })
+    }
+
+    /// The highlight marks of the user in all the files, in ms of the output from the start of the recording (output frame n
+    /// is at n / fps, also when the range starts later). [`Trailer::highlights_ms`] gives the time of the recording instead: a
+    /// TimeShift or a timelapse is much shorter in the output.
+    pub fn highlights_ms(&self) -> Vec<f64> {
+        let trailer = &self.stitcher.trailer;
+        let end = self.frame_count as f64 * 1000.0 / self.fps;
+        let mut marks = match &trailer.frame_times {
+            None => trailer.highlights_ms(),
+            Some(times) => (trailer.highlights.iter())
+                .filter_map(|&mark| {
+                    let next = times.partition_point(|&time| time <= mark);
+                    let before = next.checked_sub(1)?;
+                    let part = match times.get(next) {
+                        Some(after) => (mark - times[before]) / (after - times[before]),
+                        None => 0.0,
+                    };
+                    Some((before as f64 + part) * 1000.0 / self.fps)
+                })
+                .collect(),
+        };
+        marks.retain(|&mark| mark <= end);
+        marks
+    }
+
+    /// The GPS track of all the files, see [`Trailer::gps_track`].
+    pub fn gps_track(&self, smooth: bool) -> Vec<GpsFix> {
+        self.stitcher.trailer.gps_track(smooth)
+    }
+
+    /// The GPS track of all the files as a GPX file, see [`Trailer::gpx`].
+    pub fn gpx(&self, smooth: bool) -> Result<Option<String>> {
+        self.stitcher.trailer.gpx(smooth)
     }
 }
 

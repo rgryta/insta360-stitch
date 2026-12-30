@@ -1212,6 +1212,7 @@ fn recording_part(bytes: Vec<u8>, frame_count: usize) -> RecordingPart<std::io::
         file: std::io::Cursor::new(bytes),
         second_lens: None,
         frame_count,
+        streams: None,
     }
 }
 
@@ -1246,6 +1247,44 @@ fn a_recording_of_two_parts_gives_the_rotations_of_the_whole_recording() {
     };
     let from = open(&mut parts, &from).unwrap();
     assert_eq!((from.first, from.rotations.len()), (100, 151));
+}
+
+#[test]
+fn a_recording_has_the_marks_and_the_positions_of_all_its_files() {
+    let options = RecordingOptions::default();
+    let time = |frame: f64| 5_000_000.0 + frame * 40_000.0;
+    let fix = |time_s| GpsFix {
+        time_s,
+        ms: 0,
+        latitude: 50.0,
+        longitude: 20.0 + time_s as f64 / 1000.0,
+        altitude_m: 200.0,
+    };
+    let mut parts = [
+        recording_part(part(0..11_003, 0..175, 0), 100),
+        recording_part(part(6501..20_000, 90..400, 100), 200),
+    ];
+    parts[0].trailer.highlights = vec![time(-1.0), time(10.0), time(99.0)];
+    parts[1].trailer.highlights = vec![time(99.0), time(150.0), time(400.0)];
+    parts[0].trailer.gps = Some(vec![fix(100), fix(101)]);
+    // The camera repeats the last position at the start of a file.
+    parts[1].trailer.gps = Some(vec![fix(101), fix(104)]);
+    parts[1].trailer.gps_start_ms = Some(103_000);
+    let recording = Recording::open(&mut parts, 25.0, &options).unwrap();
+    assert_eq!(recording.highlights_ms(), [400.0, 3960.0, 6000.0]);
+    let track = recording.gps_track(false);
+    let times: Vec<u64> = track.iter().map(|fix| fix.time_s).collect();
+    assert_eq!(times, [100, 101, 104]);
+    let gpx = recording.gpx(false).unwrap().unwrap();
+    assert_eq!(gpx.matches("<trkpt").count(), 3);
+
+    // A TimeShift: a picture each 2 s. A mark 5 s after the first picture is between the pictures 2 and 3.
+    let mut shift = recording_part(part(0..20_000, 0..400, 0), 5);
+    shift.trailer.frame_times = Some((0..5).map(|n| time(0.0) + f64::from(n) * 2e6).collect());
+    shift.trailer.highlights = [-1.0, 0.0, 5.0, 60.0].map(|s| time(0.0) + s * 1e6).to_vec();
+    assert_eq!(shift.trailer.highlights_ms(), [0.0, 5000.0, 60_000.0]);
+    let recording = Recording::open(&mut [shift], 25.0, &options).unwrap();
+    assert_eq!(recording.highlights_ms(), [0.0, 100.0, 160.0]);
 }
 
 /// The `moov` box of a video at 25 fps with a frame at each of the places `frames`.

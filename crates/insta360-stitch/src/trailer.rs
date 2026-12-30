@@ -293,6 +293,12 @@ impl Trailer {
         ms.filter(|&ms| ms >= 0.0).collect()
     }
 
+    /// The name of the recording mode, as Insta360 Studio has it: for example `VIDEO_NORMAL`, `VIDEO_TIMESHIFT`,
+    /// `PHOTO_NORMAL` or `PHOTO_HDR`. `None` if the file has no mode, or one that this library does not know.
+    pub fn recording_mode(&self) -> Option<&'static str> {
+        self.sub_media_type?.name()
+    }
+
     /// Whether the file is a `PUREVIDEO` (night video) recording.
     pub fn is_pure_video(&self) -> bool {
         self.sub_media_type == Some(SubMediaType::VideoPure)
@@ -339,8 +345,8 @@ impl Trailer {
     /// gets too large. Then the frame times and the rotations of the two files come from one table and one attitude.
     /// `frame_count` and `fps`: the frames before the next file, and their rate. Also count the missing frames that the
     /// exposure table has. For the motion data, use [`read_imu_of_parts`]. The two files have some of the same exposures:
-    /// only one of each stays. The trim at the end is that of the next file. All other fields (GPS, flicker, highlights,
-    /// preview) stay those of the first file.
+    /// only one of each stays. The trim at the end is that of the next file. The GPS positions, the flicker flags and the
+    /// highlight marks are those of the two files. All other fields stay those of the first file.
     ///
     /// Gives an error, and changes nothing, if `next` is from an other camera, or if its first frame is not at the end of
     /// this recording (within 1 s, or later if the exposure tables show the frames up to it). A TimeShift, a
@@ -411,6 +417,16 @@ impl Trailer {
             };
         }
         self.trim_ms[1] = next.trim_ms[1];
+        if let Some(next) = &next.gps {
+            self.gps.get_or_insert_default().extend(next);
+        }
+        if let Some(next) = &next.flicker {
+            self.flicker.get_or_insert_default().extend(next);
+        }
+        self.highlights.extend(&next.highlights);
+        // A mark near the end of a file can be in the two files.
+        self.highlights.sort_by(f64::total_cmp);
+        self.highlights.dedup();
         Ok(())
     }
 

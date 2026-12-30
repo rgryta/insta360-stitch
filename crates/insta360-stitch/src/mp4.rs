@@ -12,6 +12,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::{at_path, invalid, open_file, unsupported, Result};
+use crate::sps::samples;
 
 /// A `moov` box contains the sample tables. One hour of video needs some MB. A larger box is not real.
 const MAX_MOOV_BYTES: u64 = 256 << 20;
@@ -406,6 +407,177 @@ pub fn video_key_samples<R: Read + Seek>(
         Some(samples) if samples.is_sorted() => Ok(Some(samples)),
         _ => unsupported("invalid MP4 stss box"),
     }
+}
+
+/// The lens streams of a video of the camera, from the header of its file. See [`lens_streams`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct LensStreams {
+    /// The width of the picture of one lens in the file.
+    pub size: usize,
+    /// The height of the picture of one lens: less than `size` for a Bullet Time clip (see [`crate::band_offset`]).
+    pub height: usize,
+    /// One stream has the two lenses side by side, lens 0 on the left: a small copy, or a recording of the ONE X with 50
+    /// frames/s. Else each lens has its own stream.
+    pub side_by_side: bool,
+    /// The frame rate as a fraction, for example 30000 and 1001. A slow-motion clip has that of the camera.
+    pub rate: [u32; 2],
+    /// The number of frames that the two lenses have.
+    pub frame_count: usize,
+    /// The values go from 0 to 255. Else they go from 16 to 235: change them before the stitch.
+    pub full_range: bool,
+    /// The samples have 10 bits, not 8.
+    pub ten_bits: bool,
+    /// The time (s) of the first picture. It is 0 for a file of the camera, but a program that cut the file can leave a
+    /// time with only sound before it.
+    pub start_s: f64,
+}
+
+impl LensStreams {
+    /// The frame rate as a number.
+    pub fn fps(&self) -> f64 {
+        f64::from(self.rate[0]) / f64::from(self.rate[1])
+    }
+
+    /// Tells if the lens pictures are those of a small copy (.lrv). The lenses of a small copy are 832 pixels wide, those of
+    /// a recording 1472 or more.
+    pub fn is_small_copy(&self) -> bool {
+        self.side_by_side && self.size < 1024
+    }
+}
+
+/// Reads the size, the frame rate and the number of frames of the lens streams from the header of the video file `input`.
+/// `second_lens`: the file with lens 1, when each lens has its own file.
+pub fn lens_streams<R: Read + Seek>(
+    input: &mut R,
+    second_lens: Option<&mut R>,
+) -> Result<LensStreams> {
+    let most = max_samples(input.seek(SeekFrom::End(0))?);
+    let mut streams = video_streams(input)?;
+    if let (1, Some(file)) = (streams.len(), second_lens) {
+        streams.extend(video_streams(file)?.into_iter().next());
+    }
+    let Some(first) = streams.first() else {
+        return unsupported("the file has no video");
+    };
+    let mut lenses = first.clone();
+    match streams.get(1) {
+        Some(second) if (second.size, second.height) == (first.size, first.height) => {
+            lenses.frame_count = first.frame_count.min(second.frame_count);
+        }
+        None if first.size == 2 * first.height => {
+            lenses.size = first.height;
+            lenses.side_by_side = true;
+        }
+        None => return unsupported("the file has the picture of only one lens"),
+        Some(_) => return unsupported("the pictures of the two lenses do not have the same size"),
+    }
+    if lenses.height > lenses.size || lenses.frame_count == 0 {
+        return unsupported("the file does not have the video of a 360 camera");
+    }
+    if lenses.frame_count as u64 > most {
+        return unsupported("too many MP4 samples");
+    }
+    Ok(lenses)
+}
+
+/// Each video stream of the file, as the stream of one lens.
+fn video_streams<R: Read + Seek>(input: &mut R) -> Result<Vec<LensStreams>> {
+    let Some((moov, _)) = video_track(input, 0)? else {
+        return Ok(Vec::new());
+    };
+    let root = item_at(&moov, 0, moov.len())?;
+    let body = |item: &Item| &moov[(item.start + item.header) as usize..item.end() as usize];
+    // mvhd has its time scale at the same place as mdhd.
+    let time_scale = |header: &Item| {
+        let at = if body(header).first() == Some(&1) {
+            20
+        } else {
+            12
+        };
+        u32_at(body(header), at).filter(|&scale| scale > 0)
+    };
+    let file_scale = child(&moov, &root, 0, b"mvhd")?
+        .as_ref()
+        .and_then(time_scale);
+    // The start of a track (s): an edit with the media time -1 is a wait.
+    let start = |trak: &Item| -> Result<f64> {
+        let edits = match child(&moov, trak, 0, b"edts")? {
+            Some(edts) => child(&moov, &edts, 0, b"elst")?,
+            None => None,
+        };
+        let wait = edits.as_ref().zip(file_scale).and_then(|(edits, scale)| {
+            let edits = body(edits);
+            let (duration, media_time) = match edits.first()? {
+                1 => {
+                    let wide = |at| {
+                        Some(
+                            u64::from(u32_at(edits, at)?) << 32 | u64::from(u32_at(edits, at + 4)?),
+                        )
+                    };
+                    (wide(8)?, wide(16)? as i64)
+                }
+                _ => (
+                    u64::from(u32_at(edits, 8)?),
+                    i64::from(u32_at(edits, 12)? as i32),
+                ),
+            };
+            (u32_at(edits, 4)? > 1 && media_time == -1).then(|| duration as f64 / f64::from(scale))
+        });
+        Ok(wait.unwrap_or(0.0))
+    };
+    let mut first_start = f64::INFINITY;
+    for trak in children(&moov, &root, 0)? {
+        if &trak.kind == b"trak" {
+            first_start = first_start.min(start(&trak)?);
+        }
+    }
+    let mut streams = Vec::new();
+    while let Some(path) = video_path(&moov, streams.len())? {
+        let (mdia, stbl, entry) = (&path.boxes[2], &path.boxes[4], &path.boxes[6]);
+        // A visual sample entry: the size is at 24. Its fields have 78 bytes, then come its boxes.
+        let Some(size) = u32_at(body(entry), 24).filter(|_| entry.size >= entry.header + 78) else {
+            return unsupported("the video sample entry is too short");
+        };
+        let (Some(mdhd), Some(stts)) = (
+            child(&moov, mdia, 0, b"mdhd")?,
+            child(&moov, stbl, 0, b"stts")?,
+        ) else {
+            return unsupported("a video track of the MP4 file has no times");
+        };
+        let Some(scale) = time_scale(&mdhd) else {
+            return unsupported("invalid MP4 mdhd box");
+        };
+        // The step between most of the frames: a missing frame makes one longer step.
+        let mut steps = std::collections::BTreeMap::<u32, u64>::new();
+        for entry in body(&stts).get(8..).unwrap_or_default().chunks_exact(8) {
+            let (count, step) = entry.split_at(4);
+            let value = |bytes: &[u8]| u32::from_be_bytes(bytes.try_into().unwrap());
+            *steps.entry(value(step)).or_default() += u64::from(value(count));
+        }
+        let frames: u64 = steps.values().sum();
+        let step = steps.into_iter().max_by_key(|&(_, count)| count);
+        let Some((step, _)) = step.filter(|&(step, _)| step > 0) else {
+            return unsupported("invalid MP4 stts box");
+        };
+        let (mut divisor, mut rest) = (scale, step);
+        while rest > 0 {
+            (divisor, rest) = (rest, divisor % rest);
+        }
+        let known =
+            (children(&moov, entry, 78)?.iter()).find_map(|item| samples(&item.kind, body(item)));
+        streams.push(LensStreams {
+            size: (size >> 16) as usize,
+            height: (size & 0xffff) as usize,
+            side_by_side: false,
+            rate: [scale / divisor, step / divisor],
+            frame_count: frames as usize,
+            // All cameras except the X6 record full range.
+            full_range: known.is_none_or(|samples| samples.full_range),
+            ten_bits: known.is_some_and(|samples| samples.ten_bits),
+            start_s: start(&path.trak)? - first_start,
+        });
+    }
+    Ok(streams)
 }
 
 /// The `moov` box of an MP4 file, and the path to a video track in it.

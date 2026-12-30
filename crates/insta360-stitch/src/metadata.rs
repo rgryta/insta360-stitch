@@ -34,6 +34,16 @@ macro_rules! metadata_enum {
             }
         }
 
+        impl $name {
+            /// The name in Insta360 Studio. `None` for a number that it does not know.
+            pub fn name(self) -> Option<&'static str> {
+                match self {
+                    $(Self::$variant => Some($studio),)*
+                    Self::Unknown(_) => None,
+                }
+            }
+        }
+
         impl From<$name> for u64 {
             fn from(value: $name) -> u64 {
                 match value {

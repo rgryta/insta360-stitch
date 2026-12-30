@@ -46,6 +46,7 @@ mod samples;
 #[cfg(feature = "seam-model")]
 mod seam_model;
 mod seamflow;
+mod sps;
 mod stitch;
 mod trailer;
 mod varref;
@@ -72,8 +73,8 @@ pub use jpeg::{add_photo_metadata, exif_segment, panorama_xmp};
 pub use lens::{band_offset, blend_weight, Lens, LensModel, Mei, RaySample, RowMaps};
 pub use metadata::{HdrMode, HdrProcessType, MctfProcessType, OffsetState, SubMediaType};
 pub use mp4::{
-    check_different_files, video_key_samples, video_sample_times, write_spherical_mp4,
-    write_spherical_mp4_file,
+    check_different_files, lens_streams, video_key_samples, video_sample_times,
+    write_spherical_mp4, write_spherical_mp4_file, LensStreams,
 };
 pub use orientation::{
     box_gravity_quats, butter2_lowpass, filtfilt2, frame_orientations, orientation,
@@ -97,8 +98,8 @@ pub use trailer::{
 #[cfg(feature = "gpu")]
 pub use video::GpuVideo;
 pub use video::{
-    FrameFlow, FrameFusion, FrameOptions, FrameRotation, FrameStitcher, LiveView, VideoStitcher,
-    VideoStitcherOptions,
+    view_directions, FrameFlow, FrameFusion, FrameOptions, FrameRotation, FrameStitcher, LiveView,
+    VideoStitcher, VideoStitcherOptions,
 };
 #[cfg(feature = "seam-dump")]
 #[doc(hidden)]

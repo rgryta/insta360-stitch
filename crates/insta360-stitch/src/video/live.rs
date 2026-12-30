@@ -88,6 +88,53 @@ impl LiveView {
     }
 }
 
+/// The directions of a view for [`LiveView::points`]: a mesh of `columns` x `rows` corners over the screen, row by row from
+/// the top left corner. The corners at the edges are on the edges of the screen. All angles are in degrees.
+///
+/// `yaw` turns the view to the right and `pitch` turns it up. With 0 and 0, it looks to the centre of the stitched picture.
+/// `fov` is the field of view of the longer side of the screen (more than 0 and less than 180), and `aspect` is its width
+/// divided by its height.
+pub fn view_directions(
+    yaw: f64,
+    pitch: f64,
+    fov: f64,
+    aspect: f64,
+    columns: usize,
+    rows: usize,
+) -> Result<Vec<f32>> {
+    const MAX_CORNERS: usize = 1 << 26;
+    if !(yaw.is_finite() && pitch.is_finite() && fov > 0.0 && fov < 180.0) {
+        return invalid("the angles of the view are not correct");
+    }
+    if !(aspect > 0.0 && aspect.is_finite()) {
+        return invalid(format!(
+            "{aspect} is not the width of a screen divided by its height"
+        ));
+    }
+    if columns < 2 || rows < 2 || columns.saturating_mul(rows) > MAX_CORNERS {
+        return invalid(format!(
+            "a mesh of {columns} x {rows} corners is not possible"
+        ));
+    }
+    let (yaw_sin, yaw_cos) = yaw.to_radians().sin_cos();
+    let (pitch_sin, pitch_cos) = pitch.to_radians().sin_cos();
+    let half = (fov / 2.0).to_radians().tan();
+    let (half_x, half_y) = (half * aspect.min(1.0), half / aspect.max(1.0));
+    // -1 to 1
+    let place = |n: usize, count: usize| 2.0 * n as f64 / (count - 1) as f64 - 1.0;
+    let mut directions = Vec::with_capacity(3 * columns * rows);
+    for row in 0..rows {
+        let y = -half_y * place(row, rows);
+        let (up, front) = (y * pitch_cos + pitch_sin, pitch_cos - y * pitch_sin);
+        for column in 0..columns {
+            let x = half_x * place(column, columns);
+            let right = x * yaw_cos + front * yaw_sin;
+            directions.extend([right, up, front * yaw_cos - x * yaw_sin].map(|v| v as f32));
+        }
+    }
+    Ok(directions)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,6 +340,50 @@ mod tests {
             }
             assert!((0.0..1.0).contains(&got[1]), "{got:?}");
             assert_eq!(got[6] < 0.0, !small_copy, "{got:?}");
+        }
+    }
+
+    #[test]
+    fn the_directions_of_a_view_turn_right_and_up_and_have_its_field_of_view() {
+        let near = |got: &[f32], want: [f64; 3]| {
+            let length = got.iter().map(|v| v * v).sum::<f32>().sqrt();
+            let same = got
+                .iter()
+                .zip(want)
+                .all(|(g, w)| (f64::from(g / length) - w).abs() < 1e-6);
+            assert!(same, "{got:?} is not {want:?}");
+        };
+        let (a, b) = (45f64.to_radians().sin(), 45f64.to_radians().cos());
+        // The corners of a mesh of 3 x 3: the middle of each edge, and the centre.
+        for (yaw, pitch, centre, top, left) in [
+            (0.0, 0.0, [0.0, 0.0, 1.0], [0.0, a, b], [-a, 0.0, b]),
+            (90.0, 0.0, [1.0, 0.0, 0.0], [a, b, 0.0], [a, 0.0, b]),
+            (0.0, 90.0, [0.0, 1.0, 0.0], [0.0, a, -b], [-a, b, 0.0]),
+        ] {
+            let mesh = view_directions(yaw, pitch, 90.0, 1.0, 3, 3).unwrap();
+            assert_eq!(mesh.len(), 27);
+            near(&mesh[12..15], centre);
+            near(&mesh[3..6], top);
+            near(&mesh[9..12], left);
+        }
+        // The field of view is that of the longer side.
+        let edge = |aspect, corner: usize| {
+            let mesh = view_directions(0.0, 0.0, 90.0, aspect, 3, 3).unwrap();
+            f64::from(mesh[3 * corner + 1].abs().max(mesh[3 * corner].abs()))
+        };
+        for (aspect, side, top) in [(2.0, 1.0, 0.5), (0.5, 0.5, 1.0)] {
+            assert!((edge(aspect, 3) - side).abs() < 1e-6 && (edge(aspect, 1) - top).abs() < 1e-6);
+        }
+        for (fov, aspect, columns) in [
+            (0.0, 1.0, 3),
+            (180.0, 1.0, 3),
+            (f64::NAN, 1.0, 3),
+            (90.0, 0.0, 3),
+            (90.0, f64::INFINITY, 3),
+            (90.0, 1.0, 1),
+            (90.0, 1.0, usize::MAX),
+        ] {
+            assert!(view_directions(0.0, 0.0, fov, aspect, columns, 3).is_err());
         }
     }
 }
