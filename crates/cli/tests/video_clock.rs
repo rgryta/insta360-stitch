@@ -693,6 +693,15 @@ fn the_ffmpeg_arguments_of_the_library_give_the_frames_the_sound_and_the_date_of
     let all = run(&runs.unwrap()[0].args, &[]);
     assert_eq!(all.len(), FRAMES * frame);
 
+    // Another frame rate than that of the file: the pictures would not be those of the rotations.
+    let at_rate = |fps: f64| {
+        let mut parts = [RecordingPart::open(&input, None::<&str>, None).unwrap()];
+        let recording = Recording::open(&mut parts, fps, &Default::default()).unwrap();
+        recording.decoder_args(&[(&input, None)], 0..10, &decoder)
+    };
+    assert!(at_rate(30.0).is_ok());
+    assert!(at_rate(30000.0 / 1001.0).is_err());
+
     // One file, and the same recording as two files of 30 frames.
     let parts = split(&input);
     for paths in [&[input.as_path()][..], &[&parts[0], &parts[1]]] {

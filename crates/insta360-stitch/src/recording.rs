@@ -560,10 +560,18 @@ impl Recording {
     }
 
     fn streams_of(&self, part: usize) -> Result<&LensStreams> {
-        match &self.part_streams[part] {
-            Some(streams) => Ok(streams),
-            None => unsupported("the header of a file does not have the lens streams"),
+        let Some(streams) = &self.part_streams[part] else {
+            return unsupported("the header of a file does not have the lens streams");
+        };
+        // The caller can round it, for example to 29.97.
+        if (streams.fps() / self.fps - 1.0).abs() > 1e-4 {
+            return invalid(format!(
+                "the recording has {} frames/s, but its files have {}",
+                self.fps,
+                streams.fps()
+            ));
         }
+        Ok(streams)
     }
 
     /// `frames` of the range as frames of the recording.

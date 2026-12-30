@@ -226,12 +226,6 @@ impl RecordingHandle {
         video: Vec<String>,
         sound_list: Option<&str>,
     ) -> Result<Vec<String>, Failure> {
-        // The widths that a video stitcher can have. The library does not check the width here.
-        if width <= 0 || width % 4 != 0 {
-            return Err(invalid(format!(
-                "the output width must be a multiple of 4, it is {width}"
-            )));
-        }
         let options = core::ffmpeg::EncoderArgs {
             width: size(width, "width")?,
             ten_bits,
