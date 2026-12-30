@@ -66,13 +66,14 @@ For frames with 10 bits, call `FrameStitcher::with_ten_bits` (before `gpu_video`
 full range. The packages for Node.js, Python, Kotlin and Java have it too.
 
 `Recording::open` prepares the camera data of a full video recording, as the CLI does. Give it the files of the
-recording (`RecordingPart::open`), the frame rate and the options (`RecordingOptions`). The parts of a split recording become
-one recording. The result has the `stitcher`, the range of output frames that Insta360 Studio keeps (`first`), and the
+recording (`RecordingPart::open`) and the options (`RecordingOptions`). The number of frames and the frame rate can be `None`:
+they then come from the header of the file. The parts of a split recording become one recording. The result has the `stitcher`, the range of output frames that Insta360 Studio keeps (`first`), and the
 rotation of each frame of that range (`rotations`). Output frame n is at the time n / fps. When the camera did not write
 a frame, show the frame before it again: the filter `fps` of ffmpeg does this, but not at the end of a file (see
 [Video](#video) for the filter). If `file_times` is `false`, the
 frame times of the files are not usable: use each frame of the files as one output frame. `notes` has the messages for
-the user. The packages for Node.js, Python, Kotlin and Java have it too.
+the user. `decoder_args` and `encoder_args` give the arguments of ffmpeg (see
+[The arguments of ffmpeg from the library](#the-arguments-of-ffmpeg-from-the-library)). The packages for Node.js, Python, Kotlin and Java have it too.
 
 `VideoStitcher` stitches the frames of a video with the seam flow and the colour fusion, on the GPU when there is one.
 Give it a `FrameStitcher` and the rotations of a `Recording`. `push(frame)` takes the decoded frames in order and gives
@@ -94,7 +95,9 @@ other frames: use it for a fast picture while a user moves along the timeline.
 `read_preview` and `preview_rgb` give the camera preview. `Stitcher::photo_of_bracket` merges the photos of an HDR
 bracket and stitches the result (`merge_bracket` and `merge_bracket_owned` only merge them). `Trailer::gps_track` and
 `Trailer::gpx` give the GPS track, and `Trailer::highlights_ms` gives the highlight marks. The marks of a TimeShift are in
-the time of the recording, not in that of its shorter video. All packages have these functions. See the API documentation on docs.rs. It shows only the default features. `cargo doc --open`
+the time of the recording, not in that of its shorter video: `Recording::highlights_ms` gives the time of the video.
+All packages have these functions. For the functions that group the files and read the header of a video, see
+[The files of the camera](#the-files-of-the-camera). See the API documentation on docs.rs. It shows only the default features. `cargo doc --open`
 in your project also shows the parts of `gpu`, `wind-filter` and `seam-model`, if your project uses these features.
 
 ## Node.js
@@ -133,7 +136,7 @@ start. `addSphericalMetadata` refuses a fragmented MP4 file (`-movflags frag_key
 4 GB with 32-bit data offsets. It writes a
 temporary file next to the output and renames it. Thus, after an error, the output did not change.
 
-Do not change or transfer the input buffer of `stitchPhoto`, `stitchPhotoBand`, `stitchBracket`, `Denoiser.push`,
+Do not change or transfer the input buffer of `stitchPhoto`, `stitchPhotoBand`, `stitchPhotoBands`, `stitchBracket`, `addPhotoMetadata`, `Denoiser.push`,
 `Defringer.apply` or a `VideoStitcher` until the promise is done: they read the buffer without a copy.
 
 Each stitch uses one thread of the libuv thread pool until it is complete. The pool has 4 threads.
@@ -150,8 +153,8 @@ See [Video](#video) for the input frames and the ffmpeg command.
 ```js
 import { Recording } from '@cradgear/insta360-stitch';
 
-const parts = [{ path: 'VID_20260101_100000_00_001.insv', frameCount: 300 }]; // One for each file of the recording
-const recording = await Recording.open(parts, 30000 / 1001);
+const parts = [{ path: 'VID_20260101_100000_00_001.insv' }]; // One for each file of the recording
+const recording = await Recording.open(parts);
 const video = await recording.videoStitcher(3840); // The size of the lens streams in the file
 for await (const frame of framesOf(decoder.stdout, video.inputFrameBytes)) {
   const stitched = await video.push(frame); // A Buffer, or null for the first 3 frames (4 on the GPU)
@@ -180,7 +183,8 @@ async function* framesOf(stream, size) {
 ```
 
 `recording.first` and `recording.count` are the range of frames that Insta360 Studio keeps: decode only these frames.
-The third argument of `Recording.open` has the options `stabilization` (`'lock'`, `'follow'` or `'off'`),
+The second argument of `Recording.open` is the frame rate, and a part can have a `frameCount`. Without them, they come from the
+header of the file. The third argument has the options `stabilization` (`'lock'`, `'follow'` or `'off'`),
 `rollingShutter`, `start`, `end`, `cameraTrim` and `bulletTimeView`. The options of `videoStitcher` are `width`,
 `scaledLensSize`, `smallCopy`, `tenBits`, `seamFlow`, `colorFusion`, `seamModel`, `seamMix` and `gpu`.
 
@@ -275,7 +279,7 @@ stitched = file.stitch_photo(source.tobytes(), *source.size)  # Releases the GIL
 Image.frombytes("RGB", source.size, stitched).save("out.jpg", quality=95)
 ```
 
-Each heavy operation also has an async form: `Insta360File.open_async`, `stitch_photo_async`,
+These operations also have an async form: `Insta360File.open_async`, `stitch_photo_async`,
 `stitch_photo_band_async`, `preview_async`, `video_maps_async` and `add_spherical_metadata_async`. These are native
 coroutines. They do the work on a different thread, thus the event loop does not wait:
 
@@ -316,8 +320,7 @@ See [Video](#video) for the input frames and the ffmpeg command.
 ```python
 from insta360_stitch import Recording, VideoStitcher
 
-parts = [("VID_20260101_100000_00_001.insv", 300)]  # The path and the number of frames of each file of the recording
-recording = Recording(parts, 30000 / 1001)
+recording = Recording(["VID_20260101_100000_00_001.insv"])  # The path of each file of the recording
 video = VideoStitcher(recording, 3840)  # The size of the lens streams in the file
 while frame := decoder.stdout.read(video.input_frame_bytes):
     stitched = video.push(frame)  # None for the first 3 frames (4 on the GPU)
@@ -328,7 +331,9 @@ while last := video.finish():
 ```
 
 `recording.first` and `recording.count` are the range of frames that Insta360 Studio keeps: decode only these frames.
-The options of `Recording` are `stabilization` (`"lock"`, `"follow"` or `"off"`), `rolling_shutter`, `start`, `end`,
+The second argument of `Recording` is the frame rate, and a part can be a path with its number of frames
+(`("VID_20260101_100000_00_001.insv", 300)`). Without them, they come from the header of the file. The options of `Recording`
+are `stabilization` (`"lock"`, `"follow"` or `"off"`), `rolling_shutter`, `start`, `end`,
 `camera_trim` and `bullet_time_view`. The options of `VideoStitcher` are `width`, `scaled_lens_size`, `small_copy`,
 `ten_bits`, `seam_flow`, `color_fusion`, `seam_model`, `seam_mix` and `gpu`.
 
@@ -460,11 +465,12 @@ For a video, give the open files to `RecordingPart` (Java: `RecordingParts.of`),
 
 ```kotlin
 val recording = contentResolver.openFileDescriptor(uri, "r")!!.use {
-    Recording.open(listOf(RecordingPart(it, frameCount)), 30000 / 1001.0)
+    Recording.open(listOf(RecordingPart(it)))
 }
 ```
 
-`addSphericalMetadata` needs file paths, also on Android. Give it files in the cache folder of the app.
+`addSphericalMetadata`, `addPhotoMetadata` and `lensStreams` need file paths, also on Android. Give them files in
+the cache folder of the app.
 
 For a stabilized video, see [Stabilized video](#stabilized-video-2). For a player, see [Live view](#live-view). For a full
 stitched picture without stabilization, decode the two lens streams with `MediaCodec` and stitch them in a GLES or Vulkan shader of the app. `file.videoMaps(lensWidth, lensHeight)` gives the
@@ -504,8 +510,8 @@ heap limit of the app does not apply to them.
 See [Video](#video) for the input frames and the ffmpeg command. It is on all targets, also iOS.
 
 ```kotlin
-val parts = listOf(RecordingPart("VID_20260101_100000_00_001.insv", 300)) // One for each file of the recording
-Recording.open(parts, 30000 / 1001.0).use { recording ->
+val parts = listOf(RecordingPart("VID_20260101_100000_00_001.insv")) // One for each file of the recording
+Recording.open(parts).use { recording ->
     recording.videoStitcher(3840).use { video -> // The size of the lens streams
         val frame = ByteArray(video.inputFrameBytes)
         repeat(recording.count) {
@@ -518,7 +524,8 @@ Recording.open(parts, 30000 / 1001.0).use { recording ->
 ```
 
 `recording.first` and `recording.count` are the range of frames that Insta360 Studio keeps: decode only these frames.
-`RecordingOptions` has `stabilization`, `rollingShutter`, `start`, `end`, `cameraTrim` and `bulletTimeView`.
+`RecordingPart` can also have the number of frames, and the second argument of `Recording.open` is the frame rate. Without them,
+they come from the header of the file. `RecordingOptions` has `stabilization`, `rollingShutter`, `start`, `end`, `cameraTrim` and `bulletTimeView`.
 `VideoStitcherOptions` has `width`, `scaledLensSize`, `smallCopy`, `tenBits`, `seamFlow`, `colorFusion`, `seamModel`,
 `seamMix` and `gpu`.
 
@@ -533,9 +540,8 @@ phone, use the small copy (`.lrv`) for the play and the drag.
 
 A phone has no ffmpeg: decode the frames with `MediaExtractor` and `MediaCodec`.
 
-- **Number of frames.** `RecordingPart` needs that of the file: `METADATA_KEY_VIDEO_FRAME_COUNT` of
-  `MediaMetadataRetriever`. Do not calculate it from the duration.
-- **Frame rate.** Android can round it to a whole number: 30 is 30000/1001 in most files of the cameras.
+- **Number of frames and frame rate.** Do not take them from Android, which can round the frame rate to a whole number. Leave
+  them out: the library reads them from the header of the file.
 - **Decoders.** Use one `MediaExtractor` and one `MediaCodec` for each track, and open the file once for each extractor: two
   extractors on one file descriptor change the read position of each other. The default decoder of a phone can be too small
   for a lens stream of an 8K video (3840 x 3840). First look for one with `isSizeSupported` of its `VideoCapabilities`. When no
@@ -726,8 +732,8 @@ and can throw `IOException`. `pushAsync`, `finishAsync` and `frameAsync` give a 
 `Recording.openAsync` and `videoStitcherAsync`. The options have setters.
 
 ```java
-var parts = List.of(new RecordingPart("VID_20260101_100000_00_001.insv", 300)); // One for each file of the recording
-try (Recording recording = Recording.open(parts, 30000 / 1001.0);
+var parts = List.of(new RecordingPart("VID_20260101_100000_00_001.insv")); // One for each file of the recording
+try (Recording recording = Recording.open(parts);
         VideoStitcher video = recording.videoStitcher(3840)) { // The size of the lens streams in the file
     byte[] frame = new byte[video.getInputFrameBytes()];
     for (int n = 0; n < recording.getCount(); n++) {
@@ -752,6 +758,34 @@ Java lets only one class loader load a library file. If more than one class load
 applications in one server, plugins), each one after the first loads its own copy from the temporary folder. The files
 stay there, and the next start uses them again. With `insta360stitch.library` there is no second copy: put the jar in a
 class loader that the applications share.
+
+## The files of the camera
+
+These functions are in all packages, also in the iOS library:
+
+| | Rust | Node.js, Kotlin | Python |
+|---|---|---|---|
+| Groups the files of a folder into recordings and shots | `group_files` | `groupFiles` | `group_files` |
+| The size, the frame rate and the number of frames of the lens streams | `lens_streams` | `lensStreams` | `lens_streams` |
+| The name of the camera and the recording mode | `Trailer`: `camera`, `recording_mode` | `file.camera`, `file.recordingMode` | `file.camera`, `file.recording_mode` |
+| The highlight marks and the GPS track of a recording of more than one file | `Recording`: `highlights_ms`, `gps_track`, `gpx` | `recording.highlightsMs`, `gpsTrack`, `gpx` | `recording.highlights_ms`, `gps_track`, `gpx` |
+
+The camera writes more than one file for a long video, for each lens of an older camera (X3, ONE X2, ONE X), for the small copy
+and for the photos of an HDR bracket. `groupFiles` puts the names that belong together into one group, in the order of the
+recording. It does not open the files. Each file of a group has `path`, `secondLens` (`second_lens`) and `smallCopy`
+(`small_copy`), and the last two can be empty. The parts of a `Recording` need `path` and `secondLens`:
+
+```js
+for (const group of groupFiles(await readdir(folder))) { // With names only, run it in this folder
+  if (/\.insv$/i.test(group[0].path)) await stitchVideo(await Recording.open(group));
+}
+```
+
+In Python, this is `Recording([(f.path, None, f.second_lens) for f in group])`. In Kotlin, it is
+`Recording.open(group.map { RecordingPart(it.path, secondLens = it.secondLens) })`. The photos of a burst are one group too:
+stitch each one. `recordingMode` tells which it is: `PHOTO_HDR` is a bracket.
+
+In Java, `groupFiles`, `lensStreams`, `addPhotoMetadata` and `viewDirections` are static methods of `Insta360Stitch`.
 
 ## Video
 
@@ -791,8 +825,8 @@ For frames with 10 bits, use `yuv420p10le` and an encoder that has 10 bits, for 
 `-tag:v hvc1`: Apple players need it. Then add the 360-degree
 metadata (`addSphericalMetadata`, `add_spherical_metadata` in Python, `write_spherical_mp4_file` in Rust).
 
-The two commands need ffmpeg 5.1 or later. Get the size, the frame rate and the number of frames of the lens streams from ffprobe (`width`, `r_frame_rate` and
-`nb_frames`). Other files:
+The two commands need ffmpeg 5.1 or later. `lensStreams` (`lens_streams`) gives the size, the frame rate and the number of frames
+of the lens streams. Other files:
 
 - **More than one file.** The camera splits a long recording. Give all the files to one `Recording`, and decode them one
   after the other: `part_frames` (`partFrames` in Node.js and Kotlin) has the number of output frames of each file.
@@ -838,6 +872,46 @@ library, another value is the path of an ONNX file. The seam mix mixes its flow 
 
 For the denoise and the purple fringes, push the stitched frames into a `Denoiser` and then a `Defringer`.
 
+### The arguments of ffmpeg from the library
+
+The library can write the arguments of the two commands above for you, for all the files in the list above. It does not start
+ffmpeg. The iOS library does not have these functions: iOS has no ffmpeg.
+
+| | Rust | Node.js, Kotlin, Java | Python |
+|---|---|---|---|
+| Decodes the frames for the stitcher | `Recording::decoder_args` | `recording.decoderArgs` | `recording.decoder_args` |
+| Makes the MP4 file from the stitched frames | `Recording::encoder_args` | `recording.encoderArgs` | `recording.encoder_args` |
+| Joins the sound of more than one file | `Recording::sound_list` | `recording.soundList` | `recording.sound_list` |
+
+```python
+import subprocess
+from insta360_stitch import Recording, VideoStitcher, add_spherical_metadata
+
+recording = Recording(["VID_20260101_100000_00_001.insv", "VID_20260101_100000_00_002.insv"])
+size = recording.streams.size
+video = VideoStitcher(recording, size, small_copy=recording.streams.small_copy)
+with open("sound.txt", "w", encoding="utf-8") as sound:  # Only for a recording of more than one file
+    sound.write(recording.sound_list())
+command = ["ffmpeg", *recording.encoder_args("video.mp4", 2 * size, sound_list="sound.txt")]
+encoder = subprocess.Popen(command, stdin=subprocess.PIPE)
+for run in recording.decoder_args():  # One for each file
+    with subprocess.Popen(["ffmpeg", *run.args], stdout=subprocess.PIPE) as decoder:
+        while frame := decoder.stdout.read(video.input_frame_bytes):
+            if stitched := video.push(frame):
+                encoder.stdin.write(stitched)
+while stitched := video.finish():
+    encoder.stdin.write(stitched)
+encoder.communicate()
+add_spherical_metadata("video.mp4", "video-360.mp4")
+```
+
+Without other values, `decoderArgs` and `encoderArgs` are for all the frames of the range. For a part of it, give the first
+frame and the number of frames to both. Give the scaled lens size and the 10 bits to `decoderArgs` as to the `VideoStitcher`.
+The option `video` of `encoderArgs` has the options of the codec, for example `-c:v libx265 -crf 22`. Without it, the codec is
+libx264, or libx265 for 10 bits. `decoderArgs` also changes a source to full range, pads the streams of Bullet Time and repeats
+the last frames that a file does not have. A damaged file can give fewer frames than `frameCount` (`frame_count`): check the
+number, and check the exit code of ffmpeg.
+
 ### Live view
 
 A player shows only a part of the sphere. `LiveView` gives the data to draw that part directly from the decoded lens
@@ -856,8 +930,10 @@ an app then plays the 8K file of an X5 with 30 frames/s. All packages have it, a
 1. Decode the two lens pictures into two textures. For a video on Android, decode each stream with `MediaCodec` into a
    `SurfaceTexture` (`samplerExternalOES`): then no picture goes through the memory of the app. In a photo and in a small copy
    (`.lrv`), lens 0 is the left half. For the streams of a video, see [Video](#video).
-2. Make a mesh over the screen, with a corner for each 24 pixels or each degree. For each corner, calculate the direction in
-   which the user looks: x (right), y (up) and z (to the centre of the stitched picture).
+2. Make a mesh over the screen, with a corner for each 24 pixels or each degree. `viewDirections` (`view_directions` in Rust and
+   Python) gives the direction of each corner: x (right), y (up) and z (to the centre of the stitched picture). Its arguments
+   are the yaw, the pitch and the field of view in degrees, the width of the screen divided by its height, and the numbers of
+   columns and rows. For another projection, calculate the directions yourself.
 3. For each frame, call `points(n, directions)`: n is the frame of the range (0 for a photo). Each direction gets 5 values:
    x and y in the picture of lens 0, x and y in that of lens 1 (0 to 1, from the top left corner), and the weight of lens 0.
    Python takes a `float32` array and gives bytes: `numpy.frombuffer(points, numpy.float32)`.
@@ -870,11 +946,12 @@ an app then plays the 8K file of an X5 with 30 frames/s. All packages have it, a
 color = w >= 1.0 ? texture(lens0, p0) : w <= 0.0 ? texture(lens1, p1) : mix(texture(lens1, p1), texture(lens0, p0), w);
 ```
 
-The streams of a Bullet Time clip show only the lower half of each lens. Use them as they are, without a pad. Where the
-position of the lens has y below 0, draw black.
+The streams of a Bullet Time clip show only the lower half of each lens. Use them as they are, without a pad: the
+frames of `decoderArgs` have one. Where the position of the lens has y below 0, draw black.
 
 The picture is the same as that of a stitch without the seam flow and the colour fusion. Thus an object near the camera can
-be double at the seam. When the video stops, show the stitched frame from `VideoStitcher.frame`.
+be double at the seam. When the video stops, show the stitched frame from `VideoStitcher.frame`. The [viewer](viewer.md) of
+this repository does the same.
 
 ### A stitched frame for each position
 
@@ -885,8 +962,7 @@ Without a GPU view of the app, stitch each frame. To follow a drag, a frame must
 - Use the small copy (`.lrv`) of the camera.
 - Use an output width that is a multiple of 8. With another multiple of 4, the processor stitches the frames.
 
-When the drag stops, show that frame again from a second stitcher with the full recording and the default options. The viewer
-of this repository does the same.
+When the drag stops, show that frame again from a second stitcher with the full recording and the default options.
 
 For the play, decode the next frame on a second thread while `push` stitches the current one. On a Pixel 7, the play of the
 small copy of an X5 is then 30 frames/s. There, the colour match (`color_fusion` or `colorFusion`) needs half of the time of
@@ -895,8 +971,8 @@ small copy of an X5 is then 30 frames/s. There, the colour match (`color_fusion`
 ## Bands and memory
 
 To keep less of the output in memory, stitch a photo in bands of rows: `stitch_photo_band` or
-`Stitcher::photo_bands` in Rust, `stitchPhotoBands` in Kotlin and Java, `stitchPhotoBand` in Node.js, or
-`stitch_photo_band` in Python. Each band also lets you show progress. The CLI stitches 64 rows at a time on the processor (256 rows on the GPU) and
+`Stitcher::photo_bands` in Rust, `stitchPhotoBand` or `stitchPhotoBands` in Node.js, Kotlin and Java, and
+`stitch_photo_band` or `stitch_photo_bands` in Python. Each band also lets you show progress. The CLI stitches 64 rows at a time on the processor (256 rows on the GPU) and
 gives them directly to the JPEG encoder.
 
 The colour fusion and the seam flow use the full photo, thus they are calculated one time for each
@@ -905,12 +981,15 @@ photo. In Rust, make a `PhotoSeam` one time and give it to `stitch_photo_band_wi
 keeps the seam of the last photo that it stitched in bands, for the next band of the same photo. A call for the
 full photo calculates its own seam and does not keep it.
 
-In Kotlin and Java, `stitchPhotoBands` stitches the full photo and gives each band to a handler, from the top to the
-bottom:
+`stitchPhotoBands` stitches the full photo and gives each band to a handler, from the top to the bottom:
 
 ```kotlin
 file.stitchPhotoBands(rgb, width, height, 3, rowsPerBand = 64) { firstRow, band -> output.write(band) }
 ```
+
+In Node.js, this is `await file.stitchPhotoBands(rgb, width, height, 3, 64, (firstRow, band) => { ... })`. The handler runs on the
+main thread, and it must not be an async function. In Python, it is
+`file.stitch_photo_bands(rgb, width, height, 64, lambda first_row, band: ...)`.
 
 It is as fast as `stitchPhoto` on the processor, and it also uses the GPU (not on iOS). An exception of the handler
 stops the stitch and goes to the caller. The handler must not close the file.
@@ -925,20 +1004,17 @@ variable before the process starts (the CLI has `--threads`).
 ## 360-degree photos for other programs
 
 A stitched photo is only pixels. Other programs show a JPEG of it as a flat picture, until the file has an XMP packet that
-tells that it is a panorama. The CLI writes this packet, and it copies the EXIF data (capture time and GPS). With the
-packages, your program does it. This is the packet, here for a photo of 11904 x 5952:
+tells that it is a panorama. `addPhotoMetadata` (`add_photo_metadata` in Rust and Python) adds this packet to the JPEG file. It
+also copies the EXIF data (the capture time and the GPS position) of the photo of the camera. It does not encode the picture
+again:
 
-```xml
-<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
-<rdf:Description rdf:about="" xmlns:GPano="http://ns.google.com/photos/1.0/panorama/"
- GPano:ProjectionType="equirectangular" GPano:UsePanoramaViewer="True"
- GPano:FullPanoWidthPixels="11904" GPano:FullPanoHeightPixels="5952"
- GPano:CroppedAreaImageWidthPixels="11904" GPano:CroppedAreaImageHeightPixels="5952"
- GPano:CroppedAreaLeftPixels="0" GPano:CroppedAreaTopPixels="0"/></rdf:RDF></x:xmpmeta>
+```js
+const jpeg = await sharp(stitched, { raw: info }).jpeg({ quality: 95 }).toBuffer();
+await writeFile('out.jpg', await addPhotoMetadata(jpeg, 'IMG_20260101_100000_00_002.insp'));
 ```
 
-With sharp (0.34.3 or later): `.withXmp(packet)` before `.toFile`. sharp does not keep the EXIF data of the source. With Pillow (11 or later): `save("out.jpg", xmp=packet.encode(),
-exif=image.getexif())`, where `image` is the source as `Image.open` gave it.
+The arguments are the JPEG file in memory and the path of the photo of the camera. In Rust, the second one is the photo itself.
+The CLI writes the same data.
 
 ## Photo stitch on the GPU
 

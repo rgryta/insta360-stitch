@@ -7,14 +7,18 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
+fun u32(value: Int) = byteArrayOf((value ushr 24).toByte(), (value ushr 16).toByte(), (value ushr 8).toByte(), value.toByte())
+
+/** A box of an MP4 file. */
+fun box(kind: String, vararg parts: ByteArray): ByteArray {
+    val body = parts.fold(ByteArray(0)) { a, b -> a + b }
+    return u32(8 + body.size) + kind.encodeToByteArray() + body
+}
+
+fun fullBox(kind: String, vararg parts: ByteArray) = box(kind, ByteArray(4), *parts)
+
 /** A minimal MP4 file as ffmpeg writes it without faststart: ftyp, mdat, then moov with one video track. */
 private fun minimalMp4(): ByteArray {
-    fun u32(value: Int) = byteArrayOf((value ushr 24).toByte(), (value ushr 16).toByte(), (value ushr 8).toByte(), value.toByte())
-    fun box(kind: String, vararg parts: ByteArray): ByteArray {
-        val body = parts.fold(ByteArray(0)) { a, b -> a + b }
-        return u32(8 + body.size) + kind.encodeToByteArray() + body
-    }
-    fun fullBox(kind: String, vararg parts: ByteArray) = box(kind, ByteArray(4), *parts)
     val ftyp = box("ftyp", "isom\u0000\u0000\u0002\u0000isomiso2".encodeToByteArray())
     val mdat = box("mdat", "VIDEO-ONE".encodeToByteArray())
     val entry = box("avc1", ByteArray(78), box("avcC", byteArrayOf(1, 2, 3)))

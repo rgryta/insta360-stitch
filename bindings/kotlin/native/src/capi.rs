@@ -7,8 +7,8 @@ use std::ffi::{c_char, CStr, CString};
 use std::sync::LazyLock;
 
 use crate::{
-    add_spherical_metadata, core, guarded, invalid, photo_band, size,
-    video::{live_points, seconds, Part, RecordingHandle, VideoArgs, VideoHandle},
+    add_spherical_metadata, core, gps_values, guarded, invalid, photo_band, size,
+    video::{self, live_points, seconds, Part, RecordingHandle, VideoArgs, VideoHandle},
     DefringeHandle, Failure, Handle,
 };
 
@@ -184,6 +184,32 @@ pub unsafe extern "C" fn i360_local_time(file: *const Handle) -> *mut c_char {
         .map_or(std::ptr::null_mut(), string)
 }
 
+/// Gives a string to free with `i360_string_free`, or null.
+///
+/// # Safety
+/// `file` is a pointer from `i360_open` that is not freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_camera(file: *const Handle) -> *mut c_char {
+    // SAFETY: as the function contract says.
+    unsafe { file_arg(file) }
+        .ok()
+        .and_then(|file| file.camera())
+        .map_or(std::ptr::null_mut(), string)
+}
+
+/// Gives a string to free with `i360_string_free`, or null.
+///
+/// # Safety
+/// `file` is a pointer from `i360_open` that is not freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_recording_mode(file: *const Handle) -> *mut c_char {
+    // SAFETY: as the function contract says.
+    unsafe { file_arg(file) }
+        .ok()
+        .and_then(|file| file.recording_mode())
+        .map_or(std::ptr::null_mut(), string)
+}
+
 /// # Safety
 /// `file` is a pointer from `i360_open` that is not freed.
 #[unsafe(no_mangle)]
@@ -292,6 +318,29 @@ pub unsafe extern "C" fn i360_gps_track(
     })
 }
 
+/// Writes the text that `make` gives to `*out`, or null.
+///
+/// # Safety
+/// `out` is null or a valid pointer. `error` is null or valid.
+unsafe fn write_string(
+    out: *mut *mut c_char,
+    error: *mut *mut c_char,
+    make: impl FnOnce() -> Result<Option<String>, Failure>,
+) -> i32 {
+    status(
+        guarded(|| {
+            if out.is_null() {
+                return Err(invalid("out is null"));
+            }
+            let text = make()?;
+            // SAFETY: `out` is not null and valid.
+            unsafe { *out = text.map_or(std::ptr::null_mut(), string) };
+            Ok(())
+        }),
+        error,
+    )
+}
+
 /// Writes the text of a GPX file to `*out`, or null for a file without GPS data. Free it with `i360_string_free`.
 ///
 /// # Safety
@@ -303,19 +352,8 @@ pub unsafe extern "C" fn i360_gpx(
     out: *mut *mut c_char,
     error: *mut *mut c_char,
 ) -> i32 {
-    status(
-        guarded(|| {
-            if out.is_null() {
-                return Err(invalid("out is null"));
-            }
-            // SAFETY: as the function contract says.
-            let gpx = unsafe { file_arg(file) }?.gpx(smooth)?;
-            // SAFETY: `out` is not null and valid.
-            unsafe { *out = gpx.map_or(std::ptr::null_mut(), string) };
-            Ok(())
-        }),
-        error,
-    )
+    // SAFETY: as the function contract says.
+    unsafe { write_string(out, error, || file_arg(file)?.gpx(smooth)) }
 }
 
 /// Gives the ISO that was set by hand, or 0 for auto exposure (or an invalid `file`).
@@ -352,6 +390,29 @@ pub unsafe extern "C" fn i360_preview_size(
     }
 }
 
+/// Writes the bytes that `make` gives into `*out`, with their width and height.
+///
+/// # Safety
+/// `out` is null or a valid pointer. `error` is null or valid.
+unsafe fn write_buffer(
+    out: *mut I360Buffer,
+    error: *mut *mut c_char,
+    make: impl FnOnce() -> Result<(u32, u32, Vec<u8>), Failure>,
+) -> i32 {
+    status(
+        guarded(|| {
+            if out.is_null() {
+                return Err(invalid("out is null"));
+            }
+            let (width, height, bytes) = make()?;
+            // SAFETY: `out` is not null and valid.
+            unsafe { *out = buffer(bytes, width, height) };
+            Ok(())
+        }),
+        error,
+    )
+}
+
 /// Writes the RGB preview into `*out`. Free it with `i360_buffer_free`.
 ///
 /// # Safety
@@ -362,15 +423,114 @@ pub unsafe extern "C" fn i360_preview(
     out: *mut I360Buffer,
     error: *mut *mut c_char,
 ) -> i32 {
+    // SAFETY: as the function contract says.
+    unsafe { write_buffer(out, error, || file_arg(file)?.preview()) }
+}
+
+/// Adds the metadata of the photo of the camera at `source` to the JPEG file `jpeg` of a stitched photo, and writes the new
+/// file into `*out`, without a width and a height. Free it with `i360_buffer_free`.
+///
+/// # Safety
+/// `jpeg` has `len` bytes. `source` is a NUL-terminated string. `out` is valid. `error` is null or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_add_photo_metadata(
+    jpeg: *const u8,
+    len: usize,
+    source: *const c_char,
+    out: *mut I360Buffer,
+    error: *mut *mut c_char,
+) -> i32 {
+    // SAFETY: as the function contract says.
+    unsafe {
+        write_buffer(out, error, || {
+            let photo = video::add_photo_metadata(bytes(jpeg, len)?, str_arg(source, "source")?)?;
+            Ok((0, 0, photo))
+        })
+    }
+}
+
+/// Writes the directions of a view into `*out`, see `core::view_directions`: 3 `float` values for each corner, with
+/// `columns` and `rows` as the width and the height. Free it with `i360_buffer_free`.
+///
+/// # Safety
+/// `out` is valid. `error` is null or valid.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn i360_view_directions(
+    yaw: f64,
+    pitch: f64,
+    fov: f64,
+    aspect: f64,
+    columns: i32,
+    rows: i32,
+    out: *mut I360Buffer,
+    error: *mut *mut c_char,
+) -> i32 {
+    // SAFETY: as the function contract says.
+    unsafe {
+        write_buffer(out, error, || {
+            let mesh = video::view_directions(yaw, pitch, fov, aspect, columns, rows)?;
+            let bytes = mesh.iter().flat_map(|value| value.to_ne_bytes()).collect();
+            Ok((columns as u32, rows as u32, bytes))
+        })
+    }
+}
+
+/// Groups the `count` files `paths` by their names. Writes 4 values to `out` for each file of a group, see
+/// `video::group_files`, and the number of values to `*len`.
+///
+/// # Safety
+/// `paths` has `count` elements with valid strings. `out` has space for `4 * count` values. `len` is valid. `error` is
+/// null or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_group_files(
+    paths: *const *const c_char,
+    count: usize,
+    out: *mut i32,
+    len: *mut usize,
+    error: *mut *mut c_char,
+) -> i32 {
+    status(
+        guarded(|| {
+            if len.is_null() || (count > 0 && (paths.is_null() || out.is_null())) {
+                return Err(invalid("paths, out or len is null"));
+            }
+            // SAFETY: as the function contract says.
+            let paths = (0..count)
+                .map(|i| unsafe { str_arg(*paths.add(i), "a path") })
+                .collect::<Result<Vec<_>, _>>()?;
+            // Each file is in the result one time or not at all.
+            // SAFETY: as the function contract says.
+            unsafe { *len = write_values(&video::group_files(&paths), out, 4 * count) };
+            Ok(())
+        }),
+        error,
+    )
+}
+
+/// Reads the lens streams from the header of a video, and writes the 11 values of `video::lens_streams` to `out`.
+/// `second_lens` is null, or the file with lens 1.
+///
+/// # Safety
+/// `path` and `second_lens` are NUL-terminated strings. `out` has space for 11 values. `error` is null or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_lens_streams(
+    path: *const c_char,
+    second_lens: *const c_char,
+    out: *mut f64,
+    error: *mut *mut c_char,
+) -> i32 {
     status(
         guarded(|| {
             if out.is_null() {
                 return Err(invalid("out is null"));
             }
             // SAFETY: as the function contract says.
-            let (width, height, rgb) = unsafe { file_arg(file) }?.preview()?;
-            // SAFETY: `out` is not null and valid.
-            unsafe { *out = buffer(rgb, width, height) };
+            unsafe {
+                let second_lens = optional_str_arg(second_lens, "second_lens")?;
+                let streams = video::lens_streams(str_arg(path, "path")?, second_lens)?;
+                write_values(&streams, out, streams.len());
+            }
             Ok(())
         }),
         error,
@@ -509,7 +669,8 @@ pub unsafe extern "C" fn i360_defringer_apply(
     )
 }
 
-/// A file of a recording. `second_lens` is null when the file has the two lenses.
+/// A file of a recording. `frame_count` is -1 for that of the header of the file. `second_lens` is null when the file has
+/// the two lenses.
 #[repr(C)]
 pub struct I360RecordingPart {
     pub path: *const c_char,
@@ -556,7 +717,8 @@ unsafe fn optional_str_arg<'a>(
         .transpose()
 }
 
-/// Reads the `count` files of a recording and writes the recording to `*out`. After a failure, `*out` is null.
+/// Reads the `count` files of a recording and writes the recording to `*out`. After a failure, `*out` is null. `fps` is NaN
+/// for the frame rate of the first file.
 ///
 /// # Safety
 /// `parts` has `count` elements with valid strings. `options` and `out` are valid pointers. `error` is null or valid.
@@ -606,7 +768,7 @@ pub unsafe extern "C" fn i360_recording_open(
                 camera_trim: options.camera_trim,
                 bullet_time_view: options.bullet_time_view,
             };
-            let recording = RecordingHandle::open(files, fps, stabilization, options)?;
+            let recording = RecordingHandle::open(files, seconds(fps), stabilization, options)?;
             // SAFETY: `out` is not null and valid.
             unsafe { *out = Box::into_raw(Box::new(recording)) };
             Ok(())
@@ -666,8 +828,82 @@ pub unsafe extern "C" fn i360_recording_note(
     // SAFETY: as the function contract says.
     unsafe { recording_arg(recording) }
         .ok()
-        .and_then(|recording| recording.notes.get(index as usize))
+        .and_then(|recording| recording.recording.notes.get(index as usize))
         .map_or(std::ptr::null_mut(), |note| string(note.as_str()))
+}
+
+/// Writes the frame rate to `out`, then the 11 values of `i360_lens_streams` if the header of the first file has them:
+/// `len` and the result are as for `i360_recording_info`.
+///
+/// # Safety
+/// As for `i360_recording_info`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_recording_streams(
+    recording: *const RecordingHandle,
+    out: *mut f64,
+    len: usize,
+) -> usize {
+    // SAFETY: as the function contract says.
+    unsafe { recording_arg(recording) }.map_or(0, |recording| {
+        // SAFETY: as the function contract says.
+        unsafe { write_values(&recording.streams(), out, len) }
+    })
+}
+
+/// Writes the highlight marks of all the files (ms of the output): `len` and the result are as for
+/// `i360_recording_info`.
+///
+/// # Safety
+/// As for `i360_recording_info`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_recording_highlights_ms(
+    recording: *const RecordingHandle,
+    out: *mut f64,
+    len: usize,
+) -> usize {
+    // SAFETY: as the function contract says.
+    unsafe { recording_arg(recording) }.map_or(0, |recording| {
+        // SAFETY: as the function contract says.
+        unsafe { write_values(&recording.recording.highlights_ms(), out, len) }
+    })
+}
+
+/// Writes the GPS track of all the files, as `i360_gps_track`.
+///
+/// # Safety
+/// As for `i360_recording_info`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_recording_gps_track(
+    recording: *const RecordingHandle,
+    smooth: bool,
+    out: *mut f64,
+    len: usize,
+) -> usize {
+    // SAFETY: as the function contract says.
+    unsafe { recording_arg(recording) }.map_or(0, |recording| {
+        let track = gps_values(&recording.recording.gps_track(smooth));
+        // SAFETY: as the function contract says.
+        unsafe { write_values(&track, out, len) }
+    })
+}
+
+/// Writes the GPS track of all the files as the text of a GPX file, as `i360_gpx`.
+///
+/// # Safety
+/// `recording` is a pointer from `i360_recording_open` that is not freed. `out` is valid. `error` is null or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_recording_gpx(
+    recording: *const RecordingHandle,
+    smooth: bool,
+    out: *mut *mut c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    // SAFETY: as the function contract says.
+    unsafe {
+        write_string(out, error, || {
+            Ok(recording_arg(recording)?.recording.gpx(smooth)?)
+        })
+    }
 }
 
 /// Writes the row of a lens stream in its square to `*row`, or -1 for a square stream.
@@ -1235,6 +1471,189 @@ mod tests {
             I360_INVALID_ARGUMENT
         );
         assert_eq!(take(error).unwrap(), "invalid argument: the file is null");
+    }
+
+    #[test]
+    fn gives_the_camera_and_the_recording_mode_through_the_c_api() {
+        let (_, file, _) = open(&FIXTURE.replace("synthetic_x5", "synthetic_marks"));
+        assert_eq!(
+            take(unsafe { i360_recording_mode(file) }).unwrap(),
+            "VIDEO_TIMESHIFT"
+        );
+        let camera = unsafe { &*file }.camera().map(str::to_owned);
+        assert_eq!(take(unsafe { i360_camera(file) }), camera);
+        unsafe { i360_free(file) };
+        assert!(unsafe { i360_camera(std::ptr::null()) }.is_null());
+        assert!(unsafe { i360_recording_mode(std::ptr::null()) }.is_null());
+    }
+
+    #[test]
+    fn groups_files_through_the_c_api() {
+        let paths = ["b_10_001.insv", "notes.txt", "a.insp", "b_00_001.insv"].map(c);
+        let pointers = paths.each_ref().map(|path| path.as_ptr());
+        let (mut out, mut len, mut error) = ([0; 16], 0, std::ptr::null_mut());
+        let mut group = |paths: *const *const c_char, count, len: *mut usize| {
+            let code = unsafe { i360_group_files(paths, count, out.as_mut_ptr(), len, &mut error) };
+            take(std::mem::replace(&mut error, std::ptr::null_mut()));
+            (code, out)
+        };
+        let (code, values) = group(pointers.as_ptr(), 4, &mut len);
+        assert_eq!((code, len), (I360_OK, 8));
+        assert_eq!(values[..8], [0, 2, -1, -1, 1, 3, 0, -1]);
+        assert_eq!(group(std::ptr::null(), 0, &mut len).0, I360_OK);
+        assert_eq!(len, 0);
+        assert_eq!(
+            group(std::ptr::null(), 1, &mut len).0,
+            I360_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            group([std::ptr::null()].as_ptr(), 1, &mut len).0,
+            I360_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            group(pointers.as_ptr(), 4, std::ptr::null_mut()).0,
+            I360_INVALID_ARGUMENT
+        );
+    }
+
+    #[test]
+    fn gives_the_directions_of_a_view_and_the_metadata_of_a_photo_through_the_c_api() {
+        // The bytes, or the status and the message of the error.
+        let give = |call: &dyn Fn(*mut I360Buffer, *mut *mut c_char) -> i32| {
+            let (mut out, mut error) = (std::mem::MaybeUninit::uninit(), std::ptr::null_mut());
+            match call(out.as_mut_ptr(), &mut error) {
+                I360_OK => {
+                    let out: I360Buffer = unsafe { out.assume_init() };
+                    let copy = unsafe { bytes(out.data, out.len) }.ok().unwrap().to_vec();
+                    unsafe { i360_buffer_free(out) };
+                    Ok(copy)
+                }
+                code => Err((code, take(error).unwrap())),
+            }
+        };
+        let view = |columns| {
+            give(&move |out, error| unsafe {
+                i360_view_directions(10.0, 20.0, 90.0, 2.0, columns, 3, out, error)
+            })
+        };
+        let expected = core::view_directions(10.0, 20.0, 90.0, 2.0, 4, 3).unwrap();
+        let expected: Vec<u8> = expected.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        assert_eq!(view(4).unwrap(), expected);
+        for columns in [-4, 1, i32::MAX] {
+            assert_eq!(view(columns).unwrap_err().0, I360_INVALID_ARGUMENT);
+        }
+
+        // A start of a frame with 32 rows of 64 pixels, then the start of the image data.
+        let size = [0xff, 0xc0, 0, 11, 8, 0, 32, 0, 64, 1, 1, 0x11, 0];
+        let photo = [&[0xff, 0xd8][..], &size, &[0xff, 0xda, 0, 2, 7]].concat();
+        let add = |photo: &[u8], source: *const c_char| {
+            give(&|out, error| unsafe {
+                i360_add_photo_metadata(photo.as_ptr(), photo.len(), source, out, error)
+            })
+        };
+        let source = c(FIXTURE);
+        let expected = core::add_photo_metadata(&photo, std::fs::File::open(FIXTURE).unwrap());
+        assert_eq!(add(&photo, source.as_ptr()).unwrap(), expected.unwrap());
+        let code = |photo: &[u8], source| add(photo, source).unwrap_err().0;
+        assert_eq!(code(&photo[..9], source.as_ptr()), I360_INVALID_ARGUMENT);
+        assert_eq!(code(&photo, std::ptr::null()), I360_INVALID_ARGUMENT);
+        assert_eq!(code(&photo, c("/not/there.insp").as_ptr()), I360_IO);
+    }
+
+    #[test]
+    fn a_recording_reads_the_header_of_its_file_through_the_c_api() {
+        let file = crate::video_with_header("capi.insv");
+        let path = c(file.to_str().unwrap());
+        let (null, mut error) = (std::ptr::null_mut(), std::ptr::null_mut());
+        let expected = [64.0, 64.0, 0.0, 10.0, 1.0, 10.0, 3.0, 1.0, 0.0, 0.0, 0.0];
+        let mut streams = [-1.0; 11];
+        let mut read = |path: *const c_char, second_lens, out| {
+            let code = unsafe { i360_lens_streams(path, second_lens, out, &mut error) };
+            take(std::mem::replace(&mut error, std::ptr::null_mut()));
+            code
+        };
+        let out = streams.as_mut_ptr();
+        assert_eq!(read(path.as_ptr(), std::ptr::null(), out), I360_OK);
+        assert_eq!(streams, expected);
+        let missing = c("/not/there.insv");
+        assert_eq!(read(path.as_ptr(), missing.as_ptr(), out), I360_IO);
+        assert_eq!(
+            read(c(FIXTURE).as_ptr(), std::ptr::null(), out),
+            I360_UNSUPPORTED
+        );
+        assert_eq!(
+            read(std::ptr::null(), std::ptr::null(), out),
+            I360_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            read(path.as_ptr(), std::ptr::null(), null),
+            I360_INVALID_ARGUMENT
+        );
+
+        let options = I360RecordingOptions {
+            stabilization: std::ptr::null(),
+            start: f64::NAN,
+            end: f64::NAN,
+            rolling_shutter: true,
+            camera_trim: true,
+            bullet_time_view: false,
+        };
+        let open = |path: &CString, frame_count, fps| {
+            let part = I360RecordingPart {
+                path: path.as_ptr(),
+                frame_count,
+                second_lens: std::ptr::null(),
+            };
+            let (mut recording, null) = (std::ptr::null_mut(), std::ptr::null_mut());
+            let code =
+                unsafe { i360_recording_open(&part, 1, fps, &options, &mut recording, null) };
+            (code, recording)
+        };
+        let (code, recording) = open(&path, -1, f64::NAN);
+        assert_eq!(code, I360_OK);
+        std::fs::remove_file(file).unwrap();
+        let mut frames = 0;
+        let mut values = [0.0; 12];
+        unsafe {
+            i360_recording_info(recording, &mut frames, 1);
+            assert_eq!(
+                i360_recording_streams(recording, values.as_mut_ptr(), 12),
+                12
+            );
+        }
+        assert_eq!((frames, values[0]), (3, 10.0));
+        assert_eq!(values[1..], expected);
+        unsafe { i360_recording_free(recording) };
+
+        // The marks and the GPS track. This file has no header of a video.
+        let marks = c(&FIXTURE.replace("synthetic_x5", "synthetic_marks"));
+        assert_eq!(open(&marks, -1, 1.0).0, I360_UNSUPPORTED);
+        assert_eq!(open(&marks, 3, f64::NAN).0, I360_UNSUPPORTED);
+        let (_, recording) = open(&marks, 3, 1.0);
+        let mut gpx = std::ptr::null_mut();
+        unsafe {
+            let none = std::ptr::null_mut();
+            assert_eq!(i360_recording_streams(recording, none, 0), 1);
+            assert_eq!(
+                i360_recording_highlights_ms(recording, values.as_mut_ptr(), 12),
+                1
+            );
+            assert_eq!(values[0], 500.0);
+            assert_eq!(
+                i360_recording_gps_track(recording, false, values.as_mut_ptr(), 12),
+                12
+            );
+            assert_eq!(values[..2], [1_787_280_787_000.0, -33.501953125]);
+            let code = i360_recording_gpx(recording, false, &mut gpx, std::ptr::null_mut());
+            assert_eq!(code, I360_OK);
+            assert!(take(gpx).unwrap().contains("<trkpt"));
+            i360_recording_free(recording);
+            assert_eq!(i360_recording_streams(std::ptr::null(), none, 0), 0);
+            assert_eq!(i360_recording_highlights_ms(std::ptr::null(), none, 0), 0);
+            assert_eq!(i360_recording_gps_track(std::ptr::null(), true, none, 0), 0);
+            let code = i360_recording_gpx(std::ptr::null(), true, &mut gpx, std::ptr::null_mut());
+            assert_eq!(code, I360_INVALID_ARGUMENT);
+        }
     }
 
     #[test]

@@ -5,6 +5,7 @@ import eu.gryta.insta360stitch.cinterop.I360Buffer
 import eu.gryta.insta360stitch.cinterop.I360VideoMaps
 import eu.gryta.insta360stitch.cinterop.I360_OK
 import eu.gryta.insta360stitch.cinterop.i360_buffer_free
+import eu.gryta.insta360stitch.cinterop.i360_camera
 import eu.gryta.insta360stitch.cinterop.i360_free
 import eu.gryta.insta360stitch.cinterop.i360_gps_track
 import eu.gryta.insta360stitch.cinterop.i360_gpx
@@ -21,6 +22,7 @@ import eu.gryta.insta360stitch.cinterop.i360_offset_state
 import eu.gryta.insta360stitch.cinterop.i360_open
 import eu.gryta.insta360stitch.cinterop.i360_preview
 import eu.gryta.insta360stitch.cinterop.i360_preview_size
+import eu.gryta.insta360stitch.cinterop.i360_recording_mode
 import eu.gryta.insta360stitch.cinterop.i360_stitch_bracket
 import eu.gryta.insta360stitch.cinterop.i360_stitch_into
 import eu.gryta.insta360stitch.cinterop.i360_unsupported_reason
@@ -59,10 +61,18 @@ internal fun I360Buffer.bytes(): ByteArray = data?.reinterpret<ByteVar>()?.readB
 
 /** Asks [read] for the number of values, then for the values. */
 @OptIn(ExperimentalForeignApi::class)
-private inline fun doubles(read: (CPointer<DoubleVar>?, ULong) -> ULong): DoubleArray {
+internal inline fun doubles(read: (CPointer<DoubleVar>?, ULong) -> ULong): DoubleArray {
     val values = DoubleArray(read(null, 0u).toInt())
     if (values.isNotEmpty()) values.usePinned { read(it.addressOf(0), values.size.convert()) }
     return values
+}
+
+/** The text that [write] writes, or null. */
+@OptIn(ExperimentalForeignApi::class)
+internal inline fun text(write: (CPointer<CPointerVar<ByteVar>>, CPointer<CPointerVar<ByteVar>>) -> Int): String? = checked { error ->
+    val out = alloc<CPointerVar<ByteVar>>()
+    val status = write(out.ptr, error)
+    status to if (status == I360_OK) out.value.takeString() else null
 }
 
 // `@Throws` gives the exceptions to a Swift caller as errors. Without it, they end the app.
@@ -76,6 +86,8 @@ actual class Insta360File private constructor(file: CPointer<I360File>) : AutoCl
     actual val stitchable: Boolean get() = unsupportedReason == null
     actual val unsupportedReason: String? get() = handle.use { i360_unsupported_reason(it).takeString() }
     actual val localTime: String? get() = handle.use { i360_local_time(it).takeString() }
+    actual val camera: String? get() = handle.use { i360_camera(it).takeString() }
+    actual val recordingMode: String? get() = handle.use { i360_recording_mode(it).takeString() }
     actual val offsetState: Int get() = handle.use { i360_offset_state(it) }
     actual val isPureVideo: Boolean get() = handle.use { i360_is_pure_video(it) }
     actual val studioDenoises: Boolean get() = handle.use { i360_studio_denoises(it) }
@@ -91,13 +103,7 @@ actual class Insta360File private constructor(file: CPointer<I360File>) : AutoCl
     actual fun gpsTrack(): List<GpsPoint> = gpsTrack(true)
 
     @Throws(Exception::class)
-    actual fun gpx(smooth: Boolean): String? = handle.use { file ->
-        checked { error ->
-            val out = alloc<CPointerVar<ByteVar>>()
-            val status = i360_gpx(file, smooth, out.ptr, error)
-            status to if (status == I360_OK) out.value.takeString() else null
-        }
-    }
+    actual fun gpx(smooth: Boolean): String? = handle.use { file -> text { out, error -> i360_gpx(file, smooth, out, error) } }
 
     @Throws(Exception::class)
     actual fun gpx(): String? = gpx(true)

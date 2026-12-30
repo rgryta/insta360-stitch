@@ -11,9 +11,13 @@ import eu.gryta.insta360stitch.cinterop.i360_buffer_free
 import eu.gryta.insta360stitch.cinterop.i360_live_new
 import eu.gryta.insta360stitch.cinterop.i360_recording_band_offset
 import eu.gryta.insta360stitch.cinterop.i360_recording_free
+import eu.gryta.insta360stitch.cinterop.i360_recording_gps_track
+import eu.gryta.insta360stitch.cinterop.i360_recording_gpx
+import eu.gryta.insta360stitch.cinterop.i360_recording_highlights_ms
 import eu.gryta.insta360stitch.cinterop.i360_recording_info
 import eu.gryta.insta360stitch.cinterop.i360_recording_note
 import eu.gryta.insta360stitch.cinterop.i360_recording_open
+import eu.gryta.insta360stitch.cinterop.i360_recording_streams
 import eu.gryta.insta360stitch.cinterop.i360_video_finish
 import eu.gryta.insta360stitch.cinterop.i360_video_frame
 import eu.gryta.insta360stitch.cinterop.i360_video_free
@@ -59,7 +63,10 @@ actual class Recording private constructor(recording: CPointer<I360Recording>) :
     @Suppress("unused") // Frees the native recording when the caller does not close it.
     private val cleaner: Cleaner = createCleaner(handle) { it.release() }
     private val info = RecordingInfo(handle.use { ints { out, size -> i360_recording_info(it, out, size) } })
+    private val format = handle.use { doubles { out, size -> i360_recording_streams(it, out, size) } }.asList()
 
+    actual val fps: Double get() = format[0]
+    actual val streams: LensStreams? = format.drop(1).ifEmpty { null }?.let { lensStreams(it) }
     actual val frameCount: Int get() = info.frameCount
     actual val partFrames: List<Int> get() = info.partFrames
     actual val fileTimes: Boolean get() = info.fileTimes
@@ -68,6 +75,21 @@ actual class Recording private constructor(recording: CPointer<I360Recording>) :
     actual val toEnd: Boolean get() = info.toEnd
     actual val bulletTimeCut: IntRange? get() = info.bulletTimeCut
     actual val notes: List<String> = handle.use { notes { index -> i360_recording_note(it, index).takeString() } }
+
+    actual val highlightsMs: List<Double> =
+        handle.use { doubles { out, size -> i360_recording_highlights_ms(it, out, size) } }.asList()
+
+    actual fun gpsTrack(smooth: Boolean): List<GpsPoint> =
+        gpsPoints(handle.use { doubles { out, size -> i360_recording_gps_track(it, smooth, out, size) } })
+
+    actual fun gpsTrack(): List<GpsPoint> = gpsTrack(true)
+
+    @Throws(Exception::class)
+    actual fun gpx(smooth: Boolean): String? =
+        handle.use { recording -> text { out, error -> i360_recording_gpx(recording, smooth, out, error) } }
+
+    @Throws(Exception::class)
+    actual fun gpx(): String? = gpx(true)
 
     @Throws(Exception::class)
     actual fun bandOffset(lensWidth: Int, lensHeight: Int): Int? = handle.use { recording ->
@@ -112,14 +134,14 @@ actual class Recording private constructor(recording: CPointer<I360Recording>) :
 
     actual companion object {
         @Throws(Exception::class)
-        actual suspend fun open(parts: List<RecordingPart>, fps: Double, options: RecordingOptions): Recording =
+        actual suspend fun open(parts: List<RecordingPart>, fps: Double?, options: RecordingOptions): Recording =
             createOnIo {
                 val recording = checked { error ->
                     // One more element: a list without parts then gives no null pointer.
                     val files = allocArray<I360RecordingPart>(parts.size + 1)
                     parts.forEachIndexed { i, part ->
                         files[i].path = part.path.cstr.getPointer(this)
-                        files[i].frame_count = part.frameCount
+                        files[i].frame_count = part.frameCount.orNoValue("frameCount")
                         files[i].second_lens = part.secondLens?.cstr?.getPointer(this)
                     }
                     val native = alloc<I360RecordingOptions>()
@@ -130,7 +152,7 @@ actual class Recording private constructor(recording: CPointer<I360Recording>) :
                     native.camera_trim = options.cameraTrim
                     native.bullet_time_view = options.bulletTimeView
                     val out = alloc<CPointerVar<I360Recording>>()
-                    val status = i360_recording_open(files, parts.size.convert(), fps, native.ptr, out.ptr, error)
+                    val status = i360_recording_open(files, parts.size.convert(), fps.orNoValue("fps"), native.ptr, out.ptr, error)
                     status to if (status == I360_OK) out.value else null
                 }
                 Recording(recording!!)

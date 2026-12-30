@@ -47,8 +47,11 @@ export interface VideoMaps {
 export interface RecordingPart {
   /** The .insv or .lrv file. When each lens has its own file (X3, ONE X2, ONE X): the `_00_` file. */
   path: string
-  /** The number of frames of the video stream, for example `nb_frames` of ffprobe. For two streams, the smaller number. */
-  frameCount: number
+  /**
+   * The number of frames of the video stream, for example `nb_frames` of ffprobe. For two streams, the smaller number.
+   * Without it, the number comes from the header of the file.
+   */
+  frameCount?: number
   /** The `_10_` file with lens 1, when each lens has its own file. */
   secondLens?: string
 }
@@ -99,6 +102,71 @@ export interface VideoStitcherOptions {
   /** As in `Insta360File.open`. */
   gpu?: 'auto' | 'off'
 }
+/** The lens streams of a video of the camera, from the header of its file. */
+export interface LensStreams {
+  /** The width of the picture of one lens in the file. */
+  size: number
+  /** The height of the picture of one lens: less than `size` for a Bullet Time clip (see `Recording.bandOffset`). */
+  height: number
+  /**
+   * One stream has the two lenses side by side, lens 0 on the left: a small copy, or a recording of the ONE X with 50
+   * frames/s. Else each lens has its own stream.
+   */
+  sideBySide: boolean
+  /** The frame rate as a fraction, for example 30000 and 1001. A slow-motion clip has that of the camera. */
+  rate: [number, number]
+  /** The frame rate as a number. */
+  fps: number
+  /** The number of frames that the two lenses have. */
+  frameCount: number
+  /** The values go from 0 to 255. Else they go from 16 to 235: change them before the stitch. */
+  fullRange: boolean
+  /** The samples have 10 bits, not 8. */
+  tenBits: boolean
+  /**
+   * The time (s) of the first picture. It is 0 for a file of the camera, but a program that cut the file can leave a
+   * time with only sound before it.
+   */
+  startS: number
+  /** The lens pictures are those of a small copy (.lrv). */
+  smallCopy: boolean
+}
+/** The options of `Recording.decoderArgs`. */
+export interface DecoderArgs {
+  /** ffmpeg makes the lens pictures smaller: the same value as in `VideoStitcherOptions`. */
+  scaledLensSize?: number
+  /** The frames have 10 bits, not 8. */
+  tenBits?: boolean
+  /** The value of `-hwaccel`. */
+  hwaccel?: string
+  /** The threads for each lens stream. Without it, ffmpeg decides. */
+  threads?: number
+  /** More input options. */
+  args?: Array<string>
+}
+/** One run of ffmpeg, which writes frames for the stitcher to its standard output. */
+export interface DecoderRun {
+  args: Array<string>
+  /** The number of frames that it gives. A damaged file can give fewer. */
+  frameCount: number
+}
+/** The options of `Recording.encoderArgs`. */
+export interface EncoderArgs {
+  /** The first frame, from the start of the range (the default is 0). */
+  first?: number
+  /** The number of frames. The default is all the frames from `first`. */
+  count?: number
+  /** The frames have 10 bits, not 8. */
+  tenBits?: boolean
+  /**
+   * The options of the video codec, for example `['-c:v', 'libx264', '-crf', '20']`. More output options are possible
+   * here, for example `-an` for a video without sound. If there are none, the codec is libx264, or libx265 for 10 bits.
+   * Else give the codec also: without it, ffmpeg selects one. HEVC gets `-tag:v hvc1` before them.
+   */
+  video?: Array<string>
+  /** The path of a file with the text of `Recording.soundList`, for a recording of more than one file. */
+  soundList?: string
+}
 /**
  * Copies the MP4 file at `input` to `output` and adds the 360 video metadata (Spherical Video V1 and V2).
  * It also moves the `moov` box to the start, the same as ffmpeg `-movflags +faststart`.
@@ -107,6 +175,44 @@ export interface VideoStitcherOptions {
  * It refuses a fragmented MP4 file. It also refuses a file a little smaller than 4 GB with 32-bit data offsets.
  */
 export declare function addSphericalMetadata(input: string, output: string): Promise<void>
+/**
+ * Adds the metadata to the JPEG file `jpeg` of a stitched photo, without a new encode: the packet that makes other
+ * programs show it in 360 degrees, and the EXIF data (the time and the GPS position) of the photo of the camera at
+ * `sourcePath`. It replaces an XMP packet and EXIF data that the file has. The photo must be two times as wide as high.
+ * Do not change or transfer `jpeg` until the promise is done.
+ */
+export declare function addPhotoMetadata(jpeg: Buffer, sourcePath: string): Promise<Buffer>
+/** A file of a recording or a shot, from `groupFiles`. */
+export interface CameraFile {
+  /** The file with the camera data. Open this one. */
+  path: string
+  /** The file with lens 1, when each lens has its own file (X3, ONE X2, ONE X). */
+  secondLens?: string
+  /** The small copy that the camera writes next to a video. */
+  smallCopy?: string
+}
+/**
+ * Groups the files of camera folders by their names, without a look into the files. Each group is one recording or one
+ * shot. A long video has more than one file, in the order of the recording. The photos of an HDR bracket or a burst have
+ * one group too: `Insta360File.recordingMode` tells which it is. Files with another extension than .insv, .insp and
+ * .lrv are not in the result. A file that does not belong to another one is a group of one file, also a file with a name
+ * that is not from the camera. The groups are in the order of their names.
+ */
+export declare function groupFiles(paths: Array<string>): Array<Array<CameraFile>>
+/**
+ * The directions of a view for `LiveView.points`: a mesh of `columns` x `rows` corners over the screen, row by row from
+ * the top left corner. The corners at the edges are on the edges of the screen. All angles are in degrees.
+ *
+ * `yaw` turns the view to the right and `pitch` turns it up. With 0 and 0, it looks to the centre of the stitched picture.
+ * `fov` is the field of view of the longer side of the screen (more than 0 and less than 180), and `aspect` is its width
+ * divided by its height.
+ */
+export declare function viewDirections(yaw: number, pitch: number, fov: number, aspect: number, columns: number, rows: number): Float32Array
+/**
+ * Reads the size, the frame rate and the number of frames of the lens streams from the header of the video file `path`.
+ * `secondLens`: the file with lens 1, when each lens has its own file.
+ */
+export declare function lensStreams(path: string, secondLens?: string | undefined | null): Promise<LensStreams>
 /**
  * The ffmpeg `-filter_complex` for `videoMaps`. Input 0 is the .insv file.
  * Inputs 1 to 4 are x0, y0, x1 and y1 (`gray16le`). Input 5 is the mask (`gray`).
@@ -136,6 +242,13 @@ export declare class Insta360File {
   get stitchable(): boolean
   /** The reason why the library cannot stitch the file, or null. */
   get unsupportedReason(): string | null
+  /** The name of the camera, for example `Insta360 X5`, or null. */
+  get camera(): string | null
+  /**
+   * The name of the recording mode, as Insta360 Studio has it: for example `VIDEO_NORMAL`, `VIDEO_TIMESHIFT`,
+   * `PHOTO_NORMAL` or `PHOTO_HDR`. Null if the file has no mode, or one that this library does not know.
+   */
+  get recordingMode(): string | null
   /** The time on the camera clock when the camera made the file, as `YYYYMMDDhhmmss`. */
   get localTime(): string | null
   /** The state of the lens guard or accessory: 0 = none, 4 = standard guard, 5 = premium guard. */
@@ -201,6 +314,16 @@ export declare class Insta360File {
    * Do not change or transfer `raw` until the promise is done: the stitch reads it without a copy.
    */
   stitchPhotoBand(raw: Buffer, width: number, height: number, channels: number, firstRow: number, rows: number): Promise<Buffer>
+  /**
+   * Stitches the full photo in bands of `rowsPerBand` rows (at least 1) and gives each band to
+   * `handler(firstRow, band)`, from the top to the bottom. A program that writes the bands to a file then does not hold
+   * the full output. The GPU stitches the photo as in `stitchPhoto`. The other arguments are the same as for
+   * `stitchPhoto`.
+   * The handler runs on the event loop, and the stitch waits for it. An error in the handler stops the stitch, and the
+   * promise gives that error. The handler must not be `async`: the stitch does not wait for a promise.
+   * Do not change or transfer `raw` until the promise is done: the stitch reads it without a copy.
+   */
+  stitchPhotoBands(raw: Buffer, width: number, height: number, channels: number, rowsPerBand: number, handler: (firstRow: number, band: Buffer) => void): Promise<void>
   /**
    * Merges the photos of an HDR bracket (3 or more exposures) and stitches the result, as Insta360 Studio. Use the
    * file of the first photo of the bracket: the output has the level of that photo. `raws` has the decoded RGB
@@ -292,6 +415,8 @@ export declare class Defringer {
  * it, as the filter `fps` of ffmpeg does.
  */
 export declare class Recording {
+  /** The frame rate of the output. */
+  readonly fps: number
   /** The number of output frames of the whole recording. */
   readonly frameCount: number
   /** The number of output frames of each file. If a file has fewer frames, repeat its last frame. */
@@ -310,12 +435,45 @@ export declare class Recording {
   /** What is not as usual with this recording, for the user. */
   readonly notes: Array<string>
   /**
-   * Reads the frame times and the motion data of the files, on the libuv thread pool. `fps` is the frame rate of the
-   * video streams.
+   * Reads the frame times and the motion data of the files, on the libuv thread pool. A group of `groupFiles` can be the
+   * `parts`. `fps` is the frame rate of the video streams. Without it, the frame rate comes from the header of the first
+   * file.
    */
-  static open(parts: Array<RecordingPart>, fps: number, options?: RecordingOptions | undefined | null): Promise<Recording>
+  static open(parts: Array<RecordingPart>, fps?: number | undefined | null, options?: RecordingOptions | undefined | null): Promise<Recording>
   /** The first and the last frame of the cut of a Bullet Time clip, or null. */
   get bulletTimeCut(): Array<number> | null
+  /**
+   * The lens streams of the first file. The other files have the same picture size and frame rate. Null if the header
+   * of the file does not have them.
+   */
+  get streams(): LensStreams | null
+  /**
+   * The highlight marks of the user in all the files, in ms of the output from the start of the recording (output frame n
+   * is at n / fps, also when the range starts later). `Insta360File.highlightsMs` gives the time of the recording instead:
+   * a TimeShift or a timelapse is much shorter in the output.
+   */
+  get highlightsMs(): Array<number>
+  /** The GPS track of all the files, see `Insta360File.gpsTrack`. */
+  gpsTrack(smooth?: boolean | undefined | null): Array<GpsPoint>
+  /** The GPS track of all the files as the text of a GPX file, see `Insta360File.gpx`. */
+  gpx(smooth?: boolean | undefined | null): string | null
+  /**
+   * The arguments of ffmpeg (5.1 or later) that give `count` frames from frame `first` of the range to the stitcher.
+   * Without `first` and `count`, they give the full range. A recording of more than one file needs one run after the
+   * other. The library does not start ffmpeg.
+   */
+  decoderArgs(first?: number | undefined | null, count?: number | undefined | null, options?: DecoderArgs | undefined | null): Array<DecoderRun>
+  /**
+   * The arguments of ffmpeg (5.1 or later) that make the MP4 file `output` from the stitched frames of the range on its
+   * standard input. `width` is the width of the stitched frames. The video gets the sound, the date and the colour tags
+   * of the recording. For the 360 degree metadata, call `addSphericalMetadata` after it.
+   */
+  encoderArgs(output: string, width: number, options?: EncoderArgs | undefined | null): Array<string>
+  /**
+   * The text of the file for `soundList` of `encoderArgs`: it joins the sound of the files. It has the full paths of
+   * the files. It reads the header of each file on the libuv thread pool.
+   */
+  soundList(): Promise<string>
   /**
    * The row at which a lens stream of `lensWidth` x `lensHeight` goes in a square of `lensWidth` x `lensWidth`, or
    * null for a square stream. Bullet Time has streams with half the height: pad each one with the filter `pad` of

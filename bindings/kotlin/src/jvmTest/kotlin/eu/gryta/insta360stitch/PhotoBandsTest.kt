@@ -1,5 +1,7 @@
 package eu.gryta.insta360stitch
 
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import java.lang.ref.WeakReference
 import kotlin.test.Test
@@ -27,6 +29,22 @@ class PhotoBandsTest {
                 }
             }
             assertTrue(free, "the first bands are still in memory at the last band")
+        }
+    }
+
+    @Test
+    fun aCancelStopsTheBands() = runTest {
+        Insta360File.open(tempFile("IMG_1.insp", SYNTHETIC_X5)).use { file ->
+            val firstRows = mutableListOf<Int>()
+            val stitch = launch {
+                file.stitchPhotoBands(pattern, 64, 32, 3, 8) { firstRow, _ ->
+                    firstRows += firstRow
+                    if (firstRow == 8) coroutineContext.cancel()
+                }
+            }
+            stitch.join()
+            assertTrue(stitch.isCancelled)
+            assertEquals(listOf(0, 8), firstRows)
         }
     }
 

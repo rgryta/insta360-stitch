@@ -2,6 +2,7 @@ package eu.gryta.insta360stitch
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executor
@@ -28,6 +29,8 @@ abstract class Insta360FileBase internal constructor(value: Long) : AutoCloseabl
     val stitchable: Boolean get() = handle.use { Native.unsupportedReason(it) == null }
     val unsupportedReason: String? get() = handle.use { Native.unsupportedReason(it) }
     val localTime: String? get() = handle.use { Native.localTime(it) }
+    val camera: String? get() = handle.use { Native.camera(it) }
+    val recordingMode: String? get() = handle.use { Native.recordingMode(it) }
     val offsetState: Int get() = handle.use { Native.offsetState(it) }
     val isPureVideo: Boolean get() = handle.use { Native.isPureVideo(it) }
     val studioDenoises: Boolean get() = handle.use { Native.studioDenoises(it) }
@@ -135,7 +138,13 @@ abstract class Insta360FileBase internal constructor(value: Long) : AutoCloseabl
         channels: Int,
         rowsPerBand: Int,
         onBand: PhotoBandHandler,
-    ): Unit = withContext(Dispatchers.IO) { stitchPhotoBandsBlocking(raw, width, height, channels, rowsPerBand, onBand) }
+    ): Unit = withContext(Dispatchers.IO) {
+        stitchPhotoBandsBlocking(raw, width, height, channels, rowsPerBand) { firstRow, band ->
+            // After a cancel, the handler gets no more bands.
+            ensureActive()
+            onBand.onBand(firstRow, band)
+        }
+    }
 
     /** See the `suspend` form. The handler runs on the thread of this call. */
     @JvmName("stitchPhotoBands")

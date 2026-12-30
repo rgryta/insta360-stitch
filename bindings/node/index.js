@@ -310,7 +310,7 @@ if (!nativeBinding) {
   throw new Error(`Failed to load native binding`)
 }
 
-const { Insta360File, Denoiser, Defringer, Recording, LiveView, VideoStitcher, addSphericalMetadata, FFMPEG_FILTER, cameraUtcOffsetMinutes } = nativeBinding
+const { Insta360File, Denoiser, Defringer, Recording, LiveView, VideoStitcher, addSphericalMetadata, addPhotoMetadata, groupFiles, viewDirections, lensStreams, FFMPEG_FILTER, cameraUtcOffsetMinutes } = nativeBinding
 
 module.exports.Insta360File = Insta360File
 module.exports.Denoiser = Denoiser
@@ -319,5 +319,9 @@ module.exports.Recording = Recording
 module.exports.LiveView = LiveView
 module.exports.VideoStitcher = VideoStitcher
 module.exports.addSphericalMetadata = addSphericalMetadata
+module.exports.addPhotoMetadata = addPhotoMetadata
+module.exports.groupFiles = groupFiles
+module.exports.viewDirections = viewDirections
+module.exports.lensStreams = lensStreams
 module.exports.FFMPEG_FILTER = FFMPEG_FILTER
 module.exports.cameraUtcOffsetMinutes = cameraUtcOffsetMinutes

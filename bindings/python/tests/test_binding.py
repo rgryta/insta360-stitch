@@ -1,7 +1,9 @@
 import asyncio
 import gc
 import os
+import shutil
 import struct
+import subprocess
 import time
 import tracemalloc
 from array import array
@@ -20,9 +22,13 @@ from insta360_stitch import (
     Recording,
     UnsupportedError,
     VideoStitcher,
+    add_photo_metadata,
     add_spherical_metadata,
     add_spherical_metadata_async,
     camera_utc_offset_minutes,
+    group_files,
+    lens_streams,
+    view_directions,
 )
 
 FIXTURES = os.environ.get("INSTA360_FIXTURES")
@@ -76,15 +82,15 @@ def record(record_id, payload):
     return payload + struct.pack("<HI", record_id, len(payload))
 
 
-def write_synthetic_x5(path, extra_metadata=b"", extra_records=b"", offset=OFFSET, imu=None):
-    """A synthetic X5 file: a stand-in image, then a trailer with calibration and IMU data."""
+def write_synthetic_x5(path, extra_metadata=b"", extra_records=b"", offset=OFFSET, imu=None, body=b"stand-in image"):
+    """A synthetic X5 file: a stand-in image or the video ``body``, then a trailer with calibration and IMU data."""
     sample = (32768, 32768, 32768 - 1024, 32768, 32768, 32768)
     imu = imu or b"".join(struct.pack("<Q6H", 1_000_000 + i * 1000, *sample) for i in range(2))
     metadata = field(5, offset.encode()) + field(7, 20260821105307) + extra_metadata
     trailer = bytearray(extra_records + record(0x300, imu) + record(0x101, metadata) + bytes(72))
     struct.pack_into("<I", trailer, len(trailer) - 78 + 38, len(trailer))
     trailer[-32:] = b"8db42d694ccc418790edff439fe026bf"
-    path.write_bytes(b"stand-in image" + bytes(trailer))
+    path.write_bytes(body + bytes(trailer))
     return path
 
 
@@ -124,6 +130,7 @@ def test_stitches_a_photo_of_each_camera(tmp_path, synthetic_x5, name, lens_type
     assert file.unsupported_reason is None
     photo = bytes(i * 7 % 151 for i in range(128 * 64 * 3))
     stitched = file.stitch_photo(photo, 128, 64)
+    assert file.camera == name
     # The lenses of the camera, not those of the X5.
     assert max(stitched) > 100 and stitched != Insta360File(synthetic_x5, gpu="off").stitch_photo(photo, 128, 64)
 
@@ -135,6 +142,9 @@ def test_tells_a_pure_video_from_the_sub_media_type(tmp_path, synthetic_x5):
     assert Insta360File(night).is_pure_video
     assert not Insta360File(normal).is_pure_video
     assert not Insta360File(synthetic_x5).is_pure_video
+    # Field 26 has the recording mode too. A file without it has none, and also no name of a camera.
+    assert (Insta360File(night).recording_mode, Insta360File(normal).recording_mode) == ("VIDEO_PURE", "VIDEO_NORMAL")
+    assert (Insta360File(synthetic_x5).recording_mode, Insta360File(synthetic_x5).camera) == (None, None)
 
 
 def test_studio_does_not_denoise_a_video_that_the_camera_chip_filtered(tmp_path, synthetic_x5):
@@ -306,6 +316,48 @@ def test_stitches_in_full_and_in_bands_from_any_buffer(synthetic_x5):
         with pytest.raises(ValueError) as error:
             call()
         assert not isinstance(error.value, UnsupportedError)
+
+
+def test_gives_a_photo_in_bands_and_an_error_of_the_handler_stops_it(synthetic_x5):
+    file = Insta360File(synthetic_x5, gpu="off")
+    pattern = bytes(i * 7 % 251 for i in range(64 * 32 * 4))
+    whole = file.stitch_photo(pattern, 64, 32, 4)
+    bands = []
+
+    def handler(first_row, band):
+        # A call of the file in the handler does not stop the stitch.
+        assert file.stitch_photo_band(pattern, 64, 32, first_row, len(band) // 256, 4) == band
+        bands.append((first_row, band))
+
+    file.stitch_photo_bands(bytearray(pattern), 64, 32, 10, handler, 4)
+    assert [(first_row, len(band) // 256) for first_row, band in bands] == [(0, 10), (10, 10), (20, 10), (30, 2)]
+    assert b"".join(band for _, band in bands) == whole
+
+    calls = []
+
+    def fails(first_row, band):
+        calls.append(first_row)
+        if first_row == 10:
+            raise KeyError("disk full")
+
+    with pytest.raises(KeyError, match="disk full"):
+        file.stitch_photo_bands(pattern, 64, 32, 10, fails, 4)
+    assert calls == [0, 10]
+    with pytest.raises(TypeError):
+        file.stitch_photo_bands(pattern, 64, 32, 10, None, 4)
+
+    async def coroutine(first_row, band):
+        calls.append(first_row)
+
+    # Nothing would run it.
+    with pytest.raises(TypeError, match="async"), pytest.warns(RuntimeWarning, match="never awaited"):
+        file.stitch_photo_bands(pattern, 64, 32, 10, coroutine, 4)
+    for raw, rows in ((pattern, 0), (bytes(10), 10), (memoryview(pattern + pattern)[::2], 10)):
+        with pytest.raises(ValueError):
+            file.stitch_photo_bands(raw, 64, 32, rows, fails, 4)
+    with pytest.raises(OverflowError):
+        file.stitch_photo_bands(pattern, 64, 32, -1, fails, 4)
+    assert calls == [0, 10]
 
 
 def in_threads(work, count):
@@ -792,3 +844,212 @@ def test_the_denoiser_takes_frames_with_10_bits():
     assert denoiser.frame_bytes == len(frame)
     assert denoiser.push(frame) is None
     assert denoiser.finish() == frame
+
+
+def lens_video(frames, size=64, tracks=2):
+    """The header of a video of the camera with 10 frames/s: one H.264 track for each lens."""
+    entry = make_box(b"avc1", bytes(24), struct.pack(">HH", size, size), bytes(50))
+    stbl = make_box(
+        b"stbl",
+        full_box(b"stsd", struct.pack(">I", 1), entry),
+        full_box(b"stts", struct.pack(">III", 1, frames, 3000)),
+    )
+    hdlr = full_box(b"hdlr", bytes(4), b"vide", bytes(13))
+    mdhd = full_box(b"mdhd", struct.pack(">IIII", 0, 0, 30000, frames * 3000), bytes(4))
+    trak = make_box(b"trak", full_box(b"tkhd", bytes(8)), make_box(b"mdia", mdhd, hdlr, make_box(b"minf", stbl)))
+    return make_box(b"ftyp", b"isom") + make_box(b"moov", *[trak] * tracks)
+
+
+@pytest.fixture
+def two_parts(tmp_path):
+    """A recording of two files with 3 frames each. Each file has a highlight mark and a GPS position."""
+
+    def part(number, start):
+        gps = struct.pack("<QHcdcdcddd", GPS_START // 1000 + number, 0, b"A", 33.5, b"S", 151.25, b"E", 0, 0, 12.5)
+        marks = record(0xA00, struct.pack("<BIq", 1, 1, start + 50_000))
+        return write_synthetic_x5(
+            tmp_path / f"VID_20260101_100000_00_00{number}.insv",
+            field(24, start) + field(36, GPS_START),
+            marks + record(0x700, gps),
+            body=lens_video(3),
+        )
+
+    return part(1, 1_000_000), part(2, 1_300_000)
+
+
+def test_groups_the_files_of_a_folder():
+    names = ["VID_20260101_100000_00_001.insv", "VID_20260101_100000_00_002.insv", "VID_20260101_100000_10_001.insv"]
+    first, second, lens_1 = (Path("DCIM") / name for name in names)
+    small = Path("DCIM/LRV_20260101_100000_11_001.insv")
+    photo = Path("DCIM/IMG_20260101_100500_00_003.insp")
+    groups = group_files([str(second), small, lens_1, photo, first, "DCIM/notes.txt"])
+    assert [[(file.path, file.second_lens, file.small_copy) for file in group] for group in groups] == [
+        [(photo, None, None)],
+        [(first, lens_1, small), (second, None, None)],
+    ]
+    assert group_files([]) == []
+
+
+def test_reads_the_lens_streams_of_a_video(two_parts, tmp_path):
+    streams = lens_streams(two_parts[0])
+    assert (streams.size, streams.height, streams.side_by_side, streams.small_copy) == (64, 64, False, False)
+    assert (streams.rate, streams.fps, streams.frame_count, streams.start_s) == ((10, 1), 10.0, 3, 0.0)
+    assert (streams.full_range, streams.ten_bits) == (True, False)
+    # Each lens has its own file.
+    lens_0, lens_1 = tmp_path / "0.insv", tmp_path / "1.insv"
+    lens_0.write_bytes(lens_video(3, tracks=1))
+    lens_1.write_bytes(lens_video(2, tracks=1))
+    assert lens_streams(str(lens_0), lens_1).frame_count == 2
+    with pytest.raises(UnsupportedError, match="only one lens"):
+        lens_streams(lens_0)
+    with pytest.raises(UnsupportedError):
+        lens_streams(__file__)
+    for paths in (("/not/there.insv",), (lens_0, "/not/there.insv")):
+        with pytest.raises(FileNotFoundError, match="there.insv"):
+            lens_streams(*paths)
+
+
+def test_adds_the_metadata_of_the_camera_photo_to_a_jpeg_file(tmp_path):
+    def jpeg(width, *segments):
+        size = b"\xff\xc0" + struct.pack(">HBHHB", 8, 8, 64, width, 0)
+        return b"\xff\xd8" + b"".join(segments) + size + b"\xff\xda\x00\x02picture\xff\xd9"
+
+    exif = b"Exif\0\0of the camera"
+    source = tmp_path / "IMG_1.insp"
+    source.write_bytes(jpeg(128, b"\xff\xe1" + struct.pack(">H", len(exif) + 2) + exif))
+    out = add_photo_metadata(jpeg(128), source)
+    assert exif in out and b"equirectangular" in out and out.endswith(b"picture\xff\xd9")
+    assert add_photo_metadata(bytearray(jpeg(128)), str(source)) == out
+    for wrong in (b"", jpeg(100), memoryview(jpeg(128))[::2]):
+        with pytest.raises(ValueError):
+            add_photo_metadata(wrong, source)
+    with pytest.raises(FileNotFoundError, match="there.insp"):
+        add_photo_metadata(jpeg(128), "/not/there.insp")
+
+
+def test_gives_the_directions_of_a_view_for_the_live_view(synthetic_x5):
+    directions = view_directions(90, 0, 90, 1, 3, 3)
+    # The corner in the centre of the screen looks to the right.
+    assert len(directions) == 27 and [*directions[12:15]] == pytest.approx([1, 0, 0], abs=1e-6)
+    assert len(Insta360File(synthetic_x5).live_view(64).points(0, directions)) == 9 * 5 * 4
+    nan = float("nan")
+    for wrong in ((nan, 0, 90, 1, 3, 3), (0, 0, 180, 1, 3, 3), (0, 0, 90, 0, 3, 3), (0, 0, 90, 1, 1, 3)):
+        with pytest.raises(ValueError):
+            view_directions(*wrong)
+    with pytest.raises(OverflowError):
+        view_directions(0, 0, 90, 1, -3, 3)
+
+
+def test_a_recording_takes_its_frame_rate_and_its_frame_counts_from_the_files(two_parts):
+    first, second = two_parts
+    recording = Recording([first, (str(second), None)])
+    assert (recording.fps, recording.part_frames, recording.streams.size) == (10.0, [3, 3], 64)
+    assert Recording([(first, 2, None)], 5).part_frames == [2]
+    opened = asyncio.run(Recording.open_async([(first, None, None), second]))
+    assert (opened.fps, opened.part_frames) == (10.0, [3, 3])
+    # The header of this file does not have the streams.
+    assert (Recording([(VIDEO, 3)], 10).streams, Recording([(VIDEO, 3)], 10).fps) == (None, 10.0)
+    for parts in ([VIDEO], [(VIDEO, 3)]):
+        with pytest.raises(UnsupportedError, match="synthetic_video.insv"):
+            Recording(parts)
+    for fps in (0, -1, float("nan")):
+        with pytest.raises(ValueError):
+            Recording([first], fps)
+    with pytest.raises(ValueError):
+        Recording([(first, 0)])
+    for count in (-1, 2.5):
+        with pytest.raises(TypeError):
+            Recording([(first, count)])
+
+
+def test_a_recording_has_the_marks_and_the_gps_track_of_all_its_files(two_parts):
+    recording = Recording(two_parts)
+    assert recording.highlights_ms == pytest.approx([50, 350])
+    assert [point[0] for point in recording.gps_track()] == [GPS_START + 1000, GPS_START + 2000]
+    assert recording.gps_track(smooth=False)[0] == (GPS_START + 1000, -33.5, 151.25, 12.5)
+    assert recording.gpx(smooth=False).count("<trkpt") == 2
+    plain = Recording([(VIDEO, 3)], 10)
+    assert (plain.highlights_ms, plain.gps_track(), plain.gpx()) == ([], [], None)
+
+
+def test_gives_the_arguments_of_ffmpeg_for_the_frames_of_the_range(two_parts, tmp_path):
+    recording = Recording(two_parts, start=0.1)
+    runs = recording.decoder_args()
+    assert [run.frame_count for run in runs] == [2, 3]
+    for run, path in zip(runs, two_parts):
+        assert f"file:{path}" in run.args and all(type(arg) is str for arg in run.args)
+    # ``first`` counts from the start of the range. Without ``count``, the frames go to its end.
+    assert [run.frame_count for run in recording.decoder_args(1, 2)] == [1, 1]
+    assert [run.frame_count for run in recording.decoder_args(first=3)] == [2]
+    args = recording.decoder_args(
+        0, 1, scaled_lens_size=32, ten_bits=True, hwaccel="auto", threads=2, args=["-flags2", "+showall"]
+    )[0].args
+    for pair in (("-hwaccel", "auto"), ("-threads", "2"), ("-flags2", "+showall"), ("-pix_fmt", "yuv420p10le")):
+        assert pair in zip(args, args[1:])
+    assert "scale=32:64" in args[args.index("-filter_complex") + 1]
+
+    sounds = recording.sound_list()
+    assert sounds.startswith("ffconcat version 1.0\n") and all(path.name in sounds for path in two_parts)
+    output, sound_list = tmp_path / "out.mp4", tmp_path / "sound.txt"
+    args = recording.encoder_args(output, 128, sound_list=sound_list)
+    assert args[-1] == f"file:{output}" and f"file:{sound_list}" in args
+    for pair in (("-s", "128x64"), ("-framerate", "10/1"), ("-c:v", "libx264"), ("-t", "0.500000")):
+        assert pair in zip(args, args[1:])
+    args = recording.encoder_args(
+        str(output), 128, first=1, count=2, ten_bits=True, video=["-c:v", "hevc_nvenc"], sound_list=str(sound_list)
+    )
+    for pair in (("-c:v", "hevc_nvenc"), ("-pix_fmt", "yuv420p10le"), ("-t", "0.200000")):
+        assert pair in zip(args, args[1:])
+
+    for frames in ((5,), (0, 0), (0, 6), (2**63, 2**63)):
+        with pytest.raises(ValueError, match="range of 5 frames"):
+            recording.decoder_args(*frames)
+        with pytest.raises(ValueError, match="range of 5 frames"):
+            recording.encoder_args(output, 128, **dict(zip(("first", "count"), frames)), sound_list=sound_list)
+    for wrong in ({"first": -1}, {"count": -1}, {"threads": -1}, {"threads": 70_000}, {"scaled_lens_size": -2}):
+        with pytest.raises(OverflowError):
+            recording.decoder_args(**wrong)
+    with pytest.raises(ValueError):
+        recording.decoder_args(scaled_lens_size=33)
+    for width in (0, 126, 16388):
+        with pytest.raises(ValueError, match="multiple of 4"):
+            recording.encoder_args(output, width, sound_list=sound_list)
+    with pytest.raises(ValueError, match="sound list"):
+        recording.encoder_args(output, 128)
+    with pytest.raises(ValueError, match="different file"):
+        recording.encoder_args(two_parts[0], 128, sound_list=sound_list)
+    with pytest.raises(ValueError):
+        recording.encoder_args("out\udc80.mp4", 128, sound_list=sound_list)
+    # The header of this file does not have the streams.
+    with pytest.raises(UnsupportedError):
+        Recording([(VIDEO, 3)], 10).decoder_args()
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="no ffmpeg")
+def test_ffmpeg_takes_the_arguments_of_a_recording(tmp_path):
+    def ffmpeg(args, frames=b""):
+        run = subprocess.run(["ffmpeg", *args], input=frames, capture_output=True)
+        assert (run.returncode, run.stderr) == (0, b"")
+        return run.stdout
+
+    lens = "testsrc2=size=64x64:rate=10:duration=1,scale=out_range=pc,format=yuvj420p"
+    lenses = tmp_path / "lenses.mp4"
+    args = ["-f", "lavfi", "-i", lens, "-f", "lavfi", "-i", f"{lens},negate", "-map", "0", "-map", "1"]
+    ffmpeg(["-v", "error", *args, "-c:v", "libx264", "-qp", "0", lenses])
+    path = write_synthetic_x5(tmp_path / "VID_1.insv", body=lenses.read_bytes())
+
+    recording = Recording([path])
+    assert (recording.count, recording.streams.size) == (10, 64)
+    (run,) = recording.decoder_args()
+    frames, frame = ffmpeg(run.args), 64 * 64 * 3
+    assert len(frames) == run.frame_count * frame == 10 * frame
+    (run,) = recording.decoder_args(4, 3)
+    assert ffmpeg(run.args) == frames[4 * frame : 7 * frame]
+
+    video = VideoStitcher(recording, 64, gpu="off")
+    stitched = stitch_all(video, [frames[at : at + frame] for at in range(0, len(frames), frame)])
+    output = tmp_path / "out.mp4"
+    ffmpeg(recording.encoder_args(output, video.width), b"".join(stitched))
+    # A picture that is two times as wide as high reads as two lenses side by side.
+    streams = lens_streams(output)
+    assert (streams.size, streams.side_by_side, streams.frame_count, streams.rate) == (64, True, 10, (10, 1))

@@ -9,7 +9,10 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
-const { Insta360File, Defringer, Denoiser, FFMPEG_FILTER, Recording, addSphericalMetadata, cameraUtcOffsetMinutes } = require(
+const {
+  Insta360File, Defringer, Denoiser, FFMPEG_FILTER, Recording, addPhotoMetadata, addSphericalMetadata, cameraUtcOffsetMinutes,
+  groupFiles, lensStreams, viewDirections,
+} = require(
   // The release check sets this to an installed package. Then the tests check what a user gets from npm.
   process.env.INSTA360_STITCH_MODULE ?? '../index.js',
 );
@@ -156,7 +159,7 @@ const record = (id, payload) => {
 };
 const OFFSET =
   '2_2645.947_2700.400_2678.170_0.717_0.092_89.898_2646.118_8071.690_2674.010_-1.108_0.204_90.231_10752_5376_1137';
-const syntheticX5 = (extraMetadata = Buffer.alloc(0), name = 'IMG_1.insp', extraRecords = Buffer.alloc(0), start = 1_000_000, samples = 2) => {
+const syntheticX5 = (extraMetadata = Buffer.alloc(0), name = 'IMG_1.insp', extraRecords = Buffer.alloc(0), start = 1_000_000, samples = 2, image = Buffer.from('stand-in image')) => {
   const imu = Buffer.alloc(20 * samples);
   for (let i = 0; i < samples; i++) {
     imu.writeBigUInt64LE(BigInt(start + i * 1000), i * 20);
@@ -167,7 +170,7 @@ const syntheticX5 = (extraMetadata = Buffer.alloc(0), name = 'IMG_1.insp', extra
   trailer.writeUInt32LE(trailer.length, trailer.length - 78 + 38);
   trailer.write('8db42d694ccc418790edff439fe026bf', trailer.length - 32, 'latin1');
   const path = join(mkdtempSync(join(tmpdir(), 'insta360-')), name);
-  writeFileSync(path, Buffer.concat([Buffer.from('stand-in image'), trailer]));
+  writeFileSync(path, Buffer.concat([image, trailer]));
   return path;
 };
 
@@ -821,3 +824,342 @@ for (const call of ['Denoiser.create(3840, 1920)', 'new Denoiser(3840, 1920)']) 
     assert.ok(megabytes < 100, `${megabytes} MB are left after 6 workers ${stderr}`);
   });
 }
+
+test('groups the files of a camera folder, and a group opens as a recording', async () => {
+  const names = ['VID_20260101_100000_00_002.insv', 'VID_20260101_100000_10_001.insv', 'IMG_20260101_120000_00_003.insp',
+    'LRV_20260101_100000_01_002.lrv', 'VID_20260101_100000_00_001.insv', 'notes.txt'];
+  assert.deepEqual(groupFiles(names), [
+    [{ path: names[2] }],
+    [{ path: names[4], secondLens: names[1] }, { path: names[0], smallCopy: names[3] }],
+  ]);
+  assert.deepEqual(groupFiles([]), []);
+  assert.throws(() => groupFiles([1]));
+  const [group] = groupFiles([syntheticVideo(0)]);
+  assert.equal((await Recording.open(group)).frameCount, 6);
+});
+
+// A JPEG file with these segments: a marker and the data of each one.
+const jpeg = (...segments) => {
+  const parts = segments.map(([marker, data]) => {
+    const header = Buffer.from([0xff, marker, 0, 0]);
+    header.writeUInt16BE(data.length + 2, 2);
+    return Buffer.concat([header, data]);
+  });
+  return Buffer.concat([Buffer.from([0xff, 0xd8]), ...parts, Buffer.from([0xff, 0xda, 0, 2, 0x12, 0xff, 0xd9])]);
+};
+
+test('adds the metadata of the camera and the 360 packet to a stitched JPEG file', async () => {
+  const exif = [0xe1, Buffer.from('Exif\0\0MM\0*', 'latin1')];
+  const size = (width, height) => [0xc0, Buffer.from([8, 0, height, 0, width, 1, 1, 0x11, 0])];
+  const source = join(mkdtempSync(join(tmpdir(), 'insta360-')), 'IMG_1.insp');
+  writeFileSync(source, jpeg(exif, size(16, 8)));
+  const photo = jpeg(size(64, 32));
+  const adding = addPhotoMetadata(photo, source);
+  assert.ok(adding instanceof Promise);
+  const done = await adding;
+  assert.ok(Buffer.isBuffer(done) && done.includes(exif[1]) && done.includes('GPano:FullPanoWidthPixels="64"'));
+  assert.deepEqual(done.subarray(-photo.length + 2), photo.subarray(2));
+  assert.deepEqual(await addPhotoMetadata(Uint8Array.from(done), source), done);
+  await assert.rejects(addPhotoMetadata(jpeg(size(32, 32)), source), /^Error: invalid argument: .*panorama/);
+  await assert.rejects(addPhotoMetadata(Buffer.alloc(0), source), /^Error: invalid argument: .*JPEG/);
+  await assert.rejects(addPhotoMetadata(photo, '/not/there.insp'), /^Error: i\/o error: .*there\.insp/);
+  assert.throws(() => addPhotoMetadata('abc', source), /^Error: invalid argument: .*Buffer/);
+});
+
+test('gives the directions of a view for the live view', async () => {
+  const mesh = viewDirections(0, 0, 90, 2, 3, 5);
+  assert.ok(mesh instanceof Float32Array);
+  assert.equal(mesh.length, 3 * 3 * 5);
+  const near = (got, want) => want.forEach((value, i) => assert.ok(Math.abs(got[i] - value) < 1e-6, `${got} is not ${want}`));
+  near(mesh, [-1, 0.5, 1]);
+  near(mesh.subarray(7 * 3), [0, 0, 1]);
+  near(viewDirections(90, 0, 90, 1, 3, 3).subarray(4 * 3), [1, 0, 0]);
+  assert.equal((await openVideo()).liveView(64).points(0, mesh).length, 5 * 3 * 5);
+  for (const [i, wrong] of [[0, NaN], [1, Infinity], [2, 180], [2, -1], [3, 0], [4, 1], [4, 2.5], [4, -3], [5, NaN], [5, 2 ** 32 + 3]]) {
+    const values = [0, 0, 90, 1, 3, 3];
+    values[i] = wrong;
+    assert.throws(() => viewDirections(...values), /^Error: invalid argument/, `${values}`);
+  }
+});
+
+test('gives the camera and the recording mode', async () => {
+  const mode = (value, name) => syntheticX5(Buffer.concat([field(2, Buffer.from('Insta360 X5')), field(26, field(1, value))]), name);
+  const video = await Insta360File.open(mode(9, 'VID_1.insv'));
+  assert.deepEqual([video.camera, video.recordingMode], ['Insta360 X5', 'VIDEO_TIMESHIFT']);
+  assert.equal((await Insta360File.open(mode(9999, 'VID_2.insv'))).recordingMode, null);
+  const plain = await Insta360File.open(syntheticX5());
+  assert.deepEqual([plain.camera, plain.recordingMode], [null, null]);
+});
+
+test('gives the highlight marks and the GPS track of a recording', async () => {
+  const path = syntheticMarks();
+  const file = await Insta360File.open(path);
+  const recording = await Recording.open([{ path, frameCount: 40 }], 10);
+  assert.deepEqual(recording.highlightsMs, [500, 3033.333]);
+  assert.equal(recording.gpsTrack().length, 3);
+  for (const smooth of [undefined, true, false]) {
+    assert.deepEqual(recording.gpsTrack(smooth), file.gpsTrack(smooth));
+    assert.equal(recording.gpx(smooth), file.gpx(smooth));
+  }
+  const plain = await openVideo();
+  assert.deepEqual([plain.highlightsMs, plain.gpsTrack(), plain.gpx()], [[], [], null]);
+});
+
+// File `n` of a recording at 10 frames/s with 6 frames in each file: the header of a video, and the trailer. There are no
+// pictures in it.
+const syntheticVideo = (n, { width = 64, height = 64, tracks = 2, image } = {}) => {
+  const numbers = (...values) => {
+    const out = Buffer.alloc(4 * values.length);
+    values.forEach((value, i) => out.writeUInt32BE(value, 4 * i));
+    return out;
+  };
+  const visual = Buffer.alloc(78);
+  visual.writeUInt16BE(width, 24);
+  visual.writeUInt16BE(height, 26);
+  const stbl = box('stbl', fullBox('stsd', numbers(1), box('hvc1', visual)), fullBox('stts', numbers(1, 6, 100)));
+  const hdlr = fullBox('hdlr', numbers(0), Buffer.from('vide'), Buffer.alloc(13));
+  const trak = box('trak', box('mdia', fullBox('mdhd', numbers(0, 0, 1000, 600)), hdlr, box('minf', stbl)));
+  const header = Buffer.concat([box('moov', ...Array(tracks).fill(trak)), box('free', Buffer.alloc(1000))]);
+  const start = 1_000_000 + 600_000 * n;
+  return syntheticX5(field(24, start), `VID_${n}.insv`, undefined, start, 2, image ?? header);
+};
+
+test('reads the lens streams from the header of a video', async () => {
+  const usual = {
+    size: 64, height: 64, sideBySide: false, rate: [10, 1], fps: 10, frameCount: 6, fullRange: true, tenBits: false, startS: 0, smallCopy: false,
+  };
+  const path = syntheticVideo(0);
+  const reading = lensStreams(path);
+  assert.ok(reading instanceof Promise);
+  assert.deepEqual(await reading, usual);
+  const copy = syntheticVideo(0, { width: 1664, height: 832, tracks: 1 });
+  assert.deepEqual(await lensStreams(copy), { ...usual, size: 832, height: 832, sideBySide: true, smallCopy: true });
+  const lens = syntheticVideo(0, { tracks: 1 });
+  assert.deepEqual(await lensStreams(lens, lens), usual);
+  await assert.rejects(lensStreams(lens), /^Error: unsupported: .*one lens/);
+  await assert.rejects(lensStreams(syntheticX5()), /^Error: unsupported/);
+  await assert.rejects(lensStreams('/not/there.insv'), /^Error: i\/o error: .*there\.insv/);
+  await assert.rejects(lensStreams(lens, '/not/there.insv'), /^Error: i\/o error: .*there\.insv/);
+});
+
+test('takes the frame count and the frame rate from the file, or from the caller', async () => {
+  const path = syntheticVideo(0);
+  const streams = await lensStreams(path);
+  for (const [frameCount, fps, options] of [[undefined, undefined], [undefined, null, {}], [6, undefined], [undefined, 10], [6, 10]]) {
+    const recording = await Recording.open([frameCount ? { path, frameCount } : { path }], fps, options);
+    assert.deepEqual([recording.fps, recording.frameCount, recording.streams], [10, 6, streams]);
+  }
+  // The values of the caller go before those of the file: 3 pictures at 0, 0.1 and 0.2 s.
+  const other = await Recording.open([{ path, frameCount: 3 }], 20);
+  assert.deepEqual([other.fps, other.frameCount], [20, 5]);
+  assert.equal((await openVideo()).streams, null);
+  const noHeader = videoFixture('synthetic_video.insv');
+  await assert.rejects(Recording.open([{ path: noHeader }], 10), /^Error: unsupported: .*synthetic_video/);
+  await assert.rejects(Recording.open([{ path: noHeader, frameCount: 3 }]), /^Error: unsupported: .*frame rate/);
+  for (const wrong of [NaN, -1, 2.5, 2 ** 32, 0]) {
+    await assert.rejects(Recording.open([{ path, frameCount: wrong }]), /^Error: invalid argument/, `frameCount ${wrong}`);
+  }
+  for (const wrong of [NaN, -10, 0, Infinity]) await assert.rejects(Recording.open([{ path }], wrong), /^Error: invalid argument/, `fps ${wrong}`);
+});
+
+test('gives the arguments of ffmpeg for the frames of the range', async () => {
+  const paths = [syntheticVideo(0), syntheticVideo(1)];
+  const recording = await Recording.open(paths.map((path) => ({ path })), undefined, { start: 0.2 });
+  assert.deepEqual([recording.first, recording.count], [2, 10]);
+  const runs = (...values) => recording.decoderArgs(...values).map(({ args, frameCount }) => {
+    assert.equal(args[args.indexOf('-frames:v') + 1], String(frameCount));
+    return [args[args.indexOf('-i') + 1], frameCount];
+  });
+  const [one, two] = paths.map((path) => `file:${path}`);
+  assert.deepEqual(runs(), [[one, 4], [two, 6]]);
+  assert.deepEqual(runs(3), [[one, 1], [two, 6]]);
+  assert.deepEqual(runs(3, 2), [[one, 1], [two, 1]]);
+  assert.deepEqual(runs(null, 2), [[one, 2]]);
+  assert.deepEqual(runs(4, 1), [[two, 1]]);
+  const [{ args }] = recording.decoderArgs(0, 1, { scaledLensSize: 32, tenBits: true, hwaccel: 'auto', threads: 2, args: ['-flags', 'low_delay'] });
+  for (const part of ['-hwaccel auto', '-threads 2', '-flags low_delay', 'scale=32:64', '-pix_fmt yuv420p10le']) {
+    assert.ok(args.join(' ').includes(part), `no ${part} in ${args}`);
+  }
+  for (const wrong of [[10], [0, 0], [0, 11], [-1], [NaN], [0.5], [0, -1], [0, 1.5], [0, NaN], [2 ** 32, 1], [0, 2 ** 32 + 1]]) {
+    assert.throws(() => recording.decoderArgs(...wrong), /^Error: invalid argument/, `${wrong}`);
+  }
+  for (const wrong of [0, 33, 128, -32, NaN, 32.5, 2 ** 32 + 32]) {
+    assert.throws(() => recording.decoderArgs(0, 1, { scaledLensSize: wrong }), /^Error: invalid argument/, `scaledLensSize ${wrong}`);
+  }
+  for (const wrong of [-1, NaN, 1.5, 65536]) {
+    assert.throws(() => recording.decoderArgs(0, 1, { threads: wrong }), /^Error: invalid argument/, `threads ${wrong}`);
+  }
+
+  const listing = recording.soundList();
+  assert.ok(listing instanceof Promise);
+  assert.ok((await listing).startsWith(`ffconcat version 1.0\nfile '${one}'\n`));
+  const soundList = 'sound.txt';
+  const encoder = recording.encoderArgs('out.mp4', 128, { soundList, first: 1, count: 5, tenBits: true, video: ['-c:v', 'libsvtav1'] });
+  for (const part of ['-s 128x64', '-framerate 10/1', '-i file:sound.txt', '-ss 0.300000 -t 0.500000', '-pix_fmt yuv420p10le', '-c:v libsvtav1 file:out.mp4']) {
+    assert.ok(encoder.join(' ').includes(part), `no ${part} in ${encoder}`);
+  }
+  assert.ok(recording.encoderArgs('out.mp4', 128, { soundList }).join(' ').includes('-c:v libx264'));
+  assert.throws(() => recording.encoderArgs('out.mp4', 128), /^Error: invalid argument: .*sound list/);
+  assert.throws(() => recording.encoderArgs(paths[1], 128, { soundList }), /^Error: invalid argument: .*different file/);
+  for (const wrong of [0, -128, 126, 128.5, NaN, 16388, 2 ** 32 + 128]) {
+    assert.throws(() => recording.encoderArgs('out.mp4', wrong, { soundList }), /^Error: invalid argument/, `width ${wrong}`);
+  }
+  for (const wrong of [{ first: 10 }, { first: -1 }, { count: 0 }, { count: NaN }]) {
+    assert.throws(() => recording.encoderArgs('out.mp4', 128, { soundList, ...wrong }), /^Error: invalid argument/, JSON.stringify(wrong));
+  }
+  const noHeader = await openVideo();
+  assert.throws(() => noHeader.decoderArgs(), /^Error: unsupported/);
+  assert.throws(() => noHeader.encoderArgs('out.mp4', 128), /^Error: unsupported/);
+  await assert.rejects(noHeader.soundList(), /^Error: unsupported/);
+});
+
+const noFfmpeg = spawnSync('ffmpeg', ['-version']).status !== 0 && 'needs ffmpeg';
+
+test('ffmpeg takes the arguments and gives the frames and the video of a recording', { skip: noFfmpeg }, async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'insta360-ffmpeg-'));
+  t.after(() => rmSync(folder, { recursive: true, maxRetries: 5 }));
+  const run = (args, input) => {
+    const { status, stdout, stderr } = spawnSync('ffmpeg', args, { input, maxBuffer: 2 ** 28 });
+    assert.ok(status === 0 && stderr.length === 0, `${stderr}`);
+    return stdout;
+  };
+  // The camera splits a recording in the same way: the picture and the sound continue in the next file.
+  const lens = 'testsrc2=size=64x64:rate=10:duration=1.2';
+  run(['-v', 'error', '-f', 'lavfi', '-i', `${lens},negate`, '-f', 'lavfi', '-i', lens, '-f', 'lavfi', '-i', 'sine=duration=1.2',
+    '-map', '0:v', '-map', '1:v', '-map', '2:a', '-c:v', 'libx264', '-qp', '0', '-g', '3', '-pix_fmt', 'yuv420p', '-c:a', 'aac', join(folder, 'all.mp4')]);
+  run(['-v', 'error', '-i', join(folder, 'all.mp4'), '-map', '0', '-c', 'copy', '-f', 'segment', '-segment_times', '0.6',
+    '-reset_timestamps', '1', join(folder, 'part%d.mp4')]);
+  const paths = [0, 1].map((n) => syntheticVideo(n, { image: readFileSync(join(folder, `part${n}.mp4`)) }));
+  const recording = await Recording.open(paths.map((path) => ({ path })));
+  assert.deepEqual([recording.fps, recording.partFrames], [10, [6, 6]]);
+  const frame = 3 * 64 * 64;
+  const decode = (...range) => Buffer.concat(recording.decoderArgs(...range).map(({ args, frameCount }) => {
+    const frames = run(args);
+    assert.equal(frames.length, frameCount * frame);
+    return frames;
+  }));
+  const all = decode();
+  assert.equal(all.length, 12 * frame);
+  assert.ok(decode(4, 5).equals(all.subarray(4 * frame, 9 * frame)));
+
+  const [soundList, output] = [join(folder, 'sound.txt'), join(folder, 'out.mp4')];
+  writeFileSync(soundList, await recording.soundList());
+  // The two lens pictures have as many bytes as a frame of this output.
+  run(recording.encoderArgs(output, 128, { soundList }), all);
+  const entries = ['-v', 'error', '-show_entries', 'stream=codec_type,width,nb_frames', '-of', 'csv=p=0', output];
+  const probe = spawnSync('ffprobe', entries, { encoding: 'utf8' }).stdout;
+  assert.match(probe, /^video,128,12\s+audio,\d+\s*$/);
+});
+
+// A photo of 64 x 32 pixels.
+const photoPattern = Buffer.from(Array.from({ length: 64 * 32 * 3 }, (_, i) => (i * 7) % 251));
+
+test('gives a photo to the handler in bands, one after the other', async () => {
+  const file = await Insta360File.open(syntheticX5(), 'off');
+  const whole = await file.stitchPhoto(photoPattern, 64, 32, 3);
+  const listeners = process.listenerCount('exit');
+  for (const rows of [10, 32, 500]) {
+    const [firstRows, bands] = [[], []];
+    let running = false;
+    const stitching = file.stitchPhotoBands(photoPattern, 64, 32, 3, rows, (firstRow, band) => {
+      assert.ok(!running && Buffer.isBuffer(band));
+      running = true;
+      firstRows.push(firstRow);
+      bands.push(band);
+      running = false;
+    });
+    assert.ok(stitching instanceof Promise);
+    assert.equal(bands.length, 0);
+    assert.equal(await stitching, undefined);
+    assert.deepEqual(firstRows, rows === 10 ? [0, 10, 20, 30] : [0]);
+    assert.deepEqual(Buffer.concat(bands), whole);
+  }
+  assert.equal(file.photoGpuReason, 'the GPU is off (gpu option)');
+  // One listener is sufficient for all photos.
+  await Promise.all(Array.from({ length: 12 }, () => file.stitchPhotoBands(photoPattern, 64, 32, 3, 32, () => {})));
+  assert.ok(process.listenerCount('exit') <= listeners + 1);
+});
+
+test('an error in the handler stops the photo and goes to the caller', async () => {
+  const file = await Insta360File.open(syntheticX5(), 'off');
+  const bands = (handler, ...values) => {
+    const [raw = photoPattern, width = 64, height = 32, channels = 3, rows = 8] = values;
+    return file.stitchPhotoBands(raw, width, height, channels, rows, handler);
+  };
+  const error = new RangeError('the disk is full');
+  let calls = 0;
+  await assert.rejects(bands(() => { if (++calls === 2) throw error; }), (got) => got === error);
+  assert.equal(calls, 2);
+  // A DOMException, for example of `signal.throwIfAborted()`, is not a native error of V8.
+  for (const wrong of ['stop', undefined, Symbol('stop'), Object.create(null), AbortSignal.abort().reason]) {
+    await assert.rejects(bands(() => { throw wrong; }), (got) => got === wrong);
+  }
+  // The stitch does not wait for a promise, thus an error in it would be lost.
+  calls = 0;
+  await assert.rejects(bands(async () => { calls++; }), /^Error: invalid argument: .*promise/);
+  assert.equal(calls, 1);
+  await assert.rejects(bands(async () => { throw error; }), /^Error: invalid argument: .*promise/);
+  const none = () => assert.fail('the handler has a band');
+  for (const values of [
+    [Buffer.alloc(10)],
+    [undefined, -64], [undefined, 64.5], [undefined, NaN], [undefined, 2 ** 32 + 64],
+    [undefined, 64, 2 ** 32 + 32], [undefined, 64, 32, 3.5],
+    ...[0, -1, 1.5, NaN, 2 ** 32 + 8].map((rows) => [undefined, 64, 32, 3, rows]),
+  ]) {
+    await assert.rejects(bands(none, ...values), /^Error: invalid argument/, `${values.slice(1)}`);
+  }
+  await assert.rejects(bands(none, Buffer.alloc(27), 3, 3), /^Error: unsupported/);
+  for (const wrong of [undefined, 'abc', {}]) assert.throws(() => bands(wrong), /^Error: invalid argument: .*function/);
+  assert.throws(() => bands(none, 'abc'), /^Error: invalid argument: .*Buffer/);
+  // The file is usable after the errors, also for photos at the same time.
+  const count = async () => { let n = 0; await bands(() => { n++; }); return n; };
+  assert.deepEqual(await Promise.all(Array.from({ length: 6 }, count)), [4, 4, 4, 4, 4, 4]);
+});
+
+// The end of the process waits for the libuv threads, and one of them waits for the handler.
+test('the process ends while a photo waits for the handler', () => {
+  const module = Object.keys(require.cache).find((path) => path.endsWith('.node'));
+  const script = `
+    const [, module, photo, place] = process.argv;
+    // The listeners after it do not run.
+    if (place === 'listener') process.on('exit', () => { throw new Error('stop'); });
+    require(module).Insta360File.open(photo, 'off').then((file) => {
+      const end = () => { if (place === 'error') throw new Error('stop'); process.exit(3); };
+      file.stitchPhotoBands(Buffer.alloc(64 * 32 * 3), 64, 32, 3, 1, place === 'handler' ? end : () => {});
+      if (place !== 'handler') setImmediate(() => {
+        // The first band is ready in this time.
+        for (const start = Date.now(); Date.now() - start < 300; );
+        end();
+      });
+    });`;
+  const photo = syntheticX5();
+  for (const [place, code] of [['handler', 3], ['later', 3], ['error', 1], ['listener', 3]]) {
+    const { status, signal } = spawnSync(process.execPath, ['-e', script, module, photo, place], { timeout: 20_000 });
+    assert.deepEqual([status, signal], [code, null], place);
+  }
+});
+
+test('a worker that ends while a photo waits for the handler does not stop the process', () => {
+  const module = Object.keys(require.cache).find((path) => path.endsWith('.node'));
+  const script = `
+    const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
+    if (isMainThread) (async () => {
+      const [, script, module, photo] = process.argv;
+      const run = (place) => new Promise((done) => {
+        const worker = new Worker(script, { eval: true, workerData: { module, photo, place } });
+        worker.on('message', () => worker.terminate()).on('exit', done);
+      });
+      for (let i = 0; i < 4; i++) for (const place of ['busy', 'handler', 'exit', 'idle']) await run(place);
+      console.log('done');
+    })(); else (async () => {
+      const { module, photo, place } = workerData;
+      const file = await require(module).Insta360File.open(photo, 'off');
+      const busy = () => { parentPort.postMessage('started'); for (;;); };
+      const handler = { busy() {}, handler: busy, exit: () => process.exit(), idle() {} }[place];
+      file.stitchPhotoBands(Buffer.alloc(1024 * 512 * 3), 1024, 512, 3, 1, handler);
+      if (place === 'busy') setImmediate(busy);
+      if (place === 'idle') parentPort.postMessage('started');
+    })();`;
+  const { stdout, stderr, status } = spawnSync(process.execPath, ['-e', script, script, module, syntheticX5()], { encoding: 'utf8', timeout: 60_000 });
+  assert.deepEqual([stdout.trim(), status], ['done', 0], stderr);
+});

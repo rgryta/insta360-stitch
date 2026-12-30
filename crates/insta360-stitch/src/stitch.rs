@@ -283,7 +283,11 @@ fn check_video(width: usize, lens_width: usize, lens_height: usize) -> Result<()
             "unsupported lens stream size {lens_width}x{lens_height}"
         ));
     }
-    // yuv420p needs an even height, thus the width (two times the height) must be a multiple of 4.
+    check_width(width)
+}
+
+/// yuv420p needs an even height, thus the width (two times the height) must be a multiple of 4.
+pub(crate) fn check_width(width: usize) -> Result<()> {
     if width == 0 || !width.is_multiple_of(4) || width > MAX_VIDEO_WIDTH {
         return invalid(format!(
             "the output width must be a multiple of 4 and at most {MAX_VIDEO_WIDTH}, not {width}"

@@ -125,8 +125,16 @@ fn split(input: &Path) -> [PathBuf; 2] {
     let status = Command::new("ffmpeg")
         .args(["-v", "error", "-y", "-i"])
         .arg(file("lenses.mp4"))
-        .args(["-map", "0", "-c", "copy", "-f", "segment"])
-        .args(["-segment_times", "1", "-reset_timestamps", "1"])
+        // Else ffmpeg does not copy the date.
+        .args(["-map", "0", "-map_metadata", "0", "-c", "copy"])
+        .args([
+            "-f",
+            "segment",
+            "-segment_times",
+            "1",
+            "-reset_timestamps",
+            "1",
+        ])
         .arg(file("part%d.mp4"))
         .status()
         .unwrap();
@@ -526,6 +534,259 @@ fn the_commands_of_the_documentation_give_the_frames_the_sound_and_the_date_of_t
     run(args, &values, &part);
     let tone = tone_start_with(&input, &["-ignore_editlist", "1"]);
     assert!((tone - 0.4).abs() < 0.03, "two files: {tone} s");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_header_of_a_file_gives_the_size_the_rate_the_range_and_the_colour_of_its_streams() {
+    use insta360_stitch::ffmpeg::sound_span;
+    use insta360_stitch::{lens_streams, LensStreams};
+    if no_ffmpeg() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("insta360-header-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let make = |name: &str, size: &str, options: &[&str]| {
+        let file = dir.join(name);
+        let source = format!("testsrc2=s={size}:r=30000/1001:d=0.2,setparams=color_primaries=bt709:color_trc=smpte170m:colorspace=smpte170m");
+        let out = Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", &source])
+            .args(["-f", "lavfi", "-i", "sine=d=0.5:r=48000"])
+            .args(options)
+            .args(["-map", "1:a", "-c:a", "aac", "-shortest", "-f", "mp4"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        std::fs::File::open(file).unwrap()
+    };
+    let two = ["-map", "0:v", "-map", "0:v"];
+    let streams = LensStreams {
+        size: 128,
+        height: 128,
+        side_by_side: false,
+        rate: [30000, 1001],
+        frame_count: 6,
+        full_range: true,
+        ten_bits: false,
+        colour: [1, 6, 6],
+        start_s: 0.0,
+    };
+    // Each preset of an encoder has more or fewer fields before the range.
+    let x265 = |range, preset| {
+        [
+            "-c:v",
+            "libx265",
+            "-x265-params",
+            "log-level=0",
+            "-color_range",
+            range,
+            "-preset",
+            preset,
+        ]
+    };
+    let x264 = |range, preset| {
+        [
+            "-c:v",
+            "libx264",
+            "-g",
+            "5",
+            "-keyint_min",
+            "5",
+            "-color_range",
+            range,
+            "-preset",
+            preset,
+        ]
+    };
+    for (name, codec, format, range) in [
+        ("264", &x264("pc", "ultrafast")[..], "yuv420p", "pc"),
+        ("264tv", &x264("tv", "slow"), "yuv420p", "tv"),
+        ("264ten", &x264("pc", "medium"), "yuv420p10le", "pc"),
+        ("265", &x265("pc", "medium"), "yuv420p", "pc"),
+        ("265tv", &x265("tv", "ultrafast"), "yuv420p", "tv"),
+        ("265ten", &x265("tv", "slow"), "yuv420p10le", "tv"),
+    ] {
+        let options = [&two[..], codec, &["-pix_fmt", format]].concat();
+        let mut file = make(name, "128x128", &options);
+        let want = LensStreams {
+            full_range: range == "pc",
+            ten_bits: format == "yuv420p10le",
+            ..streams.clone()
+        };
+        assert_eq!(lens_streams(&mut file, None).unwrap(), want, "{name}");
+        let sound = sound_span(&mut file).unwrap().unwrap();
+        assert!(
+            sound.start_s == 0.0 && (sound.seconds - 0.2).abs() < 0.05,
+            "{sound:?}"
+        );
+    }
+
+    let one = ["-map", "0:v", "-c:v", "libx264", "-color_range", "pc"];
+    let mut both = make("both", "256x128", &one);
+    let side_by_side = LensStreams {
+        side_by_side: true,
+        ..streams.clone()
+    };
+    assert_eq!(lens_streams(&mut both, None).unwrap(), side_by_side);
+    assert!(side_by_side.is_small_copy() && !streams.is_small_copy());
+    // One lens in each file.
+    let (mut lens0, mut lens1) = (
+        make("lens0", "128x128", &one),
+        make("lens1", "128x128", &one),
+    );
+    assert_eq!(lens_streams(&mut lens0, Some(&mut lens1)).unwrap(), streams);
+    for (size, second) in [
+        ("128x128", None),
+        ("128x128", Some("64x64")),
+        ("100x128", None),
+    ] {
+        let mut file = make("bad", size, &one);
+        let mut second = second.map(|size| make("bad2", size, &one));
+        assert!(lens_streams(&mut file, second.as_mut()).is_err(), "{size}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_ffmpeg_arguments_of_the_library_give_the_frames_the_sound_and_the_date_of_the_range() {
+    use insta360_stitch::ffmpeg::{DecoderArgs, EncoderArgs};
+    use insta360_stitch::{Recording, RecordingOptions, RecordingPart};
+    if no_ffmpeg() {
+        return;
+    }
+    let date = "creation_time=2026-01-01T10:00:00";
+    let metadata = format!("{date}Z");
+    let encoder = ["libx264", "-qp", "0", "-metadata", &metadata];
+    let (dir, input) = recording_of(&encoder, "arguments", ["setpts=N*1000"; 2], |_| true, &[]);
+    let run = |args: &[std::ffi::OsString], frames: &[u8]| {
+        let frames_file = dir.join("frames");
+        std::fs::write(&frames_file, frames).unwrap();
+        let mut ffmpeg = Command::new("ffmpeg");
+        ffmpeg.args(args);
+        ffmpeg.stdin(std::fs::File::open(&frames_file).unwrap());
+        let out = ffmpeg.output().unwrap();
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && error.is_empty(), "{error}");
+        out.stdout
+    };
+    let open = |paths: &[&Path], options: &RecordingOptions| {
+        let part = |path: &&Path| RecordingPart::open(path, None::<&str>, None).unwrap();
+        let mut parts: Vec<_> = paths.iter().map(part).collect();
+        Recording::open(&mut parts, None, options).unwrap()
+    };
+    let range = RecordingOptions {
+        start: Some(0.6),
+        end: Some(1.9),
+        ..Default::default()
+    };
+    let decoder = DecoderArgs::default();
+    let output = dir.join("out.mp4");
+    let list = dir.join("sound.txt");
+    let frame = 3 * SIZE * SIZE;
+    let whole = open(&[&input], &Default::default());
+    let runs = whole.decoder_args(&[(&input, None)], 0..FRAMES, &decoder);
+    let all = run(&runs.unwrap()[0].args, &[]);
+    assert_eq!(all.len(), FRAMES * frame);
+
+    // Another frame rate than that of the file: the pictures would not be those of the rotations.
+    let at_rate = |fps: f64| {
+        let mut parts = [RecordingPart::open(&input, None::<&str>, None).unwrap()];
+        let recording = Recording::open(&mut parts, fps, &Default::default()).unwrap();
+        recording.decoder_args(&[(&input, None)], 0..10, &decoder)
+    };
+    assert!(at_rate(30.0).is_ok());
+    assert!(at_rate(29.0).is_err());
+
+    // A second file with a clock of 1000 ticks/s has the same frame rate.
+    let parts = split(&input);
+    let status = Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-i"])
+        .arg(dir.join("part1.mp4"))
+        .args(["-map", "0", "-c", "copy", "-video_track_timescale", "1000"])
+        .arg(dir.join("clock.mp4"))
+        .status();
+    assert!(status.unwrap().success());
+    let second = dir.join("clock.insv");
+    add_camera_data(
+        &dir.join("clock.mp4"),
+        &second,
+        5201..10_000,
+        25..60,
+        30,
+        &[],
+    );
+    let joined = open(&[&parts[0], &second], &Default::default());
+    assert_eq!((joined.fps, joined.rotations.len()), (30.0, FRAMES));
+
+    // One file, and the same recording as two files of 30 frames.
+    let parts = split(&input);
+    for paths in [&[input.as_path()][..], &[&parts[0], &parts[1]]] {
+        let files: Vec<(&Path, Option<&Path>)> = paths.iter().map(|&path| (path, None)).collect();
+        let recording = open(paths, &range);
+        let (first, count) = (recording.first, recording.rotations.len());
+        assert_eq!((first, count), (18, 40));
+        let decode = |frames: std::ops::Range<usize>| {
+            let mut pictures = Vec::new();
+            for decoder in recording.decoder_args(&files, frames, &decoder).unwrap() {
+                let part = run(&decoder.args, &[]);
+                assert_eq!(part.len(), decoder.frame_count * frame);
+                pictures.extend(part);
+            }
+            pictures
+        };
+        let part = decode(0..count);
+        assert!(part == all[18 * frame..58 * frame], "{paths:?}");
+        // A seek of a player: over the end of the first file, and only in the second one.
+        assert!(decode(10..14) == all[28 * frame..32 * frame], "{paths:?}");
+        assert!(decode(20..21) == all[38 * frame..39 * frame], "{paths:?}");
+        for frames in [0..count + 1, 3..3] {
+            assert!(recording.decoder_args(&files, frames, &decoder).is_err());
+        }
+
+        std::fs::write(&list, recording.sound_list(&files).unwrap()).unwrap();
+        let mut options = EncoderArgs {
+            width: 2 * SIZE,
+            ten_bits: false,
+            video: Vec::new(),
+            sound_list: (paths.len() > 1).then_some(&list),
+            output: &output,
+        };
+        // Two lens pictures have as many bytes as a frame of this output.
+        run(
+            &recording.encoder_args(&files, 0..count, &options).unwrap(),
+            &part,
+        );
+        let entries = "format_tags:stream=nb_frames,color_range,r_frame_rate";
+        let probe = Command::new("ffprobe")
+            .args(["-v", "error", "-show_entries", entries])
+            .arg(&output)
+            .output()
+            .unwrap();
+        let probe = String::from_utf8_lossy(&probe.stdout);
+        for text in [date, "nb_frames=40", "color_range=pc", "r_frame_rate=30/1"] {
+            assert!(probe.contains(text), "{paths:?}: no {text} in {probe}");
+        }
+        let tone = tone_start_with(&input, &["-ignore_editlist", "1"]);
+        assert!((tone - 0.4).abs() < 0.03, "{paths:?}: {tone} s");
+
+        options.sound_list = None;
+        let without_list = recording.encoder_args(&files, 0..count, &options);
+        assert_eq!(without_list.is_err(), paths.len() > 1);
+        options.output = paths[0];
+        assert!(recording.encoder_args(&files, 0..count, &options).is_err());
+        (options.output, options.sound_list) = (Path::new("other.mp4"), Some(paths[0]));
+        assert!(recording.encoder_args(&files, 0..count, &options).is_ok());
+        for width in [0, 1022, 16388] {
+            options.width = width;
+            assert!(recording.encoder_args(&files, 0..count, &options).is_err());
+        }
+        assert!(recording.decoder_args(&[], 0..count, &decoder).is_err());
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -1148,7 +1409,7 @@ fn the_sound_has_no_hole_when_that_of_the_next_part_starts_later_than_its_pictur
 
 #[test]
 fn the_video_stitcher_of_the_library_gives_the_frames_of_the_program() {
-    use insta360_stitch::{read_trailer, GpuMode, Recording, RecordingOptions, RecordingPart};
+    use insta360_stitch::{GpuMode, Recording, RecordingOptions, RecordingPart};
     use insta360_stitch::{VideoStitcher, VideoStitcherOptions};
     if no_ffmpeg() {
         return;
@@ -1177,20 +1438,14 @@ fn the_video_stitcher_of_the_library_gives_the_frames_of_the_program() {
         OUT * 3 / 2,
     );
 
-    let mut file = std::fs::File::open(&input).unwrap();
-    let part = RecordingPart {
-        name: "in.insv".into(),
-        trailer: read_trailer(&mut file).unwrap(),
-        file,
-        second_lens: None,
-        frame_count: FRAMES,
-    };
+    // The frame rate and the number of frames come from the file.
+    let part = RecordingPart::open(&input, None::<&str>, None).unwrap();
     let range = RecordingOptions {
         start: Some(0.2),
         end: Some(0.4),
         ..Default::default()
     };
-    let recording = Recording::open(&mut [part], 30.0, &range).unwrap();
+    let recording = Recording::open(&mut [part], None, &range).unwrap();
     let options = VideoStitcherOptions {
         gpu: GpuMode::Off,
         ..Default::default()

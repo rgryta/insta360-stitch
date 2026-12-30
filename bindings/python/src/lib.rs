@@ -2,15 +2,17 @@
 //! Each heavy operation has a sync form, which releases the GIL, and an async form.
 //! The async form is a native coroutine: it runs the work on a different thread, thus the event loop does not wait.
 
+use std::ffi::OsString;
 use std::io::BufReader;
-use std::path::PathBuf;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use ::insta360_stitch as core;
 use pyo3::buffer::PyBuffer;
 use pyo3::create_exception;
-use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyOSError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
@@ -216,6 +218,23 @@ where
     }
 }
 
+/// The error of a call that runs a function of Python: that of the library, or that of the function.
+struct CallError(PyErr);
+
+impl From<core::Error> for CallError {
+    fn from(error: core::Error) -> Self {
+        CallError(to_py(error))
+    }
+}
+
+/// The points of a GPS track as `(time_ms, latitude, longitude, altitude)`.
+fn gps_points(track: &[core::GpsFix]) -> Vec<(u64, f64, f64, f64)> {
+    track
+        .iter()
+        .map(|fix| (fix.time_ms(), fix.latitude, fix.longitude, fix.altitude_m))
+        .collect()
+}
+
 /// The `gpu` argument: "auto" or "off".
 fn gpu_mode(gpu: &str) -> PyResult<core::GpuMode> {
     gpu.parse().map_err(to_py)
@@ -276,6 +295,19 @@ impl Insta360File {
         self.stitcher.trailer.local_time.clone()
     }
 
+    /// The name of the camera, for example ``Insta360 X5``, or ``None`` if the file does not have it.
+    #[getter]
+    fn camera(&self) -> Option<&str> {
+        self.stitcher.trailer.camera.as_deref()
+    }
+
+    /// The name of the recording mode, as Insta360 Studio has it: for example ``VIDEO_NORMAL``, ``VIDEO_TIMESHIFT``,
+    /// ``PHOTO_NORMAL`` or ``PHOTO_HDR``. ``None`` if the file has no mode, or one that this library does not know.
+    #[getter]
+    fn recording_mode(&self) -> Option<&'static str> {
+        self.stitcher.trailer.recording_mode()
+    }
+
     /// The state of the lens guard or accessory: 0 = none, 4 = standard guard, 5 = premium guard.
     #[getter]
     fn offset_state(&self) -> u64 {
@@ -323,11 +355,7 @@ impl Insta360File {
     /// The GPS track of the recording as ``(time_ms, latitude, longitude, altitude)``, one point for each second.
     #[pyo3(signature = (smooth = true))]
     fn gps_track(&self, smooth: bool) -> Vec<(u64, f64, f64, f64)> {
-        let track = self.stitcher.trailer.gps_track(smooth);
-        track
-            .iter()
-            .map(|fix| (fix.time_ms(), fix.latitude, fix.longitude, fix.altitude_m))
-            .collect()
+        gps_points(&self.stitcher.trailer.gps_track(smooth))
     }
 
     /// The GPS track as the text of a GPX file, or ``None`` if the file has no GPS data.
@@ -480,6 +508,49 @@ impl Insta360File {
             band,
         )
         .await
+    }
+
+    /// Stitches the full photo in bands of ``rows_per_band`` rows and gives each band to ``handler(first_row, band)``.
+    /// The stitch releases the GIL. An error in ``handler`` stops the stitch.
+    #[pyo3(signature = (raw, width, height, rows_per_band, handler, channels = 3))]
+    #[allow(clippy::too_many_arguments)]
+    fn stitch_photo_bands(
+        &self,
+        py: Python<'_>,
+        raw: PyBuffer<u8>,
+        width: usize,
+        height: usize,
+        rows_per_band: usize,
+        handler: Py<PyAny>,
+        channels: usize,
+    ) -> PyResult<()> {
+        check_contiguous(&raw)?;
+        if rows_per_band == 0 {
+            return Err(PyValueError::new_err("rows_per_band must be at least 1"));
+        }
+        if !handler.bind(py).is_callable() {
+            return Err(PyTypeError::new_err("handler must be a function"));
+        }
+        let source = core::Image {
+            width,
+            height,
+            channels,
+            data: bytes_of(&raw),
+        };
+        let each = |first_row: usize, band: &[u8]| {
+            Python::attach(|py| {
+                let result = handler
+                    .bind(py)
+                    .call1((first_row, PyBytes::new(py, band)))?;
+                match result.hasattr("__await__")? {
+                    true => Err(PyTypeError::new_err("handler must not be async")),
+                    false => Ok(()),
+                }
+            })
+            .map_err(CallError)
+        };
+        py.detach(|| guarded(|| Ok(self.stitcher.photo_bands(&source, rows_per_band, each))))?
+            .map_err(|error| error.0)
     }
 
     /// Merges the photos of an HDR bracket (3 or more exposures) and stitches the result, as Insta360 Studio. Use the
@@ -787,70 +858,133 @@ impl Defringer {
     }
 }
 
-/// A file of a recording: its path and its number of frames, and the file with lens 1 when each lens has its own file.
+/// A file of a recording from ``group_files``.
+#[pyclass(frozen, get_all, module = "insta360_stitch")]
+struct CameraFile {
+    /// The file with the camera data. Open this one.
+    path: PathBuf,
+    /// The file with lens 1, when each lens has its own file (X3, ONE X2, ONE X).
+    second_lens: Option<PathBuf>,
+    /// The small copy that the camera writes next to a video.
+    small_copy: Option<PathBuf>,
+}
+
+/// The lens streams of a video of the camera, from the header of its file.
+#[pyclass(frozen, get_all, module = "insta360_stitch")]
+struct LensStreams {
+    /// The width of the picture of one lens in the file.
+    size: usize,
+    /// The height of the picture of one lens: less than ``size`` for a Bullet Time clip.
+    height: usize,
+    /// Is ``True`` if one stream has the two lenses side by side, lens 0 on the left. Else each lens has its own stream.
+    side_by_side: bool,
+    /// The frame rate as a fraction, for example 30000 and 1001.
+    rate: (u32, u32),
+    /// The frame rate as a number.
+    fps: f64,
+    /// The number of frames that the two lenses have.
+    frame_count: usize,
+    /// Is ``True`` if the values go from 0 to 255. Else they go from 16 to 235.
+    full_range: bool,
+    /// Is ``True`` if the samples have 10 bits, not 8.
+    ten_bits: bool,
+    /// The time (s) of the first picture.
+    start_s: f64,
+    /// Is ``True`` if the lens pictures are those of a small copy (.lrv).
+    small_copy: bool,
+}
+
+impl From<&core::LensStreams> for LensStreams {
+    fn from(streams: &core::LensStreams) -> Self {
+        LensStreams {
+            size: streams.size,
+            height: streams.height,
+            side_by_side: streams.side_by_side,
+            rate: streams.rate.into(),
+            fps: streams.fps(),
+            frame_count: streams.frame_count,
+            full_range: streams.full_range,
+            ten_bits: streams.ten_bits,
+            start_s: streams.start_s,
+            small_copy: streams.is_small_copy(),
+        }
+    }
+}
+
+/// One run of ffmpeg, which writes frames for the stitcher to its standard output.
+#[pyclass(frozen, get_all, module = "insta360_stitch")]
+struct DecoderRun {
+    /// The arguments of ffmpeg.
+    args: Vec<String>,
+    /// The number of frames that it gives. A damaged file can give fewer.
+    frame_count: usize,
+}
+
+/// The arguments of ffmpeg as text.
+fn arg_strings(args: Vec<OsString>) -> core::Result<Vec<String>> {
+    args.into_iter()
+        .map(|arg| {
+            arg.into_string().map_err(|arg| {
+                core::Error::InvalidArgument(format!("{} is not Unicode", arg.display()))
+            })
+        })
+        .collect()
+}
+
+/// A file of a recording: its path, its number of frames (without it, that of the header of the file), and the file with
+/// lens 1 when each lens has its own file.
 #[derive(FromPyObject)]
 enum Part {
-    One((PathBuf, usize)),
-    Two((PathBuf, usize, PathBuf)),
+    Path(PathBuf),
+    One((PathBuf, Option<usize>)),
+    Two((PathBuf, Option<usize>, Option<PathBuf>)),
 }
 
 /// The camera data of a video recording of one or more files: the frames that Insta360 Studio keeps, and the rotation
 /// of each one.
 #[pyclass(frozen, module = "insta360_stitch")]
 struct Recording {
-    stitcher: Arc<core::Stitcher>,
-    rotations: Arc<[core::FrameRotation]>,
-    /// The number of output frames of the whole recording.
-    #[pyo3(get)]
-    frame_count: usize,
-    /// The number of output frames of each file. If a file has fewer frames, repeat its last frame.
-    #[pyo3(get)]
-    part_frames: Vec<usize>,
-    /// Is ``False`` if the frame times in the files are not usable. Each frame of the files is then one output frame.
-    #[pyo3(get)]
-    file_times: bool,
-    /// The first output frame of the range.
-    #[pyo3(get)]
-    first: usize,
-    /// The number of frames of the range.
-    #[pyo3(get)]
-    count: usize,
-    /// Is ``True`` if the range goes to the end of the recording, and no option or cut asked for its end.
-    #[pyo3(get)]
-    to_end: bool,
-    /// The first and the last frame of the cut of a Bullet Time clip, or ``None``.
-    #[pyo3(get)]
-    bullet_time_cut: Option<(usize, usize)>,
-    /// What is not as usual with this recording, for the user.
-    #[pyo3(get)]
-    notes: Vec<String>,
+    inner: core::Recording,
+    /// The path of each file, and that of its second lens.
+    files: Vec<(PathBuf, Option<PathBuf>)>,
 }
 
 impl Recording {
-    fn read(parts: Vec<Part>, fps: f64, options: &core::RecordingOptions) -> core::Result<Self> {
-        let open = |part| match part {
-            Part::One((path, frames)) => core::RecordingPart::open(path, None::<PathBuf>, frames),
-            Part::Two((path, frames, second_lens)) => {
-                core::RecordingPart::open(path, Some(second_lens), frames)
-            }
-        };
-        let mut parts = parts
-            .into_iter()
-            .map(open)
-            .collect::<core::Result<Vec<_>>>()?;
-        let recording = core::Recording::open(&mut parts, fps, options)?;
+    fn read(
+        parts: Vec<Part>,
+        fps: Option<f64>,
+        options: &core::RecordingOptions,
+    ) -> core::Result<Self> {
+        let (mut files, mut opened) = (Vec::new(), Vec::new());
+        for part in parts {
+            let (path, frames, second_lens) = match part {
+                Part::Path(path) => (path, None, None),
+                Part::One((path, frames)) => (path, frames, None),
+                Part::Two(part) => part,
+            };
+            opened.push(core::RecordingPart::open(
+                &path,
+                second_lens.as_ref(),
+                frames,
+            )?);
+            files.push((path, second_lens));
+        }
         Ok(Recording {
-            frame_count: recording.frame_count,
-            part_frames: recording.part_frames,
-            file_times: recording.file_times,
-            first: recording.first,
-            count: recording.rotations.len(),
-            to_end: recording.to_end,
-            bullet_time_cut: recording.bullet_time_cut,
-            notes: recording.notes,
-            stitcher: Arc::new(recording.stitcher),
-            rotations: recording.rotations.into(),
+            inner: core::Recording::open(&mut opened, fps, options)?,
+            files,
         })
+    }
+
+    fn files(&self) -> Vec<(&Path, Option<&Path>)> {
+        self.files
+            .iter()
+            .map(|(path, second_lens)| (path.as_path(), second_lens.as_deref()))
+            .collect()
+    }
+
+    /// The `count` frames from `first`. Without `count`, those to the end of the range. The library checks the range.
+    fn frames(&self, first: usize, count: Option<usize>) -> Range<usize> {
+        first..count.map_or(self.inner.rotations.len(), |n| first.saturating_add(n))
     }
 }
 
@@ -874,15 +1008,15 @@ fn recording_options(
 
 #[pymethods]
 impl Recording {
-    /// Reads the frame times and the motion data of the files. ``fps`` is the frame rate of the video streams. It
-    /// releases the GIL.
+    /// Reads the frame times and the motion data of the files. ``fps`` is the frame rate of the video streams
+    /// (without it, that of the header of the first file). It releases the GIL.
     #[new]
-    #[pyo3(signature = (parts, fps, *, stabilization = None, rolling_shutter = true, start = None, end = None, camera_trim = true, bullet_time_view = false))]
+    #[pyo3(signature = (parts, fps = None, *, stabilization = None, rolling_shutter = true, start = None, end = None, camera_trim = true, bullet_time_view = false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         parts: Vec<Part>,
-        fps: f64,
+        fps: Option<f64>,
         stabilization: Option<&str>,
         rolling_shutter: bool,
         start: Option<f64>,
@@ -903,11 +1037,11 @@ impl Recording {
 
     /// The async form of the constructor. The event loop does not wait while the files are read.
     #[staticmethod]
-    #[pyo3(signature = (parts, fps, *, stabilization = None, rolling_shutter = true, start = None, end = None, camera_trim = true, bullet_time_view = false))]
+    #[pyo3(signature = (parts, fps = None, *, stabilization = None, rolling_shutter = true, start = None, end = None, camera_trim = true, bullet_time_view = false))]
     #[allow(clippy::too_many_arguments)]
     async fn open_async(
         parts: Vec<Part>,
-        fps: f64,
+        fps: Option<f64>,
         stabilization: Option<String>,
         rolling_shutter: bool,
         start: Option<f64>,
@@ -926,19 +1060,172 @@ impl Recording {
         on_worker(move || Recording::read(parts, fps, &options)).await
     }
 
+    /// The frame rate of the output.
+    #[getter]
+    fn fps(&self) -> f64 {
+        self.inner.fps
+    }
+
+    /// The lens streams of the first file. The other files have the same picture size and frame rate. ``None`` if the header
+    /// of the file does not have them.
+    #[getter]
+    fn streams(&self) -> Option<LensStreams> {
+        self.inner.streams.as_ref().map(LensStreams::from)
+    }
+
+    /// The number of output frames of the whole recording.
+    #[getter]
+    fn frame_count(&self) -> usize {
+        self.inner.frame_count
+    }
+
+    /// The number of output frames of each file. If a file has fewer frames, repeat its last frame.
+    #[getter]
+    fn part_frames(&self) -> Vec<usize> {
+        self.inner.part_frames.clone()
+    }
+
+    /// Is ``False`` if the frame times in the files are not usable. Each frame of the files is then one output frame.
+    #[getter]
+    fn file_times(&self) -> bool {
+        self.inner.file_times
+    }
+
+    /// The first output frame of the range.
+    #[getter]
+    fn first(&self) -> usize {
+        self.inner.first
+    }
+
+    /// The number of frames of the range.
+    #[getter]
+    fn count(&self) -> usize {
+        self.inner.rotations.len()
+    }
+
+    /// Is ``True`` if the range goes to the end of the recording, and no option or cut asked for its end.
+    #[getter]
+    fn to_end(&self) -> bool {
+        self.inner.to_end
+    }
+
+    /// The first and the last frame of the cut of a Bullet Time clip, or ``None``.
+    #[getter]
+    fn bullet_time_cut(&self) -> Option<(usize, usize)> {
+        self.inner.bullet_time_cut
+    }
+
+    /// What is not as usual with this recording, for the user.
+    #[getter]
+    fn notes(&self) -> Vec<String> {
+        self.inner.notes.clone()
+    }
+
+    /// The highlight marks of the user in all the files, in ms of the output from the start of the recording.
+    #[getter]
+    fn highlights_ms(&self) -> Vec<f64> {
+        self.inner.highlights_ms()
+    }
+
+    /// The GPS track of all the files, see ``Insta360File.gps_track``.
+    #[pyo3(signature = (smooth = true))]
+    fn gps_track(&self, smooth: bool) -> Vec<(u64, f64, f64, f64)> {
+        gps_points(&self.inner.gps_track(smooth))
+    }
+
+    /// The GPS track of all the files as the text of a GPX file, see ``Insta360File.gpx``.
+    #[pyo3(signature = (smooth = true))]
+    fn gpx(&self, smooth: bool) -> PyResult<Option<String>> {
+        self.inner.gpx(smooth).map_err(to_py)
+    }
+
+    /// The arguments of ffmpeg (5.1 or later) that give ``count`` frames from the frame ``first`` of the range to the
+    /// stitcher. A recording of more than one file needs one run after the other. It releases the GIL.
+    #[pyo3(signature = (first = 0, count = None, *, scaled_lens_size = None, ten_bits = false, hwaccel = None, threads = None, args = Vec::new()))]
+    #[allow(clippy::too_many_arguments)]
+    fn decoder_args(
+        &self,
+        py: Python<'_>,
+        first: usize,
+        count: Option<usize>,
+        scaled_lens_size: Option<usize>,
+        ten_bits: bool,
+        hwaccel: Option<String>,
+        threads: Option<u16>,
+        args: Vec<String>,
+    ) -> PyResult<Vec<DecoderRun>> {
+        let options = core::ffmpeg::DecoderArgs {
+            scaled_lens_size,
+            ten_bits,
+            hwaccel,
+            threads,
+            args,
+        };
+        let frames = self.frames(first, count);
+        py.detach(|| {
+            guarded(|| {
+                let runs = self.inner.decoder_args(&self.files(), frames, &options)?;
+                runs.into_iter()
+                    .map(|run| {
+                        Ok(DecoderRun {
+                            args: arg_strings(run.args)?,
+                            frame_count: run.frame_count,
+                        })
+                    })
+                    .collect()
+            })
+        })
+    }
+
+    /// The arguments of ffmpeg (5.1 or later) that make the video ``output`` from the stitched frames on its standard
+    /// input. ``width`` is the width of the frames. It releases the GIL.
+    #[pyo3(signature = (output, width, *, first = 0, count = None, ten_bits = false, video = Vec::new(), sound_list = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn encoder_args(
+        &self,
+        py: Python<'_>,
+        output: PathBuf,
+        width: usize,
+        first: usize,
+        count: Option<usize>,
+        ten_bits: bool,
+        video: Vec<String>,
+        sound_list: Option<PathBuf>,
+    ) -> PyResult<Vec<String>> {
+        let options = core::ffmpeg::EncoderArgs {
+            width,
+            ten_bits,
+            video,
+            sound_list: sound_list.as_deref(),
+            output: &output,
+        };
+        let frames = self.frames(first, count);
+        py.detach(|| {
+            guarded(|| arg_strings(self.inner.encoder_args(&self.files(), frames, &options)?))
+        })
+    }
+
+    /// The text of the file for the option ``sound_list`` of ``encoder_args``: it joins the sound of the files. It
+    /// releases the GIL.
+    fn sound_list(&self, py: Python<'_>) -> PyResult<String> {
+        py.detach(|| guarded(|| self.inner.sound_list(&self.files())))
+    }
+
     /// The row at which a lens stream of ``lens_width`` x ``lens_height`` goes in a square of ``lens_width`` x
     /// ``lens_width``, or ``None`` for a square stream.
     fn band_offset(&self, lens_width: usize, lens_height: usize) -> PyResult<Option<usize>> {
-        core::band_offset(&self.stitcher.trailer, lens_width, lens_height).map_err(to_py)
+        core::band_offset(&self.inner.stitcher.trailer, lens_width, lens_height).map_err(to_py)
     }
 
     /// Makes a live view of the frames of the range, for a player. ``lens_size`` is the size of the lens streams in the
     /// file. It releases the GIL.
     #[pyo3(signature = (lens_size, *, small_copy = false))]
     fn live_view(&self, py: Python<'_>, lens_size: usize, small_copy: bool) -> PyResult<LiveView> {
-        let rotations = Arc::clone(&self.rotations);
+        let rotations = Arc::clone(&self.inner.rotations);
         py.detach(|| {
-            guarded(|| core::LiveView::video(&self.stitcher, rotations, lens_size, small_copy))
+            guarded(|| {
+                core::LiveView::video(&self.inner.stitcher, rotations, lens_size, small_copy)
+            })
         })
         .map(LiveView)
     }
@@ -1024,8 +1311,11 @@ impl VideoStitcher {
                     seam_model: seam_model.map(core::SeamModel::named).transpose()?,
                     seam_mix,
                 };
-                let frames = recording.stitcher.frame_stitcher_with(lens_size, &frames)?;
-                let rotations = Arc::clone(&recording.rotations);
+                let frames = recording
+                    .inner
+                    .stitcher
+                    .frame_stitcher_with(lens_size, &frames)?;
+                let rotations = Arc::clone(&recording.inner.rotations);
                 Ok(core::VideoStitcher::new(frames, rotations, &options))
             })
         })?;
@@ -1117,6 +1407,82 @@ async fn add_spherical_metadata_async(input: PathBuf, output: PathBuf) -> PyResu
     on_worker(move || core::write_spherical_mp4_file(&input, &output)).await
 }
 
+/// Groups the files of camera folders by their names, without a look into the files. Each group is one recording or one
+/// shot.
+#[pyfunction]
+fn group_files(py: Python<'_>, paths: Vec<PathBuf>) -> Vec<Vec<CameraFile>> {
+    let camera_file = |file: core::CameraFile| CameraFile {
+        path: file.path,
+        second_lens: file.second_lens,
+        small_copy: file.small_copy,
+    };
+    py.detach(|| {
+        let groups = core::group_files(&paths).into_iter();
+        groups
+            .map(|group| group.into_iter().map(camera_file).collect())
+            .collect()
+    })
+}
+
+/// Reads the size, the frame rate and the number of frames of the lens streams from the header of the video file at
+/// ``path``. ``second_lens`` is the file with lens 1, when each lens has its own file. It releases the GIL.
+#[pyfunction]
+#[pyo3(signature = (path, second_lens = None))]
+fn lens_streams(
+    py: Python<'_>,
+    path: PathBuf,
+    second_lens: Option<PathBuf>,
+) -> PyResult<LensStreams> {
+    let open = |path: PathBuf| core::open_file(path).map(BufReader::new);
+    py.detach(|| {
+        guarded(|| {
+            let mut second_lens = second_lens.map(open).transpose()?;
+            let streams = core::lens_streams(&mut open(path)?, second_lens.as_mut())?;
+            Ok(LensStreams::from(&streams))
+        })
+    })
+}
+
+/// Adds the metadata to the JPEG file ``jpeg`` of a stitched photo, without a new encode: the packet that makes other
+/// programs show it in 360 degrees, and the EXIF data of the photo of the camera at ``source_path``. It releases the GIL.
+#[pyfunction]
+fn add_photo_metadata<'py>(
+    py: Python<'py>,
+    jpeg: PyBuffer<u8>,
+    source_path: PathBuf,
+) -> PyResult<Bound<'py, PyBytes>> {
+    if !jpeg.is_c_contiguous() {
+        return Err(PyValueError::new_err("jpeg must be a C-contiguous buffer"));
+    }
+    let jpeg = bytes_of(&jpeg);
+    let out = py.detach(|| {
+        guarded(|| core::add_photo_metadata(jpeg, BufReader::new(core::open_file(&source_path)?)))
+    })?;
+    Ok(PyBytes::new(py, &out))
+}
+
+/// The directions of a view for ``LiveView.points``, as an ``array("f")``: a mesh of ``columns`` x ``rows`` corners over
+/// the screen. It releases the GIL.
+#[pyfunction]
+fn view_directions(
+    py: Python<'_>,
+    yaw: f64,
+    pitch: f64,
+    fov: f64,
+    aspect: f64,
+    columns: usize,
+    rows: usize,
+) -> PyResult<Bound<'_, PyAny>> {
+    let bytes: Vec<u8> = py.detach(|| {
+        guarded(|| {
+            let directions = core::view_directions(yaw, pitch, fov, aspect, columns, rows)?;
+            Ok(directions.into_iter().flat_map(f32::to_ne_bytes).collect())
+        })
+    })?;
+    py.import("array")?
+        .call_method1("array", ("f", PyBytes::new(py, &bytes)))
+}
+
 /// Gives the UTC offset of the camera in minutes, from the camera clock and the same time in UTC.
 /// It gives ``None`` if the difference is not a real time zone. In that condition, the camera clock is wrong.
 #[pyfunction]
@@ -1133,6 +1499,13 @@ fn python_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Recording>()?;
     m.add_class::<VideoStitcher>()?;
     m.add_class::<LiveView>()?;
+    m.add_class::<CameraFile>()?;
+    m.add_class::<LensStreams>()?;
+    m.add_class::<DecoderRun>()?;
+    m.add_function(wrap_pyfunction!(group_files, m)?)?;
+    m.add_function(wrap_pyfunction!(lens_streams, m)?)?;
+    m.add_function(wrap_pyfunction!(add_photo_metadata, m)?)?;
+    m.add_function(wrap_pyfunction!(view_directions, m)?)?;
     m.add_function(wrap_pyfunction!(camera_utc_offset_minutes, m)?)?;
     m.add_function(wrap_pyfunction!(add_spherical_metadata, m)?)?;
     m.add_function(wrap_pyfunction!(add_spherical_metadata_async, m)?)?;
