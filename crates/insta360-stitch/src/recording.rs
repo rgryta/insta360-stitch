@@ -3,16 +3,24 @@
 
 use crate::bullet_time::{bullet_time_cut, bullet_time_rotations};
 use crate::error::{at_path, invalid, open_file, unsupported, Error, Result};
-use crate::mp4::{lens_streams, max_samples, video_sample_times, LensStreams};
+use crate::ffmpeg::{
+    colour_args, decoder_args, encoder_args, is_hevc, range_of_part, sound_list, sound_range,
+    DecoderArgs, DecoderRun, EncoderArgs, EncoderInput, FrameRange, Sound, SoundFile, SourceFile,
+};
+use crate::mp4::{
+    check_different_files, lens_streams, max_samples, sound_span, video_sample_times, LensStreams,
+};
 use crate::orientation::Stabilization;
 use crate::trailer::{
     frame_times_us, read_imu_of_parts, read_trailer, uses_exposure_table,
     uses_recorded_frame_times, GpsFix, Imu, Trailer,
 };
 use crate::video::FrameRotation;
-use crate::Stitcher;
+use crate::{band_offset, Stitcher};
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::ops::Range;
 use std::path::Path;
 
 /// A file of a recording. The camera splits a long recording into more files.
@@ -141,6 +149,8 @@ pub struct Recording {
     pub bullet_time_cut: Option<(usize, usize)>,
     /// The range goes to the end of the recording, and no option or cut asked for its end.
     pub to_end: bool,
+    /// The streams of each file.
+    part_streams: Vec<Option<LensStreams>>,
     /// What is not as usual with this recording, for the user. One sentence or more each, without a full stop at the end.
     pub notes: Vec<String>,
 }
@@ -423,7 +433,156 @@ impl Recording {
             rotations,
             bullet_time_cut: cut,
             to_end: end.is_none(),
+            part_streams: parts.iter().map(|part| part.streams.clone()).collect(),
             notes,
+        })
+    }
+
+    /// The arguments of ffmpeg (5.1 or later) that give the frames `frames` of the range to the stitcher, for example
+    /// `0..recording.rotations.len()`. A recording of more than one file needs one run after the other. `files`: the paths of
+    /// the files in the order of the parts, each with that of its second lens.
+    pub fn decoder_args(
+        &self,
+        files: &[(&Path, Option<&Path>)],
+        frames: Range<usize>,
+        options: &DecoderArgs,
+    ) -> Result<Vec<DecoderRun>> {
+        let range = self.ffmpeg_range(files, frames)?;
+        let (mut runs, mut before) = (Vec::new(), 0);
+        for (n, &(input, second_lens)) in files.iter().enumerate() {
+            let part_frames = self.part_frames[n];
+            if let Some(range) = range_of_part(range, before, part_frames) {
+                let streams = self.streams_of(n)?;
+                if let Some(size) = options.scaled_lens_size {
+                    if size == 0 || size % 2 == 1 || size > streams.size {
+                        return invalid(format!(
+                            "{size} is not a size for lens pictures of {} pixels",
+                            streams.size
+                        ));
+                    }
+                }
+                let file = SourceFile {
+                    input,
+                    second_lens,
+                    streams,
+                    file_times: self.file_times,
+                    band: band_offset(&self.stitcher.trailer, streams.size, streams.height)?,
+                };
+                runs.push(DecoderRun {
+                    frame_count: range.count,
+                    args: decoder_args(
+                        &file,
+                        options,
+                        range.of_file(part_frames - self.part_gaps[n]),
+                    ),
+                });
+            }
+            before += part_frames;
+        }
+        Ok(runs)
+    }
+
+    /// The arguments of ffmpeg (5.1 or later) that make a video from the stitched frames `frames` of the range on its
+    /// standard input. The video gets the sound, the date and the colour tags of the recording. `files` is as in
+    /// [`Recording::decoder_args`]. For the 360 degree metadata, call [`crate::write_spherical_mp4_file`] after it.
+    pub fn encoder_args(
+        &self,
+        files: &[(&Path, Option<&Path>)],
+        frames: Range<usize>,
+        options: &EncoderArgs,
+    ) -> Result<Vec<OsString>> {
+        let range = self.ffmpeg_range(files, frames)?;
+        let streams = self.streams_of(0)?;
+        if files.len() > 1 && options.sound_list.is_none() {
+            return invalid("a recording of more than one file needs a sound list");
+        }
+        for &(input, second_lens) in files {
+            check_different_files(input, options.output)?;
+            if let Some(second_lens) = second_lens {
+                check_different_files(second_lens, options.output)?;
+            }
+        }
+        let default = match options.ten_bits {
+            true => ["-c:v", "libx265", "-crf", "20", "-pix_fmt", "yuv420p10le"],
+            false => ["-c:v", "libx264", "-crf", "20", "-pix_fmt", "yuv420p"],
+        };
+        let mut video = match options.video.is_empty() {
+            true => default.map(String::from).to_vec(),
+            false => options.video.clone(),
+        };
+        if video.iter().any(|arg| is_hevc(arg)) {
+            video.splice(0..0, ["-tag:v".into(), "hvc1".into()]);
+        }
+        Ok(encoder_args(&EncoderInput {
+            size: (options.width, options.width / 2),
+            ten_bits: options.ten_bits,
+            rate: streams.rate,
+            colour_args: &colour_args(streams),
+            input: files[0].0,
+            sound_list: options.sound_list,
+            sound_range: sound_range(streams.start_s, streams.fps(), self.frame_count, range),
+            sound: Sound::Copy,
+            video: &video,
+            output: options.output,
+        }))
+    }
+
+    /// The text of the file for [`EncoderArgs::sound_list`]: it joins the sound of the files. It has the full paths of
+    /// the files. `files` is as in [`Recording::decoder_args`].
+    pub fn sound_list(&self, files: &[(&Path, Option<&Path>)]) -> Result<String> {
+        self.check_files(files)?;
+        let mut sounds = Vec::new();
+        for (n, &(input, _)) in files.iter().enumerate() {
+            let streams = self.streams_of(n)?;
+            sounds.push(SoundFile {
+                input,
+                start_s: streams.start_s,
+                fps: streams.fps(),
+                frames: self.part_frames[n],
+                gap: self.part_gaps[n],
+                sound: sound_span(&mut BufReader::new(open_file(input)?))?,
+            });
+        }
+        sound_list(&sounds)
+    }
+
+    fn check_files(&self, files: &[(&Path, Option<&Path>)]) -> Result<()> {
+        match files.len() == self.part_frames.len() {
+            true => Ok(()),
+            false => invalid(format!(
+                "the recording has {} files, not {}",
+                self.part_frames.len(),
+                files.len()
+            )),
+        }
+    }
+
+    fn streams_of(&self, part: usize) -> Result<&LensStreams> {
+        match &self.part_streams[part] {
+            Some(streams) => Ok(streams),
+            None => unsupported("the header of a file does not have the lens streams"),
+        }
+    }
+
+    /// `frames` of the range as frames of the recording.
+    fn ffmpeg_range(
+        &self,
+        files: &[(&Path, Option<&Path>)],
+        frames: Range<usize>,
+    ) -> Result<FrameRange> {
+        self.check_files(files)?;
+        if frames.start >= frames.end || frames.end > self.rotations.len() {
+            return invalid(format!(
+                "the frames {} to {} are not in the range of {} frames",
+                frames.start,
+                frames.end,
+                self.rotations.len()
+            ));
+        }
+        Ok(FrameRange {
+            first: self.first + frames.start,
+            count: frames.len(),
+            repeat_last: 0,
         })
     }
 

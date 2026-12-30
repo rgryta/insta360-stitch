@@ -26,6 +26,7 @@ mod defringe;
 mod denoise;
 mod dis;
 mod error;
+pub mod ffmpeg;
 mod files;
 mod fusion;
 mod gps;

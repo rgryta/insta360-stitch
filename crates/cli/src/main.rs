@@ -8,6 +8,9 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use clap::{error::ErrorKind, CommandFactory, Parser, Subcommand, ValueEnum};
+use insta360_stitch::ffmpeg::{
+    encoder_args, is_hevc, sound_input, sound_list, sound_span, EncoderInput, Sound, SoundFile,
+};
 use insta360_stitch::math::IDENTITY;
 #[cfg(feature = "gpu")]
 use insta360_stitch::GpuStitcher;
@@ -1013,79 +1016,21 @@ fn joined_probe(parts: &[Part]) -> Probe {
     probe
 }
 
-/// Writes the list of the parts for the ffmpeg input `concat`, which gives their audio as one stream. The camera writes
-/// the sound packet after packet into the next file: in our recording, the sound of the first file is 31 ms longer than
-/// its picture. Thus, the sound of a part starts at the end of the sound before it, and only a larger difference from the
-/// picture (lost sound) makes a gap. When the file before also lost its last frames, a hole in the sound is lost sound.
-/// When only its frames are lost, its sound stops where the next one starts: ffmpeg does not copy sounds that overlap.
-fn write_audio_list(ffprobe: &str, parts: &[Part], list: &Path) -> Result<()> {
-    let mut text = String::from("ffconcat version 1.0\n");
-    let (mut before, mut sound_end, mut hole) = (0, None::<f64>, 0.1);
-    // The time of the start of each file on the clock of the first, and the time in the file where its sound stops.
-    let mut starts = Vec::new();
-    let mut stops = vec![String::new(); parts.len()];
-    let mut file_start_before = 0.0;
+/// Writes the list of the parts for the ffmpeg input `concat`, which gives their audio as one stream.
+fn write_audio_list(parts: &[Part], list: &Path) -> Result<()> {
+    let mut sounds = Vec::new();
     for part in parts {
-        let picture = parts[0].probe.start_s + before as f64 / part.probe.fps;
-        let mut start = picture - part.probe.start_s;
-        if let Some((from, seconds, file_start)) = audio_span(ffprobe, &part.input)? {
-            start = match sound_end {
-                Some(end) if (-0.1..hole).contains(&(start + from - end)) => end - from,
-                Some(end) if start + from < end => {
-                    let last = starts.len() - 1;
-                    let stop = start + from - starts[last] + file_start_before;
-                    stops[last] = format!("outpoint {stop:.6}\n");
-                    start
-                }
-                _ => start,
-            };
-            file_start_before = file_start;
-            sound_end = Some(start + from + seconds);
-        }
-        starts.push(start);
-        before += part.frames;
-        hole = if part.gap > 0 { 0.0 } else { 0.1 };
+        sounds.push(SoundFile {
+            input: &part.input,
+            start_s: part.probe.start_s,
+            fps: part.probe.fps,
+            frames: part.frames,
+            gap: part.gap,
+            sound: sound_span(&mut BufReader::new(open(&part.input)?))?,
+        });
     }
-    starts.push(before as f64 / parts[0].probe.fps);
-    for ((part, stop), start) in parts.iter().zip(stops).zip(starts.windows(2)) {
-        let file = std::path::absolute(&part.input)?;
-        let file = file.to_str().ok_or_else(|| {
-            format!(
-                "the path {} is not Unicode: it cannot be a part",
-                file.display()
-            )
-        })?;
-        text += &format!(
-            "file 'file:{}'\n{stop}duration {:.6}\n",
-            file.replace('\'', r"'\''"),
-            start[1] - start[0]
-        );
-    }
+    let text = sound_list(&sounds)?;
     std::fs::write(list, text).map_err(|e| format!("cannot write {}: {e}", list.display()).into())
-}
-
-/// The start of the first audio stream after the start of the file, its duration, and the start of the file (s). `None`
-/// without audio.
-fn audio_span(ffprobe: &str, input: &Path) -> Result<Option<(f64, f64, f64)>> {
-    let text = ffprobe_lines(
-        ffprobe,
-        input,
-        "a:0",
-        "stream=start_time,duration:format=start_time",
-    )?;
-    let mut lines = text.lines().map(|line| {
-        let value = |key: &str| -> Option<f64> {
-            let value = line.trim().split('|').find_map(|kv| kv.strip_prefix(key));
-            value?.parse().ok()
-        };
-        (value("start_time="), value("duration="))
-    });
-    let (stream, file) = (lines.next(), lines.next());
-    let (Some((Some(start), Some(duration))), Some((file_start, _))) = (stream, file) else {
-        return Ok(None);
-    };
-    let file_start = file_start.unwrap_or(0.0);
-    Ok(Some((start - file_start, duration, file_start)))
 }
 
 fn parse_seconds(text: &str) -> std::result::Result<f64, String> {
@@ -1126,13 +1071,8 @@ fn studio_frame_count(probe: &Probe) -> usize {
     let Some(duration_us) = probe.duration_us else {
         return probe.frame_count;
     };
-    let ticks = match probe.rate.split_once('/') {
-        Some((n, d)) => match (n.parse::<u128>(), d.parse::<u128>()) {
-            (Ok(n), Ok(d)) if d > 0 => (duration_us as u128 * n / (d * 1_000_000)) as usize,
-            _ => (duration_us as f64 * probe.fps / 1e6) as usize,
-        },
-        None => (duration_us as f64 * probe.fps / 1e6) as usize,
-    };
+    let [n, d] = probe.rate.map(u128::from);
+    let ticks = (duration_us as u128 * n / (d * 1_000_000)) as usize;
     ticks + 1
 }
 
@@ -1150,7 +1090,7 @@ fn is_video_filter(option: &str) -> bool {
 /// The ffmpeg arguments of the encoder: the codec, then the quality options for libx264 and libx265,
 /// then the options of the user. `--studio-encode` replaces the codec and the quality options.
 /// `fps` is the frame rate of the output.
-fn encoder_args(options: &VideoOptions, probe: &Probe, fps: f64) -> Vec<String> {
+fn codec_args(options: &VideoOptions, probe: &Probe, fps: f64) -> Vec<String> {
     let mut args = Vec::new();
     // NVENC has its own order of the 10-bit samples.
     let (format, nvenc_format, encoder) = match options.ten_bit {
@@ -1204,7 +1144,7 @@ fn encoder_args(options: &VideoOptions, probe: &Probe, fps: f64) -> Vec<String> 
             args.extend(["-pix_fmt".into(), format.into()]);
         }
         // Without this tag, Apple players do not play HEVC.
-        if encoder.starts_with("hevc") || matches!(encoder, "libx265" | "libkvazaar") {
+        if is_hevc(encoder) {
             args.extend(["-tag:v".into(), "hvc1".into()]);
         }
     }
@@ -1628,31 +1568,18 @@ fn audio_source<'a>(
     input: &'a Path,
     range: FrameRange,
 ) -> (Vec<String>, &'a Path) {
-    let cut = audio_range(probe, range);
-    match &probe.audio_list {
-        // safe: the paths in the list are the inputs of the user, in any folder. auto_convert: ffmpeg also reads the
-        // video of the files here, and would stop at damage in it.
-        Some(list) => (
-            [
-                ["-f", "concat", "-safe", "0", "-auto_convert", "0"]
-                    .map(String::from)
-                    .to_vec(),
-                cut,
-            ]
-            .concat(),
-            list,
-        ),
-        None => (cut, input),
-    }
+    let list = probe.audio_list.as_deref();
+    let options = sound_input(list.is_some(), audio_range(probe, range));
+    (options, list.unwrap_or(input))
 }
 
-/// The encoder: raw stitched frames from the pipe (input 0), the audio and the metadata from the .insv
-/// (input 1), and the filtered audio (`audio`, input 2) when there is one.
+/// The encoder: raw stitched frames from the pipe, the audio and the metadata from the .insv, and the filtered audio
+/// (`audio`) when there is one (see `insta360_stitch::ffmpeg::encoder_args`).
 #[allow(clippy::too_many_arguments)]
 fn encoder_command(
     options: &VideoOptions,
     probe: &Probe,
-    (width, height): (usize, usize),
+    size: (usize, usize),
     flat: Option<(usize, usize)>,
     input: &Path,
     stitched: &Path,
@@ -1660,51 +1587,11 @@ fn encoder_command(
     audio: Option<&Path>,
 ) -> Command {
     // A flat Bullet Time view shows each frame at 29.97 fps, as the Studio export (slow motion).
-    let (rate, fps) = if flat.is_some() {
-        (BULLET_TIME_RATE, 30000.0 / 1001.0)
+    let rate = if flat.is_some() {
+        BULLET_TIME_RATE
     } else {
-        (&*probe.rate, probe.fps)
+        probe.rate
     };
-    let mut command = Command::new(&options.ffmpeg);
-    command
-        // Without -xerror, ffmpeg ends the audio at a part of the file that it cannot read, and gives no error.
-        .args(["-v", "error", "-y", "-xerror"])
-        .args(["-f", "rawvideo", "-pix_fmt"])
-        .arg(match options.ten_bit {
-            true => "yuv420p10le",
-            false => "yuv420p",
-        })
-        .args(["-s", &format!("{width}x{height}"), "-framerate", rate])
-        // The colour tags of the source on the pipe input. Thus, the output gets them, and ffmpeg does not
-        // convert the frames: with the tags on the output only, ffmpeg changes full range to limited range.
-        .args(&probe.colour_args)
-        .args(["-i", "pipe:0"]);
-    // The audio of the same range. ffmpeg cuts the copied audio at the packets (approximately 21 ms).
-    let cut = !audio_range(probe, range).is_empty();
-    let (audio_options, audio_file) = audio_source(probe, input, range);
-    command
-        .args(audio_options)
-        .arg("-i")
-        .arg(ffmpeg_file(audio_file));
-    // The filtered audio (input 2) is already cut to the range.
-    if let Some(audio) = audio {
-        command
-            .args(["-f", "f32le", "-ar"])
-            .arg(SAMPLE_RATE.to_string())
-            .arg("-ac")
-            .arg(CHANNELS.to_string())
-            .arg("-i")
-            .arg(ffmpeg_file(audio));
-    }
-    // A list does not give the metadata of its files.
-    let metadata = match &probe.audio_list {
-        Some(_) => {
-            command.arg("-i").arg(ffmpeg_file(input));
-            2 + usize::from(audio.is_some())
-        }
-        None => 1,
-    };
-    command.args(["-map", "0:v:0"]);
     let mut filters = Vec::new();
     // The view of the stitched frame, which looks along the stick (see `BULLET_TIME_VIEW`).
     if let Some((w, h)) = flat {
@@ -1718,35 +1605,42 @@ fn encoder_command(
     }
     // ffmpeg uses only the last video filter of a stream: the last one of the user (for example -vf hwupload) gets
     // our filters first. A -filter_complex of the user is not changed.
-    let mut args = encoder_args(options, probe, fps);
-    let user = args
+    let mut video = codec_args(options, probe, f64::from(rate[0]) / f64::from(rate[1]));
+    let user = video
         .iter()
         .rposition(|a| is_video_filter(a))
-        .filter(|&at| at + 1 < args.len());
+        .filter(|&at| at + 1 < video.len());
     match user {
         _ if filters.is_empty() => {}
-        Some(at) => args[at + 1] = format!("{},{}", filters.join(","), args[at + 1]),
+        Some(at) => video[at + 1] = format!("{},{}", filters.join(","), video[at + 1]),
         None => {
-            command.args(["-vf", &filters.join(",")]);
+            video.splice(0..0, ["-vf".into(), filters.join(",")]);
         }
     }
-    match (flat, audio) {
-        // The audio does not fit the slow motion.
-        (Some(_), _) => command.arg("-an"),
-        // Studio uses 128k. The X5 records approximately 190k: 256k loses less in this second encode.
-        (None, Some(_)) => command.args(["-map", "2:a", "-c:a", "aac", "-b:a", "256k"]),
-        (None, None) => command.args(["-map", "1:a?", "-c:a", "copy"]),
-    };
-    if cut {
-        // Else the file keeps the copied audio from the key frame before the start, and only hides it.
-        command.args(["-copypriorss", "0"]);
-    }
-    command
-        // The global metadata (for example creation_time) of the .insv. ffmpeg copies it from input 0 only.
-        .args(["-map_metadata", &metadata.to_string()])
-        .args(args)
+    let encoder = EncoderInput {
+        size,
+        ten_bits: options.ten_bit,
+        rate,
+        colour_args: &probe.colour_args,
+        input,
+        sound_list: probe.audio_list.as_deref(),
+        sound_range: audio_range(probe, range),
+        sound: match (flat, audio) {
+            // The audio does not fit the slow motion.
+            (Some(_), _) => Sound::None,
+            (None, Some(file)) => Sound::Samples {
+                file,
+                rate: SAMPLE_RATE,
+                channels: CHANNELS,
+            },
+            (None, None) => Sound::Copy,
+        },
+        video: &video,
         // ffmpeg writes moov at the end. with_360_metadata moves it to the start and adds the 360 video metadata.
-        .arg(ffmpeg_file(stitched));
+        output: stitched,
+    };
+    let mut command = Command::new(&options.ffmpeg);
+    command.args(encoder_args(&encoder));
     command
 }
 
@@ -1962,7 +1856,7 @@ fn video(
             .build()?;
         if parts.len() > 1 {
             let list = folder.join("audio.txt");
-            write_audio_list(&options.ffprobe, &parts, &list)?;
+            write_audio_list(&parts, &list)?;
             probe.audio_list = Some(list);
         }
         let audio = folder.join("audio.f32");
@@ -2188,7 +2082,7 @@ fn video(
 /// 18.1 dB; a rectilinear view: 15.3 dB). ffmpeg v360 has no projection with other distances.
 const BULLET_TIME_H_FOV: f64 = 143.0;
 /// The frame rate of a flat Bullet Time video, as the Studio export.
-const BULLET_TIME_RATE: &str = "30000/1001";
+const BULLET_TIME_RATE: [u32; 2] = [30000, 1001];
 /// The vertical field of view of a stereographic view of `width` x `height` with `BULLET_TIME_H_FOV` (ffmpeg v360:
 /// the image is tan(fov / 4) wide).
 fn bullet_time_v_fov(width: usize, height: usize) -> f64 {
@@ -2284,6 +2178,15 @@ mod tests {
             blend: None,
         };
         (model, pixels)
+    }
+
+    /// All frames of a video.
+    fn whole(probe: &Probe) -> FrameRange {
+        FrameRange {
+            first: 0,
+            count: probe.frame_count,
+            repeat_last: 0,
+        }
     }
 
     #[test]
@@ -2979,7 +2882,7 @@ mod tests {
             2880,
             Some(1440),
             Path::new("in.insv"),
-            FrameRange::whole(&probe),
+            whole(&probe),
         )
         .get_args()
         .map(|a| a.to_string_lossy().into_owned())
@@ -3006,7 +2909,7 @@ mod tests {
             Some((1920, 1080)),
             Path::new("in.insv"),
             Path::new("out.mp4"),
-            FrameRange::whole(&probe),
+            whole(&probe),
             None,
         )
         .get_args()
@@ -3036,7 +2939,7 @@ mod tests {
             Some((1920, 1080)),
             Path::new("in.insv"),
             Path::new("out.mp4"),
-            FrameRange::whole(&probe),
+            whole(&probe),
             None,
         )
         .get_args()
@@ -3119,7 +3022,7 @@ mod tests {
                 lens_height: 3840,
                 side_by_side: false,
                 second_lens: None,
-                rate: "24/1".into(),
+                rate: [24, 1],
                 fps: 24.0,
                 frame_count: 80,
                 stream_frames: [80, 81],
@@ -3233,7 +3136,7 @@ mod tests {
         let probe = probe_of("24/1");
         let mut options = test_video_options();
         assert_eq!(
-            encoder_args(&options, &probe, probe.fps),
+            codec_args(&options, &probe, probe.fps),
             [
                 "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p",
                 "-tune", "film"
@@ -3242,7 +3145,7 @@ mod tests {
         options.encoder = Some("hevc_vaapi".into());
         options.encoder_args = vec!["-vf".into(), "format=nv12,hwupload".into()];
         assert_eq!(
-            encoder_args(&options, &probe, probe.fps),
+            codec_args(&options, &probe, probe.fps),
             [
                 "-c:v",
                 "hevc_vaapi",
@@ -3254,19 +3157,19 @@ mod tests {
         );
         // The last tag counts for ffmpeg: a tag of the user wins.
         options.encoder_args = vec!["-tag:v".into(), "hev1".into()];
-        let args = encoder_args(&options, &probe, probe.fps);
+        let args = codec_args(&options, &probe, probe.fps);
         assert_eq!(args[2..], ["-tag:v", "hvc1", "-tag:v", "hev1"]);
         // ffmpeg selects its HEVC encoder for the name of the codec.
         options.encoder_args.clear();
         for encoder in ["hevc", "libkvazaar"] {
             options.encoder = Some(encoder.into());
-            let args = encoder_args(&options, &probe, probe.fps);
+            let args = codec_args(&options, &probe, probe.fps);
             assert_eq!(args[2..], ["-tag:v", "hvc1"], "{encoder}");
         }
         // H.264 has its own tag.
         options.encoder = Some("h264_nvenc".into());
         options.encoder_args.clear();
-        assert_eq!(encoder_args(&options, &probe, probe.fps).len(), 2);
+        assert_eq!(codec_args(&options, &probe, probe.fps).len(), 2);
     }
 
     #[test]
@@ -3275,7 +3178,7 @@ mod tests {
         let mut options = test_video_options();
         options.ten_bit = true;
         options.encoder_args.clear();
-        let args = |options: &VideoOptions| encoder_args(options, &probe, probe.fps).join(" ");
+        let args = |options: &VideoOptions| codec_args(options, &probe, probe.fps).join(" ");
         assert_eq!(
             args(&options),
             "-c:v libx265 -preset medium -crf 20 -pix_fmt yuv420p10le -tag:v hvc1"
@@ -3303,7 +3206,7 @@ mod tests {
         options.studio_encode = Some(StudioEncoder::Libx265);
         options.encoder_args = vec!["-threads".into(), "4".into()];
         assert_eq!(
-            encoder_args(&options, &probe, probe.fps),
+            codec_args(&options, &probe, probe.fps),
             [
                 "-c:v",
                 "libx265",
@@ -3368,7 +3271,7 @@ mod tests {
         let mut options = test_video_options();
         options.studio_encode = Some(StudioEncoder::HevcNvenc);
         assert_eq!(
-            encoder_args(&options, &probe, probe.fps),
+            codec_args(&options, &probe, probe.fps),
             [
                 "-c:v",
                 "hevc_nvenc",
@@ -3480,7 +3383,7 @@ mod tests {
             None,
             Path::new("in.insv"),
             Path::new("out.mp4"),
-            FrameRange::whole(&probe),
+            whole(&probe),
             None,
         );
         let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy()).collect();
@@ -3698,7 +3601,7 @@ mod tests {
             64,
             None,
             Path::new("in.insv"),
-            FrameRange::whole(&probe),
+            whole(&probe),
         ));
         assert!(!whole.iter().any(|a| a == "-ss"), "{whole:?}");
     }
@@ -4258,7 +4161,7 @@ mod tests {
                 lens_size,
                 None,
                 Path::new("in.insv"),
-                FrameRange::whole(&probe),
+                whole(&probe),
             )
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
@@ -4284,7 +4187,7 @@ mod tests {
             64,
             None,
             Path::new("in.insv"),
-            FrameRange::whole(&probe),
+            whole(&probe),
         )
         .get_args()
         .map(|a| a.to_string_lossy().into_owned())
@@ -4330,7 +4233,7 @@ mod tests {
         let line = "width=64|height=64|r_frame_rate=24/1|nb_frames=1|color_range=tv\n";
         let probe = parse_probe(&line.repeat(2)).unwrap();
         let options = test_video_options();
-        let range = FrameRange::whole(&probe);
+        let range = whole(&probe);
         for size in [32, 48] {
             let out = decoder_command(&options.decoder(), &probe, size, None, &input, range)
                 .output()
@@ -4395,7 +4298,7 @@ mod tests {
                 let line = format!("width=64|height=64|r_frame_rate=24/1|nb_frames=1{tag}\n");
                 let probe = parse_probe(&line.repeat(2)).unwrap();
                 for size in [64, 32] {
-                    let range = FrameRange::whole(&probe);
+                    let range = whole(&probe);
                     options.ten_bit = true;
                     let out =
                         decoder_command(&options.decoder(), &probe, size, None, &input, range)

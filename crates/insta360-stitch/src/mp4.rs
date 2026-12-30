@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::{at_path, invalid, open_file, unsupported, Result};
-use crate::sps::samples;
+use crate::sps::{samples, NO_COLOUR};
 
 /// A `moov` box contains the sample tables. One hour of video needs some MB. A larger box is not real.
 const MAX_MOOV_BYTES: u64 = 256 << 20;
@@ -142,14 +142,19 @@ fn grow(buffer: &mut [u8], item: &Item, delta: u64) -> Result<()> {
     Ok(())
 }
 
-/// The box path from `moov` to the sample entry of the first video track.
-struct VideoPath {
+/// The box path from `moov` to the sample entry of a track.
+struct TrackPath {
     trak: Item,
     boxes: Vec<Item>, // moov, trak, mdia, minf, stbl, stsd, sample entry
 }
 
 /// The boxes of the video track number `track` (0 is the first video track).
-fn video_path(moov: &[u8], mut track: usize) -> Result<Option<VideoPath>> {
+fn video_path(moov: &[u8], track: usize) -> Result<Option<TrackPath>> {
+    track_path(moov, b"vide", track)
+}
+
+/// The boxes of the track number `track` of those with the handler `handler`.
+fn track_path(moov: &[u8], handler: &[u8; 4], mut track: usize) -> Result<Option<TrackPath>> {
     let root = item_at(moov, 0, moov.len())?;
     for trak in children(moov, &root, 0)?
         .into_iter()
@@ -163,7 +168,7 @@ fn video_path(moov: &[u8], mut track: usize) -> Result<Option<VideoPath>> {
         };
         // hdlr: version and flags (4), pre_defined (4), handler type (4)
         let at = (hdlr.start + hdlr.header + 8) as usize;
-        if hdlr.size < hdlr.header + 12 || &moov[at..at + 4] != b"vide" {
+        if hdlr.size < hdlr.header + 12 || &moov[at..at + 4] != handler {
             continue;
         }
         let path = (|| -> Result<Option<Vec<Item>>> {
@@ -183,7 +188,7 @@ fn video_path(moov: &[u8], mut track: usize) -> Result<Option<VideoPath>> {
             Ok(Some(vec![root, trak, mdia, minf, stbl, stsd, entry]))
         })()?;
         match path {
-            Some(boxes) if track == 0 => return Ok(Some(VideoPath { trak, boxes })),
+            Some(boxes) if track == 0 => return Ok(Some(TrackPath { trak, boxes })),
             Some(_) => track -= 1,
             None => {}
         }
@@ -427,6 +432,8 @@ pub struct LensStreams {
     pub full_range: bool,
     /// The samples have 10 bits, not 8.
     pub ten_bits: bool,
+    /// The primaries, the transfer and the matrix of the colours, as numbers of H.273: 1 is BT.709, and 2 is not known.
+    pub colour: [u8; 3],
     /// The time (s) of the first picture. It is 0 for a file of the camera, but a program that cut the file can leave a
     /// time with only sound before it.
     pub start_s: f64,
@@ -480,62 +487,120 @@ pub fn lens_streams<R: Read + Seek>(
     Ok(lenses)
 }
 
-/// Each video stream of the file, as the stream of one lens.
-fn video_streams<R: Read + Seek>(input: &mut R) -> Result<Vec<LensStreams>> {
-    let Some((moov, _)) = video_track(input, 0)? else {
-        return Ok(Vec::new());
+/// Where the sound of a file is, in seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SoundSpan {
+    /// The start of the sound after the start of the file.
+    pub start_s: f64,
+    pub seconds: f64,
+    /// The time of the start of the file.
+    pub file_start_s: f64,
+}
+
+/// Reads where the first sound stream of the file is. `None` without sound.
+pub fn sound_span<R: Read + Seek>(input: &mut R) -> Result<Option<SoundSpan>> {
+    let Some(moov) = read_moov(input)? else {
+        return Ok(None);
     };
-    let root = item_at(&moov, 0, moov.len())?;
-    let body = |item: &Item| &moov[(item.start + item.header) as usize..item.end() as usize];
-    // mvhd has its time scale at the same place as mdhd.
-    let time_scale = |header: &Item| {
-        let at = if body(header).first() == Some(&1) {
-            20
-        } else {
-            12
-        };
-        u32_at(body(header), at).filter(|&scale| scale > 0)
+    let Some(path) = track_path(&moov, b"soun", 0)? else {
+        return Ok(None);
     };
-    let file_scale = child(&moov, &root, 0, b"mvhd")?
-        .as_ref()
-        .and_then(time_scale);
-    // The start of a track (s): an edit with the media time -1 is a wait.
-    let start = |trak: &Item| -> Result<f64> {
-        let edits = match child(&moov, trak, 0, b"edts")? {
-            Some(edts) => child(&moov, &edts, 0, b"elst")?,
-            None => None,
-        };
-        let wait = edits.as_ref().zip(file_scale).and_then(|(edits, scale)| {
-            let edits = body(edits);
-            let (duration, media_time) = match edits.first()? {
-                1 => {
-                    let wide = |at| {
-                        Some(
-                            u64::from(u32_at(edits, at)?) << 32 | u64::from(u32_at(edits, at + 4)?),
-                        )
-                    };
-                    (wide(8)?, wide(16)? as i64)
+    let (Some(mdhd), Some(stts)) = (
+        child(&moov, &path.boxes[2], 0, b"mdhd")?,
+        child(&moov, &path.boxes[4], 0, b"stts")?,
+    ) else {
+        return Ok(None);
+    };
+    let units: u64 = time_steps(body(&moov, &stts))
+        .map(|(count, step)| u64::from(count) * u64::from(step))
+        .sum();
+    let Some(scale) = time_scale(body(&moov, &mdhd)).filter(|_| units > 0) else {
+        return Ok(None);
+    };
+    let ((start_s, cut), file_start_s) = (track_edits(&moov, &path.trak)?, file_start(&moov)?);
+    Ok(Some(SoundSpan {
+        start_s: start_s - file_start_s,
+        seconds: units.saturating_sub(cut) as f64 / f64::from(scale),
+        file_start_s,
+    }))
+}
+
+fn body<'a>(moov: &'a [u8], item: &Item) -> &'a [u8] {
+    &moov[(item.start + item.header) as usize..item.end() as usize]
+}
+
+/// The ticks for each second, from the body of `mdhd` or `mvhd`.
+fn time_scale(header: &[u8]) -> Option<u32> {
+    let at = if header.first() == Some(&1) { 20 } else { 12 };
+    u32_at(header, at).filter(|&scale| scale > 0)
+}
+
+/// The entries of the body of `stts`: a number of samples, and the ticks of each one.
+fn time_steps(stts: &[u8]) -> impl Iterator<Item = (u32, u32)> + '_ {
+    let entries = stts.get(8..).unwrap_or_default().chunks_exact(8);
+    entries.filter_map(|entry| Some((u32_at(entry, 0)?, u32_at(entry, 4)?)))
+}
+
+/// The edits of a track: the wait before it (s, an edit with the media time -1), and the ticks that they cut from its
+/// start (the first samples of an AAC encoder are not sound).
+fn track_edits(moov: &[u8], trak: &Item) -> Result<(f64, u64)> {
+    let root = item_at(moov, 0, moov.len())?;
+    let (Some(edts), Some(mvhd)) = (
+        child(moov, trak, 0, b"edts")?,
+        child(moov, &root, 0, b"mvhd")?,
+    ) else {
+        return Ok((0.0, 0));
+    };
+    let edits = child(moov, &edts, 0, b"elst")?.and_then(|edits| {
+        let (edits, scale) = (body(moov, &edits), time_scale(body(moov, &mvhd))?);
+        let count = u32_at(edits, 4)?;
+        let wide = edits.first() == Some(&1);
+        // The duration and the media time of an edit
+        let edit = |n: usize| {
+            let field = |at: usize| Some((u32_at(edits, at)?, u32_at(edits, at + 4)?));
+            let join = |(high, low): (u32, u32)| u64::from(high) << 32 | u64::from(low);
+            match wide {
+                true => Some((join(field(8 + 20 * n)?), join(field(16 + 20 * n)?) as i64)),
+                false => {
+                    let (duration, time) = field(8 + 12 * n)?;
+                    Some((u64::from(duration), i64::from(time as i32)))
                 }
-                _ => (
-                    u64::from(u32_at(edits, 8)?),
-                    i64::from(u32_at(edits, 12)? as i32),
-                ),
-            };
-            (u32_at(edits, 4)? > 1 && media_time == -1).then(|| duration as f64 / f64::from(scale))
-        });
-        Ok(wait.unwrap_or(0.0))
-    };
-    let mut first_start = f64::INFINITY;
-    for trak in children(&moov, &root, 0)? {
+            }
+        };
+        let (duration, time) = edit(0)?;
+        match time == -1 && count > 1 {
+            true => Some((duration as f64 / f64::from(scale), edit(1)?.1)),
+            false => Some((0.0, time)),
+        }
+    });
+    let (wait, cut) = edits.unwrap_or((0.0, 0));
+    Ok((wait, cut.max(0) as u64))
+}
+
+/// The start of the first track (s).
+fn file_start(moov: &[u8]) -> Result<f64> {
+    let root = item_at(moov, 0, moov.len())?;
+    let mut first = f64::INFINITY;
+    for trak in children(moov, &root, 0)? {
         if &trak.kind == b"trak" {
-            first_start = first_start.min(start(&trak)?);
+            first = first.min(track_edits(moov, &trak)?.0);
         }
     }
+    Ok(first)
+}
+
+/// Each video stream of the file, as the stream of one lens.
+fn video_streams<R: Read + Seek>(input: &mut R) -> Result<Vec<LensStreams>> {
+    let Some(moov) = read_moov(input)? else {
+        return Ok(Vec::new());
+    };
+    let first_start = file_start(&moov)?;
     let mut streams = Vec::new();
     while let Some(path) = video_path(&moov, streams.len())? {
         let (mdia, stbl, entry) = (&path.boxes[2], &path.boxes[4], &path.boxes[6]);
         // A visual sample entry: the size is at 24. Its fields have 78 bytes, then come its boxes.
-        let Some(size) = u32_at(body(entry), 24).filter(|_| entry.size >= entry.header + 78) else {
+        let Some(size) = u32_at(body(&moov, entry), 24).filter(|_| entry.size >= entry.header + 78)
+        else {
             return unsupported("the video sample entry is too short");
         };
         let (Some(mdhd), Some(stts)) = (
@@ -544,15 +609,13 @@ fn video_streams<R: Read + Seek>(input: &mut R) -> Result<Vec<LensStreams>> {
         ) else {
             return unsupported("a video track of the MP4 file has no times");
         };
-        let Some(scale) = time_scale(&mdhd) else {
+        let Some(scale) = time_scale(body(&moov, &mdhd)) else {
             return unsupported("invalid MP4 mdhd box");
         };
         // The step between most of the frames: a missing frame makes one longer step.
         let mut steps = std::collections::BTreeMap::<u32, u64>::new();
-        for entry in body(&stts).get(8..).unwrap_or_default().chunks_exact(8) {
-            let (count, step) = entry.split_at(4);
-            let value = |bytes: &[u8]| u32::from_be_bytes(bytes.try_into().unwrap());
-            *steps.entry(value(step)).or_default() += u64::from(value(count));
+        for (count, step) in time_steps(body(&moov, &stts)) {
+            *steps.entry(step).or_default() += u64::from(count);
         }
         let frames: u64 = steps.values().sum();
         let step = steps.into_iter().max_by_key(|&(_, count)| count);
@@ -563,8 +626,8 @@ fn video_streams<R: Read + Seek>(input: &mut R) -> Result<Vec<LensStreams>> {
         while rest > 0 {
             (divisor, rest) = (rest, divisor % rest);
         }
-        let known =
-            (children(&moov, entry, 78)?.iter()).find_map(|item| samples(&item.kind, body(item)));
+        let known = (children(&moov, entry, 78)?.iter())
+            .find_map(|item| samples(&item.kind, body(&moov, item)));
         streams.push(LensStreams {
             size: (size >> 16) as usize,
             height: (size & 0xffff) as usize,
@@ -574,7 +637,8 @@ fn video_streams<R: Read + Seek>(input: &mut R) -> Result<Vec<LensStreams>> {
             // All cameras except the X6 record full range.
             full_range: known.is_none_or(|samples| samples.full_range),
             ten_bits: known.is_some_and(|samples| samples.ten_bits),
-            start_s: start(&path.trak)? - first_start,
+            colour: known.map_or(NO_COLOUR, |samples| samples.colour),
+            start_s: track_edits(&moov, &path.trak)?.0 - first_start,
         });
     }
     Ok(streams)
@@ -584,7 +648,14 @@ fn video_streams<R: Read + Seek>(input: &mut R) -> Result<Vec<LensStreams>> {
 fn video_track<R: Read + Seek>(
     input: &mut R,
     track: usize,
-) -> Result<Option<(Vec<u8>, VideoPath)>> {
+) -> Result<Option<(Vec<u8>, TrackPath)>> {
+    let Some(moov) = read_moov(input)? else {
+        return Ok(None);
+    };
+    Ok(video_path(&moov, track)?.map(|path| (moov, path)))
+}
+
+fn read_moov<R: Read + Seek>(input: &mut R) -> Result<Option<Vec<u8>>> {
     let items = top_level(input, Some(b"moov"))?;
     let Some(moov_item) = items.last().filter(|i| &i.kind == b"moov") else {
         return Ok(None);
@@ -595,7 +666,7 @@ fn video_track<R: Read + Seek>(
     input.seek(SeekFrom::Start(moov_item.start))?;
     let mut moov = vec![0u8; moov_item.size as usize];
     input.read_exact(&mut moov)?;
-    Ok(video_path(&moov, track)?.map(|path| (moov, path)))
+    Ok(Some(moov))
 }
 
 fn u32_at(data: &[u8], at: usize) -> Option<u32> {

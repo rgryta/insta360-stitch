@@ -7,7 +7,12 @@ pub(crate) struct Samples {
     /// The values go from 0 to 255, not from 16 to 235.
     pub full_range: bool,
     pub ten_bits: bool,
+    /// The primaries, the transfer and the matrix, as numbers of H.273. 2: not known.
+    pub colour: [u8; 3],
 }
+
+/// The colour is not known.
+pub(crate) const NO_COLOUR: [u8; 3] = [2; 3];
 
 /// Reads the body of the box `avcC` or `hvcC` (`kind`). `None` if there is no SPS that this module can read.
 pub(crate) fn samples(kind: &[u8; 4], body: &[u8]) -> Option<Samples> {
@@ -94,10 +99,11 @@ impl Bits {
         (0..count).try_for_each(|_| self.golomb().map(|_| ()))
     }
 
-    /// The start of the video usability information, which is the same in the two formats. Without the range, it is not full.
-    fn full_range(&mut self) -> Option<bool> {
+    /// The start of the video usability information, which is the same in the two formats: the range and the colour. Without
+    /// the range, it is not full.
+    fn range_and_colour(&mut self) -> Option<(bool, [u8; 3])> {
         if !self.flag()? {
-            return Some(false);
+            return Some((false, NO_COLOUR));
         }
         // The shape of a pixel: 255 has its width and height.
         if self.flag()? && self.number(8)? == 255 {
@@ -107,10 +113,17 @@ impl Bits {
             self.skip(1)?;
         }
         if !self.flag()? {
-            return Some(false);
+            return Some((false, NO_COLOUR));
         }
         self.skip(3)?;
-        self.flag()
+        let full_range = self.flag()?;
+        let mut colour = NO_COLOUR;
+        if self.flag()? {
+            for part in &mut colour {
+                *part = self.number(8)? as u8;
+            }
+        }
+        Some((full_range, colour))
     }
 }
 
@@ -157,9 +170,11 @@ fn avc(bits: &mut Bits) -> Option<Samples> {
     if bits.flag()? {
         bits.golombs(4)?;
     }
+    let (full_range, colour) = bits.range_and_colour()?;
     Some(Samples {
-        full_range: bits.full_range()?,
+        full_range,
         ten_bits: depth == 2,
+        colour,
     })
 }
 
@@ -239,8 +254,10 @@ fn hevc(bits: &mut Bits) -> Option<Samples> {
         }
     }
     bits.skip(2)?;
+    let (full_range, colour) = bits.range_and_colour()?;
     Some(Samples {
-        full_range: bits.full_range()?,
+        full_range,
         ten_bits: depth == 2,
+        colour,
     })
 }
