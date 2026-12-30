@@ -745,12 +745,13 @@ fn smooth_headings(headings: &[f64], times: &[f64]) -> Vec<f64> {
     let mut out = headings.to_vec();
     let h = (box_size(n, Some(times)) / 2).min((n / 2).saturating_sub(1));
     if h > 1 && 2 * h + 2 < n {
+        let directions: Vec<(f64, f64)> = headings.iter().map(|a| a.sin_cos()).collect();
         out = (0..n)
             .map(|i| {
                 let r = h.min(i).min(n - 1 - i);
-                let (s, c) = headings[i - r..=i + r]
+                let (s, c) = directions[i - r..=i + r]
                     .iter()
-                    .fold((0.0, 0.0), |(s, c), a| (s + a.sin(), c + a.cos()));
+                    .fold((0.0, 0.0), |(s, c), (sin, cos)| (s + sin, c + cos));
                 s.atan2(c)
             })
             .collect();

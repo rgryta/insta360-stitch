@@ -239,22 +239,6 @@ pub fn same_pictures(parts: &[Part]) -> Result<()> {
     }
 }
 
-/// Tells that the two lens files of a recording have a different length: one is of another recording, or it is not
-/// complete. The files of a recording can differ by a frame, or by some lost frames. From half a second, it is not the
-/// same recording (the viewer has this limit for a small copy).
-pub fn different_lengths(input: &Path, probe: &Probe) -> Option<String> {
-    let second_lens = probe.second_lens.as_deref()?;
-    let [a, b] = probe.stream_frames;
-    (a.abs_diff(b) as f64 >= 0.5 * probe.fps).then(|| {
-        format!(
-            "the files of the two lenses do not have the same length: {} has {a} frames, {} has {b} frames. One of them \
-             is of another recording, or it is not complete",
-            input.display(),
-            second_lens.display()
-        )
-    })
-}
-
 /// Reads the size, the frame rate, the frame count and the colour tags of the lens streams.
 /// A .insv file that the library can stitch has two square video streams, one for each lens. A small copy (.lrv) has
 /// one stream with the two lenses side by side. The older cameras write each lens into its own file (see

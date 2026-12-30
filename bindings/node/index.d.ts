@@ -460,13 +460,15 @@ export declare class Recording {
   /**
    * The arguments of ffmpeg (5.1 or later) that give `count` frames from frame `first` of the range to the stitcher.
    * Without `first` and `count`, they give the full range. A recording of more than one file needs one run after the
-   * other. The library does not start ffmpeg.
+   * other. For a `first` that is not 0, call `await video.seek(first)` before the first `push`: else each frame gets the
+   * rotation of another frame. The library does not start ffmpeg.
    */
   decoderArgs(first?: number | undefined | null, count?: number | undefined | null, options?: DecoderArgs | undefined | null): Array<DecoderRun>
   /**
    * The arguments of ffmpeg (5.1 or later) that make the MP4 file `output` from the stitched frames of the range on its
    * standard input. `width` is the width of the stitched frames. The video gets the sound, the date and the colour tags
-   * of the recording. For the 360 degree metadata, call `addSphericalMetadata` after it.
+   * of the recording. For frames with 10 bits, give `tenBits`: else the video is noise, with no error. For the 360
+   * degree metadata, call `addSphericalMetadata` after it.
    */
   encoderArgs(output: string, width: number, options?: EncoderArgs | undefined | null): Array<string>
   /**

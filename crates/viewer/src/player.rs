@@ -454,10 +454,15 @@ mod tests {
             Some(extension) if extension == "lrv" => (128, "split,hstack", &[]),
             _ => (256, "null", &["-map", "0", "-map", "0"]),
         };
+        let height = if output.ends_with("VID_20260101_130000_00_001.insv") {
+            size / 2
+        } else {
+            size
+        };
         let video = output.with_extension("mp4");
         let status = Command::new("ffmpeg")
             .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
-            .arg(format!("color=size={size}x{size}:rate=30,format=yuv420p,geq=lum=16+4*N*219/255:cb=128:cr=128,scale=out_range=pc,format=yuvj420p,{lenses}"))
+            .arg(format!("color=size={size}x{height}:rate=30,format=yuv420p,geq=lum=16+4*N*219/255:cb=128:cr=128,scale=out_range=pc,format=yuvj420p,{lenses}"))
             .args(maps)
             .args(["-frames:v", &frames.to_string()])
             .args(["-c:v", "libx264", "-qp", "0", "-bf", "0", "-g", "10", "-color_range", "pc"])
@@ -525,8 +530,12 @@ mod tests {
         let picture = shown.picture.take()?;
         let middle = picture.width * picture.height / 2 + picture.width / 2;
         // The level of the grey can be 1 different after the stitch.
-        let level = usize::from(picture.data[middle]);
-        Some((picture.width, (level + 2) / 4, shown.time))
+        let frame = (usize::from(picture.data[middle]) + 2) / 4;
+        if let Some(live) = &picture.live {
+            // The positions are those of the frame in the picture. ffmpeg can repeat a frame before damage.
+            assert!((live.n + 60 - frame) % 60 <= 1, "{} {frame}", live.n);
+        }
+        Some((picture.width, frame, shown.time))
     }
 
     /// What the window shows at the moment of a new picture.
@@ -1057,6 +1066,53 @@ mod tests {
         };
         let keys = crate::media::keys_of(&[part(), part()], 30.0).unwrap();
         assert_eq!(keys, (0..120).step_by(10).collect::<Vec<_>>());
+        std::fs::remove_dir_all(folder).ok();
+    }
+
+    #[test]
+    fn the_live_positions_are_those_of_the_pictures_from_the_decoder() {
+        let Some((_one, folder, input)) = recording("live", true) else {
+            return;
+        };
+        let near = |live: &crate::media::Live, small: bool, file: &Path| {
+            let paths = [file.to_path_buf()];
+            let (parts, recording) =
+                crate::input::open_recording("ffprobe", &paths, None, &Default::default()).unwrap();
+            let lens = parts[0].probe.lens_size;
+            let (stitcher, rotations) = (&recording.stitcher, recording.rotations);
+            let view = insta360_stitch::LiveView::video(stitcher, rotations, lens, small).unwrap();
+            let directions = [0.3, 0.2, 1.0, 0.1, -0.3, -1.0];
+            let want = view.points(7, &directions).unwrap();
+            let got = live.points(&directions).unwrap();
+            assert!(
+                got.iter().zip(&want).all(|(a, b)| (a - b).abs() < 1e-6),
+                "{got:?} {want:?}"
+            );
+        };
+        let mut video = Video::open(&input, 8192).unwrap();
+        let live =
+            |track: &mut crate::media::Track| track.picture(7, Vec::new()).unwrap().live.unwrap();
+        near(&live(&mut video.play), false, &input);
+        near(
+            &live(video.small.as_mut().unwrap()),
+            true,
+            &small_copy_of(&input),
+        );
+        // A Bullet Time clip: the decoder puts the lower half of the lens at the lower end of a square.
+        let clip = folder.join("VID_20260101_130000_00_001.insv");
+        let crop = [(1, 5376), (2, 5376), (3, 5312), (4, 2656), (6, 1328)];
+        let crop = crop
+            .map(|(field, value)| trailer::field_varint(field, value))
+            .concat();
+        make(&clip, 30, 2, &[trailer::field_bytes(27, &crop)]);
+        let live = live(&mut Video::open(&clip, 8192).unwrap().play);
+        // A little below and above the horizon.
+        let points = live.points(&[0.0, -0.1, 1.0, 0.0, 0.1, 1.0]).unwrap();
+        // Lens 1 sees them.
+        assert!(
+            (0.5..0.6).contains(&points[3]) && (0.4..0.5).contains(&points[8]),
+            "{points:?}"
+        );
         std::fs::remove_dir_all(folder).ok();
     }
 }

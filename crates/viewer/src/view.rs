@@ -50,10 +50,11 @@ impl View {
         [size.x, size.y].map(|side| tan * side / size.max_elem().max(1.0))
     }
 
-    /// The number of cells of the mesh for the lens pictures: none is wider than 1 degree.
+    /// The number of cells of the mesh for the lens pictures: none is wider than 2 degrees. With 1 degree, a wide view
+    /// takes 8 to 22 ms for each frame, and the picture is the same (the largest error is 0.3 pixel of a lens picture).
     fn cells(&self, size: Vec2) -> [usize; 2] {
         self.tan(size)
-            .map(|tan| (2.0 * tan / 1f32.to_radians()).ceil().max(1.0) as usize)
+            .map(|tan| (2.0 * tan / 2f32.to_radians()).ceil().max(1.0) as usize)
     }
 
     /// The corners of the mesh, row by row: the place in the window (-1 to 1), then the values of [`Live::points`].

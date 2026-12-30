@@ -200,10 +200,7 @@ impl Source {
             first: recording.first,
             fps,
         };
-        let lengths = |part: &Part| different_lengths(&part.input, &part.probe);
-        let mut notes = recording.notes;
-        notes.extend(source.parts.iter().filter_map(lengths));
-        Ok((source, notes))
+        Ok((source, recording.notes))
     }
 
     fn time_of(&self, n: usize) -> f64 {
@@ -507,10 +504,7 @@ mod tests {
         let video = Video::open(&first, 8192).unwrap_or_else(|error| panic!("{error}"));
         assert_eq!(video.end, 14.0 / 30.0);
         let notes = video.notes.join("\n");
-        assert!(
-            notes.contains("30 frames") && notes.contains("15 frames"),
-            "{notes}"
-        );
+        assert!(notes.contains("30 and 15 frames"), "{notes}");
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

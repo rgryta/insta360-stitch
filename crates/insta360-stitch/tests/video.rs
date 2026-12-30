@@ -1650,6 +1650,21 @@ fn frame_times_do_not_give_more_frames_than_the_size_of_the_file_allows() {
 }
 
 #[test]
+fn two_lens_files_with_a_different_length_give_a_note() {
+    let video = |frames| moov(&(0..frames).collect::<Vec<_>>());
+    for (frames, notes) in [(90, 0), (80, 1)] {
+        let bytes = [video(100), part(0..11_000, 0..175, 0)].concat();
+        let mut first = recording_part(bytes, frames);
+        first.second_lens = Some(std::io::Cursor::new(video(frames)));
+        let recording = open_from(&mut [first], None).unwrap();
+        assert_eq!(recording.notes.len(), notes, "{:?}", recording.notes);
+        for note in &recording.notes {
+            assert!(note.contains("100 and 80 frames"), "{note}");
+        }
+    }
+}
+
+#[test]
 fn a_bullet_time_clip_is_cut_only_with_the_camera_trim() {
     let open = |camera_trim| {
         let path = concat!(

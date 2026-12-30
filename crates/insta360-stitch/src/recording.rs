@@ -234,6 +234,18 @@ impl Recording {
                 None => times_of(&mut part.file, 1),
             };
             same_times = same_times.and(lens_times_agree(first.as_deref(), second.as_deref()));
+            // The files can differ by a frame, or by some lost frames. From half a second, it is not the same recording.
+            if let (Some(_), Some(a), Some(b)) = (&part.second_lens, &first, &second) {
+                if a.len().abs_diff(b.len()) as f64 >= 0.5 * fps {
+                    notes.push(format!(
+                        "the files of the two lenses do not have the same length: {} and its second file have {} and {} \
+                         frames. One of them is of another recording, or it is not complete",
+                        part.name,
+                        a.len(),
+                        b.len()
+                    ));
+                }
+            }
             if let Some(times) = first.as_ref().filter(|t| t.len() < part.frame_count) {
                 same_times = Err(format!(
                     "{} has the times of {} frames, not of {}",
@@ -443,6 +455,9 @@ impl Recording {
     /// The arguments of ffmpeg (5.1 or later) that give the frames `frames` of the range to the stitcher, for example
     /// `0..recording.rotations.len()`. A recording of more than one file needs one run after the other. `files`: the paths of
     /// the files in the order of the parts, each with that of its second lens.
+    ///
+    /// If `frames` does not start at 0, call [`crate::VideoStitcher::seek`] with its start before the first `push`: else each
+    /// frame gets the rotation of another frame.
     pub fn decoder_args(
         &self,
         files: &[(&Path, Option<&Path>)],

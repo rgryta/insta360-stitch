@@ -459,7 +459,6 @@ pub fn lens_streams<R: Read + Seek>(
     input: &mut R,
     second_lens: Option<&mut R>,
 ) -> Result<LensStreams> {
-    let most = max_samples(input.seek(SeekFrom::End(0))?);
     let mut streams = video_streams(input)?;
     if let (1, Some(file)) = (streams.len(), second_lens) {
         streams.extend(video_streams(file)?.into_iter().next());
@@ -481,9 +480,6 @@ pub fn lens_streams<R: Read + Seek>(
     }
     if lenses.height > lenses.size || lenses.frame_count == 0 {
         return unsupported("the file does not have the video of a 360 camera");
-    }
-    if lenses.frame_count as u64 > most {
-        return unsupported("too many MP4 samples");
     }
     Ok(lenses)
 }
@@ -629,6 +625,7 @@ fn frame_rate(scale: u32, steps: &BTreeMap<u32, u64>) -> Option<[u32; 2]> {
 
 /// The first two video streams of the file, each as the stream of one lens.
 fn video_streams<R: Read + Seek>(input: &mut R) -> Result<Vec<LensStreams>> {
+    let most = max_samples(input.seek(SeekFrom::End(0))?);
     let Some(moov) = read_moov(input)? else {
         return Ok(Vec::new());
     };
@@ -654,11 +651,16 @@ fn video_streams<R: Read + Seek>(input: &mut R) -> Result<Vec<LensStreams>> {
         let Some(scale) = time_scale(body(&moov, &mdhd)) else {
             return unsupported("invalid MP4 mdhd box");
         };
+        let times = || time_steps(body(&moov, &stts)).filter(|&(count, _)| count > 0);
+        let frames: u64 = times().map(|(count, _)| u64::from(count)).sum();
+        // Before the map: it has an element for each different step.
+        if frames > most {
+            return unsupported("too many MP4 samples");
+        }
         let mut steps = BTreeMap::<u32, u64>::new();
-        for (count, step) in time_steps(body(&moov, &stts)) {
+        for (count, step) in times() {
             *steps.entry(step).or_default() += u64::from(count);
         }
-        let frames: u64 = steps.values().sum();
         let Some(rate) = frame_rate(scale, &steps) else {
             return unsupported("invalid MP4 stts box");
         };

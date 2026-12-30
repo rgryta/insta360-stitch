@@ -482,6 +482,28 @@ fn small_copy(scale: u32, steps: &[(u32, u32)]) -> Vec<u8> {
 }
 
 #[test]
+fn a_file_with_more_frames_than_its_size_allows_is_refused() {
+    let lens = |frames| {
+        let mut file = timed_mp4(0, 30000, &[(frames, 1001)]);
+        let entry = file.windows(4).position(|w| w == b"hvc1").unwrap();
+        file[entry + 28..entry + 32].copy_from_slice(&[2, 0, 2, 0]);
+        Cursor::new(file)
+    };
+    let streams = |first, second| lens_streams(&mut lens(first), Some(&mut lens(second)));
+    assert_eq!(streams(9, 8).unwrap().frame_count, 8);
+    // Also when only one lens has them.
+    for (first, second) in [(1_000_000, 9), (9, 1_000_000)] {
+        let error = streams(first, second).unwrap_err().to_string();
+        assert!(error.contains("too many MP4 samples"), "{error}");
+    }
+    // Entries of the time table without a frame need no memory, and have no effect on the frame rate.
+    let empty: Vec<(u32, u32)> = (0..1000).map(|step| (0, step)).collect();
+    let file = small_copy(30000, &[empty, vec![(9, 1001)]].concat());
+    let streams = lens_streams(&mut Cursor::new(file), None).unwrap();
+    assert_eq!((streams.frame_count, streams.rate), (9, [30000, 1001]));
+}
+
+#[test]
 fn a_coarse_clock_gives_the_real_frame_rate() {
     // The times of the frames, in whole ticks of the clock.
     let steps = |clock: f64, rate: f64, frames: usize| -> Vec<(u32, u32)> {

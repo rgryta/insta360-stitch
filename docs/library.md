@@ -906,11 +906,14 @@ add_spherical_metadata("video.mp4", "video-360.mp4")
 ```
 
 Without other values, `decoderArgs` and `encoderArgs` are for all the frames of the range. For a part of it, give the first
-frame and the number of frames to both. Give the scaled lens size and the 10 bits to `decoderArgs` as to the `VideoStitcher`.
-The option `video` of `encoderArgs` has the options of the codec, for example `-c:v libx265 -crf 22`. Without it, the codec is
-libx264, or libx265 for 10 bits. `decoderArgs` also changes a source to full range, pads the streams of Bullet Time and repeats
-the last frames that a file does not have. A damaged file can give fewer frames than `frameCount` (`frame_count`): check the
-number, and check the exit code of ffmpeg.
+frame and the number of frames to both, and call `seek` of the `VideoStitcher` with the first frame before the first `push`.
+Without `seek`, each frame gets the stabilization of another frame, with no error. Give the scaled lens size and the 10 bits
+to `decoderArgs` as to the `VideoStitcher`. Give the 10 bits also to `encoderArgs`: without them, the video is noise, and
+ffmpeg gives no error. In Kotlin and Java, the values are in `DecoderOptions` and `EncoderOptions`. `soundList` reads the
+files: use `await` in Node.js. In Kotlin, it is a `suspend` function. The option `video` of `encoderArgs` has the options of
+the codec, for example `-c:v libx265 -crf 22`. Without it, the codec is libx264, or libx265 for 10 bits. `decoderArgs` also
+changes a source to full range, pads the streams of Bullet Time and repeats the last frames that a file does not have. A
+damaged file can give fewer frames than `frameCount` (`frame_count`): check the number, and check the exit code of ffmpeg.
 
 ### Live view
 

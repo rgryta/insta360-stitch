@@ -343,10 +343,10 @@ pub fn sound_list(files: &[SoundFile]) -> Result<String> {
     starts.push(before as f64 / files[0].fps);
     for ((file, stop), start) in files.iter().zip(stops).zip(starts.windows(2)) {
         let file = std::path::absolute(file.input)?;
-        let Some(file) = file.to_str() else {
+        // ffmpeg reads the list line by line: the text after a line break is an option of its own.
+        let Some(file) = file.to_str().filter(|file| !file.contains(['\n', '\r'])) else {
             return invalid(format!(
-                "the path {} is not Unicode: it cannot be a part",
-                file.display()
+                "the path {file:?} is not Unicode, or it has a line break: it cannot be a part"
             ));
         };
         text += &format!(
@@ -463,4 +463,28 @@ pub fn encoder_args(encoder: &EncoderInput) -> Vec<OsString> {
 #[doc(hidden)]
 pub fn is_hevc(encoder: &str) -> bool {
     encoder.starts_with("hevc") || matches!(encoder, "libx265" | "libkvazaar")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_break_in_a_name_does_not_add_a_file_to_the_sound_list() {
+        let list = |name: &str| {
+            sound_list(&[SoundFile {
+                input: Path::new(name),
+                start_s: 0.0,
+                fps: 30.0,
+                frames: 30,
+                gap: 0,
+                sound: None,
+            }])
+        };
+        assert!(list("a b.insv").unwrap().contains("a b.insv'\n"));
+        for name in ["a\nfile other.insv", "a\rfile other.insv"] {
+            let error = list(name).unwrap_err().to_string();
+            assert!(error.contains("line break"), "{error}");
+        }
+    }
 }
