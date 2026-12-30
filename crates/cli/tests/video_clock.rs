@@ -409,6 +409,126 @@ fn the_audio_before_the_start_is_not_in_the_file() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The block of docs/library.md in the language `language` that has `text`.
+fn documented_block(language: &str, text: &str) -> String {
+    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/library.md");
+    let docs = std::fs::read_to_string(docs).unwrap();
+    let start = format!("```{language}\n");
+    let mut blocks = (docs.split(&*start).skip(1)).filter_map(|block| block.split("```").next());
+    let block = blocks.find(|block| block.contains(text)).unwrap();
+    block
+        .lines()
+        .map(|line| format!("{}\n", line.trim_start()))
+        .collect()
+}
+
+/// The arguments of the ffmpeg command in docs/library.md that has `text`.
+fn documented(text: &str) -> Vec<String> {
+    let command = documented_block("sh", text).replace("\\\n", " ");
+    let (mut words, mut quoted) = (vec![String::new()], false);
+    for c in command.trim().chars() {
+        match c {
+            '"' => quoted = !quoted,
+            ' ' if !quoted => words.push(String::new()),
+            _ => words.last_mut().unwrap().push(c),
+        }
+    }
+    words.retain(|word| !word.is_empty());
+    assert_eq!(words.remove(0), "ffmpeg");
+    words
+}
+
+#[test]
+fn the_commands_of_the_documentation_give_the_frames_the_sound_and_the_date_of_the_range() {
+    if no_ffmpeg() {
+        return;
+    }
+    let date = "creation_time=2026-01-01T10:00:00";
+    let metadata = format!("{date}Z");
+    let encoder = ["libx264", "-qp", "0", "-metadata", &metadata];
+    let (dir, input) = recording_of(&encoder, "docs", ["setpts=N*1000"; 2], |_| true, &[]);
+    let output = dir.join("out.mp4");
+    let run = |args: Vec<String>, values: &[(&str, &str)], frames: &[u8]| {
+        let args = args.into_iter().map(|arg| {
+            let arg = values
+                .iter()
+                .fold(arg, |arg, (name, value)| arg.replace(name, value));
+            arg.replace("VID_20260101_100000_00_001.insv", input.to_str().unwrap())
+                .replace("video.mp4", output.to_str().unwrap())
+                .replace("30000/1001", "30")
+        });
+        let frames_file = dir.join("frames");
+        std::fs::write(&frames_file, frames).unwrap();
+        let out = Command::new("ffmpeg")
+            .arg("-y")
+            .args(args)
+            .stdin(std::fs::File::open(&frames_file).unwrap())
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && error.is_empty(), "{error}");
+        out.stdout
+    };
+    let frame = 3 * SIZE * SIZE;
+    let decode = || documented("pipe:1");
+    // From the start of the recording, the command has no seek.
+    let seek = decode().iter().position(|arg| arg == "-ss").unwrap();
+    let mut from_start = decode();
+    from_start.drain(seek..seek + 2);
+    let all = run(from_start, &[("COUNT", "60")], &[]);
+    assert_eq!(all.len(), FRAMES * frame);
+    let part = run(decode(), &[("SEEK", "0.591667"), ("COUNT", "39")], &[]);
+    assert!(part == all[18 * frame..57 * frame]);
+
+    let values = [
+        ("START", "0.6"),
+        ("LENGTH", "1.3"),
+        ("7680x3840", "256x512"),
+    ];
+    run(documented("pipe:0"), &values, &part);
+    let probe = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format_tags:stream=nb_frames",
+        ])
+        .arg(&output)
+        .output()
+        .unwrap();
+    let probe = String::from_utf8_lossy(&probe.stdout);
+    assert!(
+        probe.contains(date) && probe.contains("nb_frames=39"),
+        "{probe}"
+    );
+    for options in [&[][..], &["-ignore_editlist", "1"]] {
+        let tone = tone_start_with(&input, options);
+        assert!((tone - 0.4).abs() < 0.03, "{options:?}: {tone} s");
+    }
+
+    // A split recording: the tone is in the second file.
+    split(&input);
+    let list = documented_block("text", "ffconcat")
+        .replace("1801.8", "1")
+        .replace("612.5", "1");
+    std::fs::write(dir.join("parts.txt"), list).unwrap();
+    let mut args = documented("pipe:0");
+    let start = args.iter().position(|arg| arg == "-ss").unwrap();
+    let first = std::mem::replace(
+        &mut args[start + 5],
+        dir.join("parts.txt").to_str().unwrap().into(),
+    );
+    args.splice(start + 6..start + 6, ["-i".into(), first]);
+    let concat = "-f concat -safe 0 -auto_convert 0".split(' ');
+    args.splice(start..start, concat.map(String::from));
+    let metadata = args.iter().position(|arg| arg == "-map_metadata").unwrap();
+    args[metadata + 1] = "2".into();
+    run(args, &values, &part);
+    let tone = tone_start_with(&input, &["-ignore_editlist", "1"]);
+    assert!((tone - 0.4).abs() < 0.03, "two files: {tone} s");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn damage_inside_the_frames_of_an_hevc_recording_is_an_error() {
     if no_ffmpeg() {

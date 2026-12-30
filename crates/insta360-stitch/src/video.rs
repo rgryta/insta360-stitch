@@ -1423,8 +1423,8 @@ mod tests {
 
     #[test]
     fn the_grid_agrees_with_the_lens_model_between_its_points() {
-        // The X5 8K lens stream and its small copy.
-        for size in [3840, 832] {
+        // The X5 8K lens stream, a stream with a grid step between the two, and the small copy.
+        for size in [3840, 1920, 832] {
             grid_near_the_lens_model(size);
         }
     }
