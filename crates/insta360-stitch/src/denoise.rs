@@ -1116,6 +1116,7 @@ mod tests {
     #[test]
     fn a_frame_that_is_too_large_is_refused() {
         assert!(Denoiser::new(1 << 33, 1 << 33, 1.0).is_err());
+        assert!(Denoiser::new(crate::MAX_VIDEO_WIDTH + 2, 64, 1.0).is_err());
     }
 
     #[test]

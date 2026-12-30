@@ -1455,6 +1455,7 @@ dependencies = [
  "pollster",
  "rfd",
  "winit",
+ "zune-jpeg",
 ]
 
 [[package]]
