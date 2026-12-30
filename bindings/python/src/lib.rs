@@ -1185,12 +1185,6 @@ impl Recording {
         video: Vec<String>,
         sound_list: Option<PathBuf>,
     ) -> PyResult<Vec<String>> {
-        // The widths of the video stitcher. The library does not check it here.
-        if !width.is_multiple_of(4) || !(4..=16384).contains(&width) {
-            return Err(PyValueError::new_err(format!(
-                "the output width must be a multiple of 4 and at most 16384, not {width}"
-            )));
-        }
         let options = core::ffmpeg::EncoderArgs {
             width,
             ten_bits,
