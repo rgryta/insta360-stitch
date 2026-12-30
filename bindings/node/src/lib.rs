@@ -1,13 +1,18 @@
 //! The Node.js bindings. A trailer read reads only the records that it needs.
 //! The stitch operations run on the libuv thread pool. Thus, they do not stop the event loop.
 
+use std::ffi::{c_void, OsString};
 use std::io::BufReader;
+use std::ops::Range;
+use std::path::Path;
+use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
 use insta360_stitch as core;
 use napi::bindgen_prelude::*;
-use napi::{JsBuffer, NapiRaw, Ref};
+use napi::{sys, JsBuffer, NapiRaw, NapiValue, Ref};
 use napi_derive::napi;
 
 /// See `keep_library_loaded`.
@@ -45,7 +50,7 @@ impl Input {
         // Before the read: Node.js 18 ends the process if the value is not a buffer.
         if !buffer.is_buffer()? {
             return Err(Error::from_reason(
-                "invalid argument: the pixels must be a Buffer or a Uint8Array",
+                "invalid argument: the data must be a Buffer or a Uint8Array",
             ));
         }
         // SAFETY: the environment and the value are from the same call.
@@ -107,6 +112,18 @@ pub struct GpsPoint {
     pub longitude: f64,
     /// Metres.
     pub altitude: f64,
+}
+
+fn gps_points(track: Vec<core::GpsFix>) -> Vec<GpsPoint> {
+    track
+        .iter()
+        .map(|fix| GpsPoint {
+            time_ms: fix.time_ms() as f64,
+            latitude: fix.latitude,
+            longitude: fix.longitude,
+            altitude: fix.altitude_m,
+        })
+        .collect()
 }
 
 /// The preview that the camera stitched.
@@ -176,6 +193,19 @@ impl Insta360File {
         self.stitcher.unsupported_reason().map(String::from)
     }
 
+    /// The name of the camera, for example `Insta360 X5`, or null.
+    #[napi(getter)]
+    pub fn camera(&self) -> Option<String> {
+        self.stitcher.trailer.camera.clone()
+    }
+
+    /// The name of the recording mode, as Insta360 Studio has it: for example `VIDEO_NORMAL`, `VIDEO_TIMESHIFT`,
+    /// `PHOTO_NORMAL` or `PHOTO_HDR`. Null if the file has no mode, or one that this library does not know.
+    #[napi(getter)]
+    pub fn recording_mode(&self) -> Option<&'static str> {
+        self.stitcher.trailer.recording_mode()
+    }
+
     /// The time on the camera clock when the camera made the file, as `YYYYMMDDhhmmss`.
     #[napi(getter)]
     pub fn local_time(&self) -> Option<String> {
@@ -228,16 +258,7 @@ impl Insta360File {
     /// default) smooths the positions as Insta360 Studio.
     #[napi]
     pub fn gps_track(&self, smooth: Option<bool>) -> Vec<GpsPoint> {
-        let track = self.stitcher.trailer.gps_track(smooth.unwrap_or(true));
-        track
-            .iter()
-            .map(|fix| GpsPoint {
-                time_ms: fix.time_ms() as f64,
-                latitude: fix.latitude,
-                longitude: fix.longitude,
-                altitude: fix.altitude_m,
-            })
-            .collect()
+        gps_points(self.stitcher.trailer.gps_track(smooth.unwrap_or(true)))
     }
 
     /// The GPS track as the text of a GPX file, as "Export GPX file" of Insta360 Studio, or null if the file has no GPS
@@ -358,6 +379,39 @@ impl Insta360File {
             height,
             channels,
             band: Some((first_row, rows)),
+        }))
+    }
+
+    /// Stitches the full photo in bands of `rowsPerBand` rows (at least 1) and gives each band to
+    /// `handler(firstRow, band)`, from the top to the bottom. A program that writes the bands to a file then does not hold
+    /// the full output. The GPU stitches the photo as in `stitchPhoto`. The other arguments are the same as for
+    /// `stitchPhoto`.
+    /// The handler runs on the event loop, and the stitch waits for it. An error in the handler stops the stitch, and the
+    /// promise gives that error. The handler must not be `async`: the stitch does not wait for a promise.
+    /// Do not change or transfer `raw` until the promise is done: the stitch reads it without a copy.
+    #[napi(ts_return_type = "Promise<void>")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn stitch_photo_bands(
+        &self,
+        env: Env,
+        raw: JsBuffer,
+        width: f64,
+        height: f64,
+        channels: f64,
+        rows_per_band: f64,
+        #[napi(ts_arg_type = "(firstRow: number, band: Buffer) => void")] handler: Unknown,
+    ) -> Result<AsyncTask<StitchPhotoBands>> {
+        let mut raw = Input::new(env, raw)?;
+        let handler = BandHandler::new(env, handler);
+        if handler.is_err() {
+            raw.free(env)?;
+        }
+        Ok(AsyncTask::new(StitchPhotoBands {
+            stitcher: self.stitcher.clone(),
+            raw,
+            size: [width, height, channels],
+            rows_per_band,
+            handler: handler?,
         }))
     }
 
@@ -554,7 +608,7 @@ impl Task for StitchPhoto {
                 channels,
                 data: self.raw.bytes(),
             };
-            let row = |n| whole_number(n, "row");
+            let row = |n| whole_number(n, "the number of a row");
             let band = self
                 .band
                 .map(|(first, rows)| Ok((row(first)?, row(rows)?)))
@@ -570,6 +624,212 @@ impl Task for StitchPhoto {
 
     fn finally(&mut self, env: Env) -> Result<()> {
         self.raw.free(env)
+    }
+}
+
+/// A band for the JS handler. `answer` gets the result of the handler.
+struct Band {
+    first_row: usize,
+    pixels: Vec<u8>,
+    answer: Sender<Result<()>>,
+}
+
+/// Gives a band to the JS handler. Node.js calls it on the JS thread.
+unsafe extern "C" fn give_band(
+    env: sys::napi_env,
+    handler: sys::napi_value,
+    _context: *mut c_void,
+    band: *mut c_void,
+) {
+    // SAFETY: `BandHandler::give` made the pointer for this one call.
+    let band = unsafe { *Box::from_raw(band.cast::<Band>()) };
+    let result = guarded(|| {
+        // Both are null when the environment (a Worker) ended.
+        if env.is_null() || handler.is_null() {
+            return Err(process_ends());
+        }
+        // SAFETY: the two are from Node.js, for this call.
+        let (js, handler) = unsafe {
+            (
+                Env::from_raw(env),
+                JsFunction::from_raw_unchecked(env, handler),
+            )
+        };
+        let first_row = js.create_uint32(band.first_row as u32)?.into_unknown();
+        let pixels = output_buffer(js, band.pixels)?.into_unknown();
+        let result = handler.call(None, &[first_row, pixels]);
+        // The conversion of a thrown value to an error can throw too (a symbol). Node.js ends the process for an exception
+        // that stays.
+        unsafe { sys::napi_get_and_clear_last_exception(env, &mut null_mut()) };
+        if result?.is_promise()? {
+            return Err(Error::from_reason(
+                "invalid argument: the handler gave a promise; it must not be async",
+            ));
+        }
+        Ok(())
+    });
+    // Always an answer: the stitch waits for it.
+    let _ = band.answer.send(result);
+}
+
+fn process_ends() -> Error {
+    Error::from_reason("the process or the Worker ends")
+}
+
+/// Calls `process.<method>('exit', listener)`.
+fn exit_listener(env: Env, method: &str, listener: JsFunction) -> Result<()> {
+    let process: Object = env.get_global()?.get_named_property("process")?;
+    let method: JsFunction = process.get_named_property(method)?;
+    let event = env.create_string("exit")?.into_unknown();
+    let arguments = [event, listener.into_unknown()];
+    method.call(Some(&process), &arguments).map(drop)
+}
+
+/// The JS handler of a photo in bands, for the thread of the stitch. `ThreadsafeFunction` of napi-rs ends the process
+/// when the handler throws, and gives no answer when the environment ended.
+struct BandHandler {
+    function: sys::napi_threadsafe_function,
+    answer: Sender<Result<()>>,
+    answers: Receiver<Result<()>>,
+    /// The listener for the end of the process.
+    on_exit: Ref<()>,
+}
+
+// SAFETY: each thread can call the function, and only `free` uses the reference, on the JS thread.
+unsafe impl Send for BandHandler {}
+
+impl BandHandler {
+    fn new(env: Env, handler: Unknown) -> Result<BandHandler> {
+        if handler.get_type()? != ValueType::Function {
+            return Err(Error::from_reason(
+                "invalid argument: the handler must be a function",
+            ));
+        }
+        let (answer, answers) = channel();
+        // `process.exit` waits for the libuv threads. A stitch that waits for its handler then waits for all time.
+        let stop = answer.clone();
+        let listener = env.create_function_from_closure("stopStitch", move |_| {
+            let _ = stop.send(Err(process_ends()));
+            Ok(())
+        })?;
+        let name = env.create_string("insta360_stitch_bands")?;
+        let mut function = null_mut();
+        // SAFETY: the values are from this environment.
+        check_status!(unsafe {
+            sys::napi_create_threadsafe_function(
+                env.raw(),
+                handler.raw(),
+                null_mut(),
+                name.raw(),
+                0,
+                1,
+                null_mut(),
+                None,
+                null_mut(),
+                Some(give_band),
+                &mut function,
+            )
+        })?;
+        let handler = BandHandler {
+            function,
+            answer,
+            answers,
+            on_exit: env.create_reference(&listener)?,
+        };
+        exit_listener(env, "on", listener)?;
+        Ok(handler)
+    }
+
+    /// Gives a band to the handler and waits for its result.
+    fn give(&self, first_row: usize, pixels: &[u8]) -> Result<()> {
+        let band = Box::into_raw(Box::new(Band {
+            first_row,
+            pixels: pixels.to_vec(),
+            answer: self.answer.clone(),
+        }));
+        // SAFETY: an environment that ends waits for its tasks before it ends its functions, and `free` comes after the task.
+        let status = unsafe {
+            sys::napi_call_threadsafe_function(
+                self.function,
+                band.cast(),
+                sys::ThreadsafeFunctionCallMode::nonblocking,
+            )
+        };
+        if status != sys::Status::napi_ok {
+            // SAFETY: the function did not take the band.
+            drop(unsafe { Box::from_raw(band) });
+            return Err(process_ends());
+        }
+        self.answers.recv().unwrap_or_else(|_| Err(process_ends()))
+    }
+
+    fn free(&mut self, env: Env) -> Result<()> {
+        // SAFETY: the task is done, thus no thread uses the function.
+        unsafe {
+            sys::napi_release_threadsafe_function(
+                self.function,
+                sys::ThreadsafeFunctionReleaseMode::release,
+            )
+        };
+        // An error in an environment that ended: then the process does not need it.
+        let _ = env
+            .get_reference_value(&self.on_exit)
+            .and_then(|listener| exit_listener(env, "removeListener", listener));
+        self.on_exit.unref(env).map(drop)
+    }
+}
+
+/// An error of the library or of the handler.
+struct BandError(Error);
+
+impl From<core::Error> for BandError {
+    fn from(error: core::Error) -> Self {
+        BandError(to_js(error))
+    }
+}
+
+pub struct StitchPhotoBands {
+    stitcher: Arc<core::Stitcher>,
+    raw: Input,
+    /// The width, the height and the number of channels.
+    size: [f64; 3],
+    rows_per_band: f64,
+    handler: BandHandler,
+}
+
+impl Task for StitchPhotoBands {
+    type Output = ();
+    type JsValue = ();
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        guarded(|| {
+            let whole = |n, what| whole_number(n, what).map_err(to_js);
+            let [width, height, channels] = self.size;
+            let source = core::Image {
+                width: whole(width, "a number of pixels")?,
+                height: whole(height, "a number of pixels")?,
+                channels: whole(channels, "a number of channels")?,
+                data: self.raw.bytes(),
+            };
+            let rows = whole(self.rows_per_band, "a number of rows")?;
+            if rows == 0 {
+                return Err(Error::from_reason(
+                    "invalid argument: a band must have at least one row",
+                ));
+            }
+            let give =
+                |first_row, band: &[u8]| self.handler.give(first_row, band).map_err(BandError);
+            let stitched = self.stitcher.photo_bands(&source, rows, give);
+            stitched.map_err(|error| error.0)
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, _output: Self::Output) -> Result<Self::JsValue> {
+        Ok(())
+    }
+
+    fn finally(&mut self, env: Env) -> Result<()> {
+        self.handler.free(env).and(self.raw.free(env))
     }
 }
 
@@ -927,12 +1187,12 @@ impl Defringer {
 
 /// A file of a recording. The camera splits a long recording into more files.
 #[napi(object)]
-#[derive(Clone)]
 pub struct RecordingPart {
     /// The .insv or .lrv file. When each lens has its own file (X3, ONE X2, ONE X): the `_00_` file.
     pub path: String,
     /// The number of frames of the video stream, for example `nb_frames` of ffprobe. For two streams, the smaller number.
-    pub frame_count: u32,
+    /// Without it, the number comes from the header of the file.
+    pub frame_count: Option<f64>,
     /// The `_10_` file with lens 1, when each lens has its own file.
     pub second_lens: Option<String>,
 }
@@ -984,15 +1244,117 @@ pub struct VideoStitcherOptions {
     pub gpu: Option<String>,
 }
 
+/// The lens streams of a video of the camera, from the header of its file.
+#[napi(object)]
+pub struct LensStreams {
+    /// The width of the picture of one lens in the file.
+    pub size: u32,
+    /// The height of the picture of one lens: less than `size` for a Bullet Time clip (see `Recording.bandOffset`).
+    pub height: u32,
+    /// One stream has the two lenses side by side, lens 0 on the left: a small copy, or a recording of the ONE X with 50
+    /// frames/s. Else each lens has its own stream.
+    pub side_by_side: bool,
+    /// The frame rate as a fraction, for example 30000 and 1001. A slow-motion clip has that of the camera.
+    #[napi(ts_type = "[number, number]")]
+    pub rate: Vec<u32>,
+    /// The frame rate as a number.
+    pub fps: f64,
+    /// The number of frames that the two lenses have.
+    pub frame_count: u32,
+    /// The values go from 0 to 255. Else they go from 16 to 235: change them before the stitch.
+    pub full_range: bool,
+    /// The samples have 10 bits, not 8.
+    pub ten_bits: bool,
+    /// The time (s) of the first picture. It is 0 for a file of the camera, but a program that cut the file can leave a
+    /// time with only sound before it.
+    pub start_s: f64,
+    /// The lens pictures are those of a small copy (.lrv).
+    pub small_copy: bool,
+}
+
+impl From<&core::LensStreams> for LensStreams {
+    fn from(streams: &core::LensStreams) -> Self {
+        LensStreams {
+            size: streams.size as u32,
+            height: streams.height as u32,
+            side_by_side: streams.side_by_side,
+            rate: streams.rate.to_vec(),
+            fps: streams.fps(),
+            frame_count: streams.frame_count as u32,
+            full_range: streams.full_range,
+            ten_bits: streams.ten_bits,
+            start_s: streams.start_s,
+            small_copy: streams.is_small_copy(),
+        }
+    }
+}
+
+/// The options of `Recording.decoderArgs`.
+#[napi(object)]
+#[derive(Default)]
+pub struct DecoderArgs {
+    /// ffmpeg makes the lens pictures smaller: the same value as in `VideoStitcherOptions`.
+    pub scaled_lens_size: Option<f64>,
+    /// The frames have 10 bits, not 8.
+    pub ten_bits: Option<bool>,
+    /// The value of `-hwaccel`.
+    pub hwaccel: Option<String>,
+    /// The threads for each lens stream. Without it, ffmpeg decides.
+    pub threads: Option<f64>,
+    /// More input options.
+    pub args: Option<Vec<String>>,
+}
+
+/// One run of ffmpeg, which writes frames for the stitcher to its standard output.
+#[napi(object)]
+pub struct DecoderRun {
+    pub args: Vec<String>,
+    /// The number of frames that it gives. A damaged file can give fewer.
+    pub frame_count: u32,
+}
+
+/// The options of `Recording.encoderArgs`.
+#[napi(object)]
+#[derive(Default)]
+pub struct EncoderArgs {
+    /// The first frame, from the start of the range (the default is 0).
+    pub first: Option<f64>,
+    /// The number of frames. The default is all the frames from `first`.
+    pub count: Option<f64>,
+    /// The frames have 10 bits, not 8.
+    pub ten_bits: Option<bool>,
+    /// The options of the video codec, for example `['-c:v', 'libx264', '-crf', '20']`. More output options are possible
+    /// here, for example `-an` for a video without sound. If there are none, the codec is libx264, or libx265 for 10 bits.
+    /// HEVC gets `-tag:v hvc1` before them.
+    pub video: Option<Vec<String>>,
+    /// The path of a file with the text of `Recording.soundList`, for a recording of more than one file.
+    pub sound_list: Option<String>,
+}
+
+/// The arguments of ffmpeg as JS strings.
+fn js_strings(args: Vec<OsString>) -> Result<Vec<String>> {
+    args.into_iter().map(js_string).collect()
+}
+
+fn js_string(text: OsString) -> Result<String> {
+    text.into_string().map_err(|text| {
+        let text = text.to_string_lossy();
+        Error::from_reason(format!("invalid argument: {text} is not Unicode"))
+    })
+}
+
 /// The camera data of a video recording of one or more files: the frames that Insta360 Studio keeps, and the rotation
 /// of each one. Output frame n is at the time n / fps. A frame that the camera did not write repeats the frame before
 /// it, as the filter `fps` of ffmpeg does.
 #[napi(custom_finalize)]
 pub struct Recording {
-    stitcher: Arc<core::Stitcher>,
-    rotations: Arc<[core::FrameRotation]>,
+    recording: Arc<core::Recording>,
+    parts: Arc<[RecordingPart]>,
     /// The memory of the rotations, for the garbage collector.
     bytes: i64,
+    /// The frame rate of the output.
+    #[napi(readonly)]
+    pub fps: f64,
     /// The number of output frames of the whole recording.
     #[napi(readonly)]
     pub frame_count: u32,
@@ -1012,7 +1374,6 @@ pub struct Recording {
     /// Is `true` if the range goes to the end of the recording, and no option or cut asked for its end.
     #[napi(readonly)]
     pub to_end: bool,
-    bullet_time_cut: Option<(u32, u32)>,
     /// What is not as usual with this recording, for the user.
     #[napi(readonly)]
     pub notes: Vec<String>,
@@ -1024,14 +1385,26 @@ impl ObjectFinalize for Recording {
     }
 }
 
+/// The paths of the files, each with that of its second lens.
+fn paths(parts: &[RecordingPart]) -> Vec<(&Path, Option<&Path>)> {
+    parts
+        .iter()
+        .map(|part| {
+            let second_lens = part.second_lens.as_ref().map(Path::new);
+            (Path::new(&part.path), second_lens)
+        })
+        .collect()
+}
+
 #[napi]
 impl Recording {
-    /// Reads the frame times and the motion data of the files, on the libuv thread pool. `fps` is the frame rate of the
-    /// video streams.
+    /// Reads the frame times and the motion data of the files, on the libuv thread pool. A group of `groupFiles` can be the
+    /// `parts`. `fps` is the frame rate of the video streams. Without it, the frame rate comes from the header of the first
+    /// file.
     #[napi(ts_return_type = "Promise<Recording>")]
     pub fn open(
         parts: Vec<RecordingPart>,
-        fps: f64,
+        fps: Option<f64>,
         options: Option<RecordingOptions>,
     ) -> AsyncTask<OpenRecording> {
         AsyncTask::new(OpenRecording {
@@ -1044,7 +1417,136 @@ impl Recording {
     /// The first and the last frame of the cut of a Bullet Time clip, or null.
     #[napi(getter)]
     pub fn bullet_time_cut(&self) -> Option<Vec<u32>> {
-        self.bullet_time_cut.map(|(first, last)| vec![first, last])
+        let cut = self.recording.bullet_time_cut;
+        cut.map(|(first, last)| vec![first as u32, last as u32])
+    }
+
+    /// The lens streams of the first file. The other files have the same. Null if the header of the file does not have
+    /// them.
+    #[napi(getter)]
+    pub fn streams(&self) -> Option<LensStreams> {
+        self.recording.streams.as_ref().map(LensStreams::from)
+    }
+
+    /// The highlight marks of the user in all the files, in ms of the output from the start of the recording (output frame n
+    /// is at n / fps, also when the range starts later). `Insta360File.highlightsMs` gives the time of the recording instead:
+    /// a TimeShift or a timelapse is much shorter in the output.
+    #[napi(getter)]
+    pub fn highlights_ms(&self) -> Vec<f64> {
+        self.recording.highlights_ms()
+    }
+
+    /// The GPS track of all the files, see `Insta360File.gpsTrack`.
+    #[napi]
+    pub fn gps_track(&self, smooth: Option<bool>) -> Vec<GpsPoint> {
+        gps_points(self.recording.gps_track(smooth.unwrap_or(true)))
+    }
+
+    /// The GPS track of all the files as the text of a GPX file, see `Insta360File.gpx`.
+    #[napi]
+    pub fn gpx(&self, smooth: Option<bool>) -> Result<Option<String>> {
+        self.recording.gpx(smooth.unwrap_or(true)).map_err(to_js)
+    }
+
+    /// `count` frames from frame `first` of the range. Without them, the full range.
+    fn frames(&self, first: Option<f64>, count: Option<f64>) -> Result<Range<usize>> {
+        let first = first.map_or(Ok(0), frame_number).map_err(to_js)?;
+        let count = match count {
+            Some(count) => whole_number(count, "a number of frames").map_err(to_js)?,
+            None => self.recording.rotations.len().saturating_sub(first),
+        };
+        Ok(first..first.saturating_add(count))
+    }
+
+    /// The arguments of ffmpeg (5.1 or later) that give `count` frames from frame `first` of the range to the stitcher.
+    /// Without `first` and `count`, they give the full range. A recording of more than one file needs one run after the
+    /// other. The library does not start ffmpeg.
+    #[napi]
+    pub fn decoder_args(
+        &self,
+        first: Option<f64>,
+        count: Option<f64>,
+        options: Option<DecoderArgs>,
+    ) -> Result<Vec<DecoderRun>> {
+        guarded(|| {
+            let given = options.unwrap_or_default();
+            let size = |size| whole_number(size, "a size in pixels");
+            let threads = |threads| {
+                let whole = whole_number(threads, "a number of threads")?;
+                u16::try_from(whole).map_err(|_| {
+                    core::Error::InvalidArgument(format!("{whole} threads are not possible"))
+                })
+            };
+            let options = core::ffmpeg::DecoderArgs {
+                scaled_lens_size: given
+                    .scaled_lens_size
+                    .map(size)
+                    .transpose()
+                    .map_err(to_js)?,
+                ten_bits: given.ten_bits.unwrap_or(false),
+                hwaccel: given.hwaccel,
+                threads: given.threads.map(threads).transpose().map_err(to_js)?,
+                args: given.args.unwrap_or_default(),
+            };
+            let frames = self.frames(first, count)?;
+            let runs = self
+                .recording
+                .decoder_args(&paths(&self.parts), frames, &options)
+                .map_err(to_js)?;
+            runs.into_iter()
+                .map(|run| {
+                    Ok(DecoderRun {
+                        args: js_strings(run.args)?,
+                        frame_count: run.frame_count as u32,
+                    })
+                })
+                .collect()
+        })
+    }
+
+    /// The arguments of ffmpeg (5.1 or later) that make the MP4 file `output` from the stitched frames of the range on its
+    /// standard input. `width` is the width of the stitched frames. The video gets the sound, the date and the colour tags
+    /// of the recording. For the 360 degree metadata, call `addSphericalMetadata` after it.
+    #[napi]
+    pub fn encoder_args(
+        &self,
+        output: String,
+        width: f64,
+        options: Option<EncoderArgs>,
+    ) -> Result<Vec<String>> {
+        guarded(|| {
+            let given = options.unwrap_or_default();
+            let whole = whole_number(width, "a width in pixels").map_err(to_js)?;
+            // The stitcher has the same limits.
+            if whole == 0 || whole % 4 != 0 || whole > core::MAX_VIDEO_WIDTH {
+                return Err(Error::from_reason(format!(
+                    "invalid argument: the output width must be a multiple of 4 and at most {}, not {whole}",
+                    core::MAX_VIDEO_WIDTH
+                )));
+            }
+            let options = core::ffmpeg::EncoderArgs {
+                width: whole,
+                ten_bits: given.ten_bits.unwrap_or(false),
+                video: given.video.unwrap_or_default(),
+                sound_list: given.sound_list.as_ref().map(Path::new),
+                output: Path::new(&output),
+            };
+            let frames = self.frames(given.first, given.count)?;
+            self.recording
+                .encoder_args(&paths(&self.parts), frames, &options)
+                .map_err(to_js)
+                .and_then(js_strings)
+        })
+    }
+
+    /// The text of the file for `soundList` of `encoderArgs`: it joins the sound of the files. It has the full paths of
+    /// the files. It reads the header of each file on the libuv thread pool.
+    #[napi(ts_return_type = "Promise<string>")]
+    pub fn sound_list(&self) -> AsyncTask<ReadSoundList> {
+        AsyncTask::new(ReadSoundList {
+            recording: self.recording.clone(),
+            parts: self.parts.clone(),
+        })
     }
 
     /// The row at which a lens stream of `lensWidth` x `lensHeight` goes in a square of `lensWidth` x `lensWidth`, or
@@ -1052,7 +1554,7 @@ impl Recording {
     /// ffmpeg before the stitch.
     #[napi]
     pub fn band_offset(&self, lens_width: u32, lens_height: u32) -> Result<Option<u32>> {
-        let trailer = &self.stitcher.trailer;
+        let trailer = &self.recording.stitcher.trailer;
         core::band_offset(trailer, lens_width as usize, lens_height as usize)
             .map(|row| row.map(|row| row as u32))
             .map_err(to_js)
@@ -1064,8 +1566,9 @@ impl Recording {
     pub fn live_view(&self, lens_size: u32, small_copy: Option<bool>) -> Result<LiveView> {
         guarded(|| {
             let small_copy = small_copy.unwrap_or(false);
-            let rotations = self.rotations.clone();
-            core::LiveView::video(&self.stitcher, rotations, lens_size as usize, small_copy)
+            let rotations = self.recording.rotations.clone();
+            let stitcher = &self.recording.stitcher;
+            core::LiveView::video(stitcher, rotations, lens_size as usize, small_copy)
                 .map(LiveView)
                 .map_err(to_js)
         })
@@ -1080,8 +1583,7 @@ impl Recording {
         options: Option<VideoStitcherOptions>,
     ) -> AsyncTask<CreateVideoStitcher> {
         AsyncTask::new(CreateVideoStitcher {
-            stitcher: self.stitcher.clone(),
-            rotations: self.rotations.clone(),
+            recording: self.recording.clone(),
             lens_size,
             options: options.unwrap_or_default(),
         })
@@ -1090,7 +1592,7 @@ impl Recording {
 
 pub struct OpenRecording {
     parts: Vec<RecordingPart>,
-    fps: f64,
+    fps: Option<f64>,
     options: RecordingOptions,
 }
 
@@ -1112,7 +1614,9 @@ impl Task for OpenRecording {
             };
             let open = |part: &RecordingPart| {
                 let second_lens = part.second_lens.as_ref();
-                core::RecordingPart::open(&part.path, second_lens, part.frame_count as usize)
+                let count = |count| whole_number(count, "a number of frames");
+                let frame_count = part.frame_count.map(count).transpose()?;
+                core::RecordingPart::open(&part.path, second_lens, frame_count)
             };
             let parts: core::Result<Vec<_>> = self.parts.iter().map(open).collect();
             let recording = core::Recording::open(&mut parts.map_err(to_js)?, self.fps, &options)
@@ -1123,18 +1627,17 @@ impl Task for OpenRecording {
             };
             let count = |frames: usize| frames as u32;
             Ok(Recording {
+                fps: recording.fps,
                 frame_count: count(recording.frame_count),
-                part_frames: recording.part_frames.into_iter().map(count).collect(),
+                part_frames: recording.part_frames.iter().copied().map(count).collect(),
                 file_times: recording.file_times,
                 first: count(recording.first),
                 count: count(recording.rotations.len()),
                 to_end: recording.to_end,
-                bullet_time_cut: (recording.bullet_time_cut)
-                    .map(|(first, last)| (count(first), count(last))),
-                notes: recording.notes,
-                stitcher: Arc::new(recording.stitcher),
+                notes: recording.notes.clone(),
                 bytes: recording.rotations.iter().map(bytes).sum::<usize>() as i64,
-                rotations: recording.rotations.into(),
+                recording: Arc::new(recording),
+                parts: std::mem::take(&mut self.parts).into(),
             })
         })
     }
@@ -1150,9 +1653,30 @@ impl Task for OpenRecording {
     }
 }
 
+pub struct ReadSoundList {
+    recording: Arc<core::Recording>,
+    parts: Arc<[RecordingPart]>,
+}
+
+impl Task for ReadSoundList {
+    type Output = String;
+    type JsValue = String;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        guarded(|| {
+            self.recording
+                .sound_list(&paths(&self.parts))
+                .map_err(to_js)
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
 pub struct CreateVideoStitcher {
-    stitcher: Arc<core::Stitcher>,
-    rotations: Arc<[core::FrameRotation]>,
+    recording: Arc<core::Recording>,
     lens_size: u32,
     options: VideoStitcherOptions,
 }
@@ -1179,10 +1703,11 @@ impl Task for CreateVideoStitcher {
                 seam_mix: given.seam_mix.unwrap_or(false),
             };
             let frames = self
+                .recording
                 .stitcher
                 .frame_stitcher_with(self.lens_size as usize, &frames)
                 .map_err(to_js)?;
-            let rotations = self.rotations.clone();
+            let rotations = self.recording.rotations.clone();
             Ok(core::VideoStitcher::new(frames, rotations, &options))
         })
     }
@@ -1228,15 +1753,15 @@ impl LiveView {
 }
 
 fn frame_number(n: f64) -> core::Result<usize> {
-    whole_number(n, "frame")
+    whole_number(n, "the number of a frame")
 }
 
-/// The number of a frame or a row from JS. A conversion to `u32` makes 0 of NaN and of 2^32, and cuts a fraction.
+/// A whole number from JS. A conversion to `u32` makes 0 of NaN and of 2^32, and cuts a fraction.
 fn whole_number(n: f64, what: &str) -> core::Result<usize> {
     if n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&n) {
         Ok(n as usize)
     } else {
-        let reason = format!("{n} is not the number of a {what}");
+        let reason = format!("{n} is not {what}");
         Err(core::Error::InvalidArgument(reason))
     }
 }
@@ -1347,6 +1872,137 @@ impl Task for SphericalMp4 {
 #[napi(ts_return_type = "Promise<void>")]
 pub fn add_spherical_metadata(input: String, output: String) -> AsyncTask<SphericalMp4> {
     AsyncTask::new(SphericalMp4 { input, output })
+}
+
+pub struct AddPhotoMetadata {
+    jpeg: Input,
+    source: String,
+}
+
+impl Task for AddPhotoMetadata {
+    type Output = Vec<u8>;
+    type JsValue = JsBuffer;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        guarded(|| {
+            let source = core::open_file(&self.source).map_err(to_js)?;
+            core::add_photo_metadata(self.jpeg.bytes(), BufReader::new(source)).map_err(to_js)
+        })
+    }
+
+    fn resolve(&mut self, env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        output_buffer(env, output)
+    }
+
+    fn finally(&mut self, env: Env) -> Result<()> {
+        self.jpeg.free(env)
+    }
+}
+
+/// Adds the metadata to the JPEG file `jpeg` of a stitched photo, without a new encode: the packet that makes other
+/// programs show it in 360 degrees, and the EXIF data (the time and the GPS position) of the photo of the camera at
+/// `sourcePath`. It replaces an XMP packet and EXIF data that the file has. The photo must be two times as wide as high.
+/// Do not change or transfer `jpeg` until the promise is done.
+#[napi(ts_return_type = "Promise<Buffer>")]
+pub fn add_photo_metadata(
+    env: Env,
+    jpeg: JsBuffer,
+    source_path: String,
+) -> Result<AsyncTask<AddPhotoMetadata>> {
+    Ok(AsyncTask::new(AddPhotoMetadata {
+        jpeg: Input::new(env, jpeg)?,
+        source: source_path,
+    }))
+}
+
+/// A file of a recording or a shot, from `groupFiles`.
+#[napi(object)]
+pub struct CameraFile {
+    /// The file with the camera data. Open this one.
+    pub path: String,
+    /// The file with lens 1, when each lens has its own file (X3, ONE X2, ONE X).
+    pub second_lens: Option<String>,
+    /// The small copy that the camera writes next to a video.
+    pub small_copy: Option<String>,
+}
+
+/// Groups the files of camera folders by their names, without a look into the files. Each group is one recording or one
+/// shot. A long video has more than one file, in the order of the recording. The photos of an HDR bracket or a burst have
+/// one group too: `Insta360File.recordingMode` tells which it is. Files with another extension than .insv, .insp and
+/// .lrv are not in the result. A file that does not belong to another one is a group of one file, also a file with a name
+/// that is not from the camera. The groups are in the order of their names.
+#[napi]
+pub fn group_files(paths: Vec<String>) -> Result<Vec<Vec<CameraFile>>> {
+    guarded(|| {
+        let file = |file: core::CameraFile| {
+            let other = |path: Option<std::path::PathBuf>| path.map(|p| js_string(p.into()));
+            Ok(CameraFile {
+                path: js_string(file.path.into())?,
+                second_lens: other(file.second_lens).transpose()?,
+                small_copy: other(file.small_copy).transpose()?,
+            })
+        };
+        let groups = core::group_files(&paths).into_iter();
+        groups
+            .map(|group| group.into_iter().map(file).collect())
+            .collect()
+    })
+}
+
+/// The directions of a view for `LiveView.points`: a mesh of `columns` x `rows` corners over the screen, row by row from
+/// the top left corner. The corners at the edges are on the edges of the screen. All angles are in degrees.
+///
+/// `yaw` turns the view to the right and `pitch` turns it up. With 0 and 0, it looks to the centre of the stitched picture.
+/// `fov` is the field of view of the longer side of the screen (more than 0 and less than 180), and `aspect` is its width
+/// divided by its height.
+#[napi]
+pub fn view_directions(
+    yaw: f64,
+    pitch: f64,
+    fov: f64,
+    aspect: f64,
+    columns: f64,
+    rows: f64,
+) -> Result<Float32Array> {
+    guarded(|| {
+        let corners = |n| whole_number(n, "a number of corners").map_err(to_js);
+        let (columns, rows) = (corners(columns)?, corners(rows)?);
+        core::view_directions(yaw, pitch, fov, aspect, columns, rows)
+            .map(Float32Array::new)
+            .map_err(to_js)
+    })
+}
+
+pub struct ReadLensStreams {
+    path: String,
+    second_lens: Option<String>,
+}
+
+impl Task for ReadLensStreams {
+    type Output = LensStreams;
+    type JsValue = LensStreams;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        guarded(|| {
+            let open = |path: &String| core::open_file(path).map(BufReader::new).map_err(to_js);
+            let mut file = open(&self.path)?;
+            let mut second_lens = self.second_lens.as_ref().map(open).transpose()?;
+            core::lens_streams(&mut file, second_lens.as_mut())
+                .map(|streams| LensStreams::from(&streams))
+                .map_err(to_js)
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+/// Reads the size, the frame rate and the number of frames of the lens streams from the header of the video file `path`.
+/// `secondLens`: the file with lens 1, when each lens has its own file.
+#[napi(ts_return_type = "Promise<LensStreams>")]
+pub fn lens_streams(path: String, second_lens: Option<String>) -> AsyncTask<ReadLensStreams> {
+    AsyncTask::new(ReadLensStreams { path, second_lens })
 }
 
 /// The ffmpeg `-filter_complex` for `videoMaps`. Input 0 is the .insv file.
