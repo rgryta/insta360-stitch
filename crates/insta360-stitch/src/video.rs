@@ -35,10 +35,10 @@ pub use gpu::GpuVideo;
 mod sequence;
 pub use sequence::{VideoStitcher, VideoStitcherOptions};
 
-/// The output pixels between two grid points (one direction) for an output of `width`: 8 at 7680, 1 (exact) below
-/// 1920. At 7680, 8 gives a position error of less than 0.02 pixel and needs 1/64 of the rays of an exact stitch.
+/// The output pixels between two grid points (one direction) for an output of `width`: 8 at 7680, 2 at 1664 (the
+/// small copy of an X5 video), 1 (exact) up to 960. At 7680, 8 gives a position error of less than 0.02 pixel and needs 1/64 of the rays of an exact stitch.
 fn grid_step(width: usize) -> usize {
-    (width / 960).max(1)
+    width.div_ceil(960)
 }
 
 fn check_lens_size(lens_size: usize) -> Result<()> {
@@ -1386,9 +1386,24 @@ mod tests {
     }
 
     #[test]
+    fn a_small_copy_needs_fewer_grid_points_than_the_full_video() {
+        let points = |size: usize| {
+            let frames = FrameStitcher::new(&x5_like(size as f64), size, 2 * size).unwrap();
+            frames.grid_cols.len() * frames.grid_rows.len()
+        };
+        assert!(points(832) < points(3840));
+    }
+
+    #[test]
     fn the_grid_agrees_with_the_lens_model_between_its_points() {
-        // The X5 8K lens stream and a tilted frame rotation. The grid is exact at its points and linear between.
-        let size = 3840;
+        // The X5 8K lens stream and its small copy.
+        for size in [3840, 832] {
+            grid_near_the_lens_model(size);
+        }
+    }
+
+    /// The grid is exact at its points and linear between. The frame rotation is tilted.
+    fn grid_near_the_lens_model(size: usize) {
         let model = x5_like(size as f64);
         let frames = FrameStitcher::new(&model, size, 2 * size).unwrap();
         let r = rotate_matrix(12.0, -25.0, 40.0);
@@ -1426,7 +1441,7 @@ mod tests {
                 worst_alpha = worst_alpha.max((got[4] as f64 - exact.alpha).abs());
             }
         }
-        assert!(count > 100_000);
+        assert!(count > w * h / 300);
         // The cube-map table of version 0.0.1 had 0.086 pixel.
         assert!(worst < 0.03, "largest position error {worst:.4} px");
         // The seam weight has corners (the ends of the blend). Between two grid points, the line cuts a corner by

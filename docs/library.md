@@ -535,7 +535,9 @@ A phone has no ffmpeg: decode the frames with `MediaExtractor` and `MediaCodec`.
 - **Frame rate.** Android can round it to a whole number: 30 is 30000/1001 in most files of the cameras.
 - **Decoders.** Use one `MediaExtractor` and one `MediaCodec` for each track, and open the file once for each extractor: two
   extractors on one file descriptor change the read position of each other. The default decoder of a phone can be too small
-  for a lens stream of an 8K video (3840 x 3840). Select one with `isSizeSupported` of its `VideoCapabilities`.
+  for a lens stream of an 8K video (3840 x 3840). First look for one with `isSizeSupported` of its `VideoCapabilities`. When no
+  decoder has it, try each one, the hardware decoders first, and use the first one that gives a picture: the limits in the list
+  can be too low. The hardware decoder of a Pixel 7 lists 3840 x 2176, and it decodes the two lens streams of an X5 8K video.
 - **Which frame.** Frame n of the range is at the time (`recording.first` + n) / fps. Seek to the key frame before this time
   (`SEEK_TO_PREVIOUS_SYNC`), and decode to the last picture that is not later than this time plus half a frame.
 - **Lenses.** In a `.insv` file with two video tracks, lens 0 is the second one. In a `.lrv` file, lens 0 is the left half of the
@@ -547,6 +549,7 @@ A phone has no ffmpeg: decode the frames with `MediaExtractor` and `MediaCodec`.
 /** `images`: the pictures of the two tracks, lens 0 first, or the one picture of a small copy. */
 fun lensFrame(images: List<Image>, lensSize: Int, frame: ByteArray) {
     var at = 0
+    val line = ByteArray(2 * lensSize)
     for (i in 0..2) { // Y, U, V
         val size = if (i == 0) lensSize else lensSize / 2
         for (lens in 0..1) {
@@ -554,8 +557,15 @@ fun lensFrame(images: List<Image>, lensSize: Int, frame: ByteArray) {
             val pixels = plane.buffer
             val left = if (images.size == 1) lens * size * plane.pixelStride else 0
             for (y in 0 until size) {
-                val row = y * plane.rowStride + left
-                for (x in 0 until size) frame[at++] = pixels.get(row + x * plane.pixelStride)
+                // One read for each row is much faster than one read for each pixel.
+                val start = y * plane.rowStride + left
+                if (plane.pixelStride == 1) {
+                    pixels.get(start, frame, at, size)
+                } else {
+                    pixels.get(start, line, 0, (size - 1) * plane.pixelStride + 1)
+                    for (x in 0 until size) frame[at + x] = line[x * plane.pixelStride]
+                }
+                at += size
             }
         }
     }
@@ -812,6 +822,10 @@ To follow a drag, a frame must be ready in some ms:
 
 When the drag stops, show that frame again from a second stitcher with the full recording and the default options. The viewer
 of this repository does the same.
+
+For the play, decode the next frame on a second thread while `push` stitches the current one. On a Pixel 7, the play of the
+small copy of an X5 is then 30 frames/s. There, the colour match (`color_fusion` or `colorFusion`) needs half of the time of
+`push`: switch it off on a slower phone.
 
 ## Bands and memory
 
