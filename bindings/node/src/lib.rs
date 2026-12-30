@@ -1516,16 +1516,8 @@ impl Recording {
     ) -> Result<Vec<String>> {
         guarded(|| {
             let given = options.unwrap_or_default();
-            let whole = whole_number(width, "a width in pixels").map_err(to_js)?;
-            // The stitcher has the same limits.
-            if whole == 0 || whole % 4 != 0 || whole > core::MAX_VIDEO_WIDTH {
-                return Err(Error::from_reason(format!(
-                    "invalid argument: the output width must be a multiple of 4 and at most {}, not {whole}",
-                    core::MAX_VIDEO_WIDTH
-                )));
-            }
             let options = core::ffmpeg::EncoderArgs {
-                width: whole,
+                width: whole_number(width, "a width in pixels").map_err(to_js)?,
                 ten_bits: given.ten_bits.unwrap_or(false),
                 video: given.video.unwrap_or_default(),
                 sound_list: given.sound_list.as_ref().map(Path::new),
