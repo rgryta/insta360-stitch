@@ -58,6 +58,16 @@ fun syntheticFile(extra: ByteArray = ByteArray(0), offset: String = OFFSET, imu:
 /** A part of a split X5 recording: its first frame is at [start] (µs) of the camera clock. */
 fun syntheticPart(start: Long): ByteArray = syntheticFile(field(24, start), imu = imu(start))
 
+/** [syntheticPart] with the header of a video before it: [tracks] video streams with [frames] frames at 30000/1001 fps. */
+fun syntheticVideo(start: Long, frames: Int = 3, tracks: Int = 2, width: Int = 2880, height: Int = 2880): ByteArray {
+    val entry = box("hvc1", ByteArray(24), u32(width shl 16 or height), ByteArray(50))
+    val stbl = box("stbl", fullBox("stsd", u32(1), entry), fullBox("stts", u32(1), u32(frames), u32(1001)))
+    val hdlr = fullBox("hdlr", ByteArray(4), "vide".encodeToByteArray(), ByteArray(13))
+    val mdhd = fullBox("mdhd", ByteArray(8), u32(30_000), ByteArray(8))
+    val trak = box("trak", box("mdia", mdhd, hdlr, box("minf", stbl)))
+    return box("moov", *Array(tracks) { trak }) + syntheticPart(start)
+}
+
 /** A file of the camera [name], one of [cameras]. */
 fun syntheticCamera(name: String): ByteArray {
     val metadata = field(2, name.encodeToByteArray())

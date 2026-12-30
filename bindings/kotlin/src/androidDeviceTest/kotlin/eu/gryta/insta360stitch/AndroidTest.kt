@@ -104,6 +104,17 @@ class AndroidTest {
     }
 
     @Test
+    fun aRecordingFromAnOpenFileReadsItsFrameCountAndItsFrameRate() = runTest {
+        val path = tempFile("VID_1.insv", syntheticVideo(1_000_000))
+        ParcelFileDescriptor.open(File(path), ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+            Recording.open(listOf(RecordingPart(pfd))).use {
+                assertEquals(3, it.frameCount)
+                assertEquals(lensStreams(path), it.streams)
+            }
+        }
+    }
+
+    @Test
     fun javaFormsOfTheAndroidApi() {
         val pfd = ParcelFileDescriptor.open(File(tempFile("IMG_1.insp", SYNTHETIC_X5)), ParcelFileDescriptor.MODE_READ_ONLY)
         Insta360File.openAsync(pfd).get().use { file ->

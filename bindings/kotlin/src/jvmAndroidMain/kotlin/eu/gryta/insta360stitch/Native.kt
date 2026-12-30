@@ -22,6 +22,10 @@ internal object Native {
 
     @JvmStatic external fun localTime(handle: Long): String?
 
+    @JvmStatic external fun camera(handle: Long): String?
+
+    @JvmStatic external fun recordingMode(handle: Long): String?
+
     @JvmStatic external fun offsetState(handle: Long): Int
 
     @JvmStatic external fun isPureVideo(handle: Long): Boolean
@@ -110,7 +114,7 @@ internal object Native {
 
     @JvmStatic external fun defringerApply(handle: Long, frame: ByteArray): ByteArray
 
-    /** One element of the arrays for each file. [start] and [end] are NaN for no value. */
+    /** One element of the arrays for each file, with -1 for no number of frames. [fps], [start] and [end] are NaN for no value. */
     @JvmStatic external fun recordingOpen(
         paths: Array<String>,
         frameCounts: IntArray,
@@ -131,6 +135,46 @@ internal object Native {
 
     /** Null after the last note. */
     @JvmStatic external fun recordingNote(handle: Long, index: Int): String?
+
+    /** The frame rate, then the values for [lensStreams] if the header has them. */
+    @JvmStatic external fun recordingStreams(handle: Long): DoubleArray
+
+    @JvmStatic external fun recordingHighlightsMs(handle: Long): DoubleArray
+
+    /** 4 values for each point, see [gpsPoints]. */
+    @JvmStatic external fun recordingGpsTrack(handle: Long, smooth: Boolean): DoubleArray
+
+    @JvmStatic external fun recordingGpx(handle: Long, smooth: Boolean): String?
+
+    /**
+     * The arguments of each run. Writes the number of frames of each run into [frameCounts], which has one element for each
+     * file. [count], [scaledLensSize] and [threads] are -1 for no value.
+     */
+    @JvmStatic external fun recordingDecoderArgs(
+        handle: Long,
+        first: Int,
+        count: Int,
+        scaledLensSize: Int,
+        tenBits: Boolean,
+        hwaccel: String?,
+        threads: Int,
+        args: Array<String>,
+        frameCounts: IntArray,
+    ): Array<Array<String>>
+
+    /** [count] is -1 for no value. */
+    @JvmStatic external fun recordingEncoderArgs(
+        handle: Long,
+        output: String,
+        width: Int,
+        first: Int,
+        count: Int,
+        tenBits: Boolean,
+        video: Array<String>,
+        soundList: String?,
+    ): Array<String>
+
+    @JvmStatic external fun recordingSoundList(handle: Long): String
 
     /** -1 for a square stream. */
     @JvmStatic external fun recordingBandOffset(handle: Long, lensWidth: Int, lensHeight: Int): Int
@@ -177,6 +221,16 @@ internal object Native {
     @JvmStatic external fun videoSeek(handle: Long, n: Int)
 
     @JvmStatic external fun addSphericalMetadata(input: String, output: String)
+
+    /** The values for [cameraFiles]. */
+    @JvmStatic external fun groupFiles(paths: Array<String>): IntArray
+
+    /** The values for [lensStreams]. */
+    @JvmStatic external fun lensStreams(path: String, secondLens: String?): DoubleArray
+
+    @JvmStatic external fun addPhotoMetadata(jpeg: ByteArray, sourcePath: String): ByteArray
+
+    @JvmStatic external fun viewDirections(yaw: Double, pitch: Double, fov: Double, aspect: Double, columns: Int, rows: Int): FloatArray
 
     /** `Int.MIN_VALUE` for null. */
     @JvmStatic external fun cameraUtcOffsetMinutes(localTime: String, utcUnixSeconds: Long): Int

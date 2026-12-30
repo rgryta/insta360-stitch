@@ -122,6 +122,14 @@ fn size(value: i32, name: &str) -> Result<usize, Failure> {
         .map_err(|_| invalid(format!("{name} must not be negative, it is {value}")))
 }
 
+/// The GPS track for Kotlin: the UTC time (ms), the latitude, the longitude and the altitude of each point.
+fn gps_values(track: &[core::GpsFix]) -> Vec<f64> {
+    track
+        .iter()
+        .flat_map(|p| [p.time_ms() as f64, p.latitude, p.longitude, p.altitude_m])
+        .collect()
+}
+
 /// Converts the Kotlin arguments of a photo stitch: gives the photo and the band `(first_row, rows)`.
 fn photo_band(
     raw: &[u8],
@@ -183,6 +191,14 @@ impl Handle {
         self.stitcher.trailer.local_time.as_deref()
     }
 
+    fn camera(&self) -> Option<&str> {
+        self.stitcher.trailer.camera.as_deref()
+    }
+
+    fn recording_mode(&self) -> Option<&str> {
+        self.stitcher.trailer.recording_mode()
+    }
+
     fn offset_state(&self) -> i32 {
         u64::from(self.stitcher.trailer.offset_state) as i32
     }
@@ -204,13 +220,8 @@ impl Handle {
             .unwrap_or(0)
     }
 
-    /// The GPS track: the UTC time (ms), the latitude, the longitude and the altitude of each point.
     fn gps_track(&self, smooth: bool) -> Vec<f64> {
-        let track = self.stitcher.trailer.gps_track(smooth);
-        track
-            .iter()
-            .flat_map(|p| [p.time_ms() as f64, p.latitude, p.longitude, p.altitude_m])
-            .collect()
+        gps_values(&self.stitcher.trailer.gps_track(smooth))
     }
 
     fn gpx(&self, smooth: bool) -> Result<Option<String>, Failure> {
@@ -358,6 +369,32 @@ fn add_spherical_metadata(input: &str, output: &str) -> Result<(), Failure> {
     )?)
 }
 
+/// Writes `synthetic_video.insv` with the header of a video before it to a new file `name`, and gives its path. The header
+/// has two lens streams of 64 x 64 pixels with 3 frames at 10 fps.
+#[cfg(test)]
+fn video_with_header(name: &str) -> std::path::PathBuf {
+    let make = |kind: &[u8; 4], parts: &[&[u8]]| {
+        let body = parts.concat();
+        [&(8 + body.len() as u32).to_be_bytes(), &kind[..], &body].concat()
+    };
+    let int = |value: u32| value.to_be_bytes();
+    let entry = make(b"hvc1", &[&[0; 24], &int(64 << 16 | 64), &[0; 50]]);
+    let stsd = make(b"stsd", &[&int(0), &int(1), &entry]);
+    let stts = make(b"stts", &[&int(0), &int(1), &int(3), &int(1)]);
+    let minf = make(b"minf", &[&make(b"stbl", &[&stsd, &stts])]);
+    let hdlr = make(b"hdlr", &[&[0; 8], b"vide", &[0; 13]]);
+    let mdhd = make(b"mdhd", &[&[0; 12], &int(10), &[0; 8]]);
+    let trak = make(b"trak", &[&make(b"mdia", &[&mdhd, &hdlr, &minf])]);
+    let video = include_bytes!("../../../../tests/fixtures/synthetic_video.insv");
+    let path = std::env::temp_dir().join(format!("insta360-{}-{name}", std::process::id()));
+    std::fs::write(
+        &path,
+        [&make(b"moov", &[&trak, &trak]), &video[..]].concat(),
+    )
+    .unwrap();
+    path
+}
+
 #[cfg(all(test, unix, not(target_os = "ios")))]
 mod tests {
     use std::io::{Seek, SeekFrom};
@@ -388,13 +425,15 @@ mod tests {
     fn a_recording_reads_an_open_file_and_does_not_open_it_again() {
         use std::os::unix::fs::PermissionsExt;
         let open = |path: &str| {
-            let parts = vec![(path.to_string(), 3, None)];
-            let recording = RecordingHandle::open(parts, 10.0, None, Default::default());
-            recording.ok().expect("cannot open the recording").info
+            // The number of frames and the frame rate come from the header of the file.
+            let parts = vec![(path.to_string(), -1, None)];
+            let recording = RecordingHandle::open(parts, None, None, Default::default());
+            let recording = recording.ok().expect("cannot open the recording");
+            (recording.streams(), recording.info)
         };
-        let path = std::env::temp_dir().join(format!("insta360-fd-{}.insv", std::process::id()));
-        std::fs::copy(FIXTURE.replace("x5.insp", "video.insv"), &path).unwrap();
+        let path = super::video_with_header("fd.insv");
         let info = open(path.to_str().unwrap());
+        assert_eq!((info.0[0], info.1[0]), (10.0, 3));
         let mut file = std::fs::File::open(&path).unwrap();
         file.seek(SeekFrom::Start(100)).unwrap();
         std::fs::set_permissions(&path, PermissionsExt::from_mode(0o000)).unwrap();

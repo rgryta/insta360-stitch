@@ -6,11 +6,15 @@ import kotlin.jvm.JvmOverloads
  * A file of a recording. The camera splits a long recording into more files.
  *
  * @param path the .insv or .lrv file. When each lens has its own file (X3, ONE X2, ONE X): the `_00_` file.
- * @param frameCount the number of frames of the video stream, for example `nb_frames` of ffprobe. For two streams, the
- *   smaller number.
+ * @param frameCount the number of frames of the video stream. For two streams, the smaller number. null is the number from the
+ *   header of the file.
  * @param secondLens the `_10_` file with lens 1, when each lens has its own file.
  */
-data class RecordingPart @JvmOverloads constructor(val path: String, val frameCount: Int, val secondLens: String? = null) {
+data class RecordingPart @JvmOverloads constructor(
+    val path: String,
+    val frameCount: Int? = null,
+    val secondLens: String? = null,
+) {
     /** Android: the open files of the paths. Without a reference, the garbage collector can close them. */
     internal var openFiles: Any? = null
 }
@@ -80,6 +84,12 @@ class VideoStitcherOptions(
  * It holds native memory: close it after use. A [VideoStitcher] does not need it. The values stay after `close()`.
  */
 expect class Recording : AutoCloseable {
+    /** The frame rate of the output. */
+    val fps: Double
+
+    /** The lens streams of the first file. The other files have the same. Null if the header of the file does not have them. */
+    val streams: LensStreams?
+
     /** The number of output frames of the whole recording. */
     val frameCount: Int
 
@@ -106,6 +116,25 @@ expect class Recording : AutoCloseable {
 
     /** What is not as usual with this recording, for the user. */
     val notes: List<String>
+
+    /**
+     * The highlight marks of the user in all the files, in ms of the output from the start of the recording: output frame n
+     * is at n / fps, also when the range starts later. [Insta360File.highlightsMs] gives the time of the recording instead: a
+     * TimeShift or a timelapse is much shorter in the output.
+     */
+    val highlightsMs: List<Double>
+
+    /** The GPS track of all the files, see [Insta360File.gpsTrack]. */
+    fun gpsTrack(smooth: Boolean): List<GpsPoint>
+
+    /** [gpsTrack] with the smooth positions. */
+    fun gpsTrack(): List<GpsPoint>
+
+    /** The GPS track of all the files as the text of a GPX file, see [Insta360File.gpx]. */
+    fun gpx(smooth: Boolean): String?
+
+    /** [gpx] with the smooth positions. */
+    fun gpx(): String?
 
     /**
      * The row at which a lens stream of [lensWidth] x [lensHeight] goes in a square of [lensWidth] x [lensWidth], or
@@ -138,12 +167,14 @@ expect class Recording : AutoCloseable {
 
     companion object {
         /**
-         * Reads the frame times and the motion data of the files. [fps] is the frame rate of the video streams.
+         * Reads the frame times and the motion data of the files. [fps] is the frame rate of the video streams. null is the
+         * frame rate from the header of the first file.
          * @throws IOException if the read fails.
-         * @throws Insta360UnsupportedException if the library cannot stitch the video.
+         * @throws Insta360UnsupportedException if the library cannot stitch the video, or if the header of a file does not
+         *   have a value that is null here.
          * @throws IllegalArgumentException if the files are not parts of one recording, or an option is wrong.
          */
-        suspend fun open(parts: List<RecordingPart>, fps: Double, options: RecordingOptions = RecordingOptions()): Recording
+        suspend fun open(parts: List<RecordingPart>, fps: Double? = null, options: RecordingOptions = RecordingOptions()): Recording
     }
 }
 
@@ -220,7 +251,7 @@ internal fun Int?.orNoValue(name: String): Int {
     return this ?: -1
 }
 
-/** A time for the bridge, where NaN is no value. */
+/** A time or a frame rate for the bridge, where NaN is no value. */
 internal fun Double?.orNoValue(name: String): Double {
     require(this?.isNaN() != true) { "invalid argument: $name is not a number" }
     return this ?: Double.NaN

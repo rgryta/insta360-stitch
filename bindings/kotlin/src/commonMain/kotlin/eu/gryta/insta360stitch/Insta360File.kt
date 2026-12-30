@@ -27,6 +27,15 @@ expect class Insta360File : AutoCloseable {
     /** The time on the camera clock when the camera made the file, as `YYYYMMDDhhmmss`. */
     val localTime: String?
 
+    /** The name of the camera, for example `Insta360 X5`, or null if the file does not have it. */
+    val camera: String?
+
+    /**
+     * The name of the recording mode, as Insta360 Studio has it: for example `VIDEO_NORMAL`, `VIDEO_TIMESHIFT`,
+     * `PHOTO_NORMAL` or `PHOTO_HDR`. Null if the file has no mode, or one that this library does not know.
+     */
+    val recordingMode: String?
+
     /** The state of the lens guard or accessory: 0 = none, 4 = standard guard, 5 = premium guard. */
     val offsetState: Int
 

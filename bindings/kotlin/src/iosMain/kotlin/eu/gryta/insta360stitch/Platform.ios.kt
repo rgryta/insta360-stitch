@@ -27,6 +27,25 @@ actual data class GpsPoint actual constructor(
     actual val altitude: Double,
 )
 
+actual data class CameraFile actual constructor(
+    actual val path: String,
+    actual val secondLens: String?,
+    actual val smallCopy: String?,
+)
+
+actual data class LensStreams actual constructor(
+    actual val size: Int,
+    actual val height: Int,
+    actual val sideBySide: Boolean,
+    actual val rate: Pair<Long, Long>,
+    actual val fps: Double,
+    actual val frameCount: Int,
+    actual val fullRange: Boolean,
+    actual val tenBits: Boolean,
+    actual val startS: Double,
+    actual val smallCopy: Boolean,
+)
+
 actual data class PreviewImage actual constructor(actual val width: Int, actual val height: Int, actual val rgb: ByteArray)
 
 actual data class VideoMaps actual constructor(

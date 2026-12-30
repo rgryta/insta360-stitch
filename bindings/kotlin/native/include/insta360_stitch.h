@@ -47,7 +47,7 @@ typedef struct I360VideoMaps {
     I360Buffer mask;
 } I360VideoMaps;
 
-/* A file of a recording. second_lens is NULL, or the file with lens 1 when each lens has its own file. */
+/* A file of a recording. frame_count is -1 for that of the header of the file. second_lens is NULL, or the file with lens 1 when each lens has its own file. */
 typedef struct I360RecordingPart {
     const char *path;
     int32_t frame_count;
@@ -84,6 +84,8 @@ void i360_free(I360File *file);
 /* These give a string to free with i360_string_free, or NULL. */
 char *i360_unsupported_reason(const I360File *file);
 char *i360_local_time(const I360File *file);
+char *i360_camera(const I360File *file);
+char *i360_recording_mode(const I360File *file);
 int32_t i360_offset_state(const I360File *file);
 /* True for a PUREVIDEO (night) recording: the camera already filters its noise in time. */
 bool i360_is_pure_video(const I360File *file);
@@ -116,6 +118,19 @@ int32_t i360_stitch_bracket(const I360File *file, const uint8_t *const *raws, co
 /* width -1 is the default width (2 * lens_width). */
 int32_t i360_video_maps(const I360File *file, int32_t lens_width, int32_t lens_height, int32_t width,
                         I360VideoMaps *out, char **error);
+/* Groups the files of camera folders by their names. For each file of a group, it writes 4 values to out, which has space
+ * for 4 * count values: the number of the group, then the places in paths of the file, of its second lens and of its small
+ * copy (-1 for none). It writes the number of values to *len. */
+int32_t i360_group_files(const char *const *paths, size_t count, int32_t *out, size_t *len, char **error);
+/* Adds the 360 metadata and the EXIF data of the photo of the camera at source to the JPEG file of a stitched photo. */
+int32_t i360_add_photo_metadata(const uint8_t *jpeg, size_t len, const char *source, I360Buffer *out, char **error);
+/* The directions of a view for i360_live_points, for columns x rows corners: out->data has 3 float values for each one. */
+int32_t i360_view_directions(double yaw, double pitch, double fov, double aspect, int32_t columns, int32_t rows,
+                             I360Buffer *out, char **error);
+/* Reads the lens streams from the header of a video. second_lens is NULL, or the file with lens 1. It writes 11 values to
+ * out: the size, the height, side_by_side, the two numbers of the frame rate, the frames for each second, the number of
+ * frames, full_range, ten_bits, the start (s) and small_copy. */
+int32_t i360_lens_streams(const char *path, const char *second_lens, double *out, char **error);
 int32_t i360_add_spherical_metadata(const char *input, const char *output, char **error);
 bool i360_camera_utc_offset_minutes(const char *local_time, int64_t utc_unix_seconds, int32_t *minutes);
 /* Do not free this string. */
@@ -128,7 +143,8 @@ int32_t i360_defringer_apply(const I360Defringer *filter, uint8_t *frame, size_t
 /* Free a filter one time, after all other calls on it are complete. */
 void i360_defringer_free(I360Defringer *filter);
 
-/* Reads the camera data of a video recording of one or more files. After a failure, *out is NULL. */
+/* Reads the camera data of a video recording of one or more files. fps is NaN for the frame rate of the first file. After a
+ * failure, *out is NULL. */
 int32_t i360_recording_open(const I360RecordingPart *parts, size_t count, double fps,
                             const I360RecordingOptions *options, I360Recording **out, char **error);
 /* Free a recording one time, after all other calls on it are complete. A video stitcher does not need it. */
@@ -137,6 +153,12 @@ void i360_recording_free(I360Recording *recording);
  * number of frames, the first frame and the number of frames of the range, file_times, to_end, the first and the last
  * frame of the Bullet Time cut (-1 for no cut), then the number of frames of each part. */
 size_t i360_recording_info(const I360Recording *recording, int32_t *out, size_t len);
+/* As i360_recording_info: the frame rate, then the values of i360_lens_streams if the header of the first file has them. */
+size_t i360_recording_streams(const I360Recording *recording, double *out, size_t len);
+/* As the functions of a file, for all the files of the recording. The marks are in ms of the output. */
+size_t i360_recording_highlights_ms(const I360Recording *recording, double *out, size_t len);
+size_t i360_recording_gps_track(const I360Recording *recording, bool smooth, double *out, size_t len);
+int32_t i360_recording_gpx(const I360Recording *recording, bool smooth, char **out, char **error);
 /* The message index for the user, to free with i360_string_free, or NULL after the last one. */
 char *i360_recording_note(const I360Recording *recording, int32_t index);
 /* Writes the row of a lens stream in its square, or -1 for a square stream. */

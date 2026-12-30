@@ -120,6 +120,42 @@ class JavaApiTest {
     }
 
     @Test
+    void theFunctionsForFilesAndFfmpeg() throws Exception {
+        String path = TestSupport_jvmAndroidKt.tempFile("VID_1.insv", SyntheticFileKt.syntheticVideo(1_000_000, 3, 2, 2880, 2880));
+        CameraFile file = Insta360Stitch.groupFiles(java.util.List.of(path)).get(0).get(0);
+        assertEquals(path, file.path());
+        assertNull(file.secondLens());
+        assertTrue(LensStreams.class.isRecord() && CameraFile.class.isRecord() && DecoderRun.class.isRecord());
+        LensStreams streams = Insta360Stitch.lensStreams(path);
+        assertEquals(1001, streams.rate().getSecond());
+        assertEquals(streams, Insta360Stitch.lensStreamsAsync(path).get());
+        assertEquals(12, Insta360Stitch.viewDirections(0, 0, 90, 1.5, 2, 2).length);
+        assertThrows(IllegalArgumentException.class, () -> Insta360Stitch.addPhotoMetadata(new byte[3], path));
+        ExecutionException e = assertThrows(ExecutionException.class, () -> Insta360Stitch.addPhotoMetadataAsync(new byte[3], path).get());
+        assertInstanceOf(IllegalArgumentException.class, e.getCause());
+
+        var parts = java.util.List.of(new RecordingPart(path));
+        RecordingOptions range = new RecordingOptions();
+        range.setEnd(0.04);
+        try (Recording recording = Recording.open(parts); Recording cut = Recording.openAsync(parts, null, range).get()) {
+            assertEquals(streams, recording.getStreams());
+            assertEquals(streams.fps(), recording.getFps());
+            assertEquals(2, cut.getCount());
+            DecoderOptions decoder = new DecoderOptions();
+            decoder.setThreads(1);
+            assertEquals(3, recording.decoderArgs().get(0).frameCount());
+            assertTrue(recording.decoderArgs(1, null, decoder).get(0).args().contains("-threads"));
+            assertEquals(2, recording.decoderArgs(0, 2).get(0).frameCount());
+            EncoderOptions encoder = new EncoderOptions();
+            encoder.setVideo(java.util.List.of("-an"));
+            assertTrue(recording.encoderArgs("out.mp4", 5760, encoder).contains("-an"));
+            assertFalse(recording.encoderArgs("out.mp4", 5760).contains("-an"));
+            assertTrue(recording.soundList().startsWith("ffconcat"));
+            assertEquals(recording.soundList(), recording.soundListAsync().get());
+        }
+    }
+
+    @Test
     void denoiserBlockingFuturesAndTryWithResources() throws Exception {
         byte[] frame = new byte[64 * 64 * 3 / 2];
         java.util.Arrays.fill(frame, (byte) 100);

@@ -20,8 +20,8 @@ fn gpu_mode(off: jboolean) -> core::GpuMode {
 }
 
 use crate::{
-    add_spherical_metadata, core, guarded, photo_band, size,
-    video::{live_points, seconds, Part, RecordingHandle, VideoArgs, VideoHandle},
+    add_spherical_metadata, core, gps_values, guarded, photo_band, size,
+    video::{self, live_points, seconds, Part, RecordingHandle, VideoArgs, VideoHandle},
     DefringeHandle, DenoiseHandle, Failure, Handle,
 };
 
@@ -232,6 +232,26 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_localTime<'local>(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_camera<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    file: jlong,
+) -> JString<'local> {
+    env.with_env(|env| optional_string(env, handle(file).camera()))
+        .resolve::<ThrowJava>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_recordingMode<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    file: jlong,
+) -> JString<'local> {
+    env.with_env(|env| optional_string(env, handle(file).recording_mode()))
+        .resolve::<ThrowJava>()
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_eu_gryta_insta360stitch_Native_offsetState<'local>(
     _env: EnvUnowned<'local>,
     _class: JClass<'local>,
@@ -287,6 +307,12 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_isBulletTime<'local>(
 
 fn double_array<'local>(env: &mut Env<'local>, values: &[f64]) -> JniResult<JDoubleArray<'local>> {
     let array = env.new_double_array(values.len())?;
+    array.set_region(env, 0, values)?;
+    Ok(array)
+}
+
+fn float_array<'local>(env: &mut Env<'local>, values: &[f32]) -> JniResult<JFloatArray<'local>> {
+    let array = env.new_float_array(values.len())?;
     array.set_region(env, 0, values)?;
     Ok(array)
 }
@@ -349,9 +375,7 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_denoiseSettings<'loca
 ) -> JFloatArray<'local> {
     env.with_env(|env| -> JniResult<_> {
         let (knee, limit) = guarded(|| handle(file).denoise_settings(lens_size, fps))?;
-        let array = env.new_float_array(2)?;
-        array.set_region(env, 0, &[knee, limit as jfloat])?;
-        Ok(array)
+        float_array(env, &[knee, limit as jfloat])
     })
     .resolve::<ThrowJava>()
 }
@@ -542,6 +566,72 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_addSphericalMetadata<
     env.with_env(|env| -> JniResult<()> {
         let (input, output) = (input.try_to_string(env)?, output.try_to_string(env)?);
         Ok(guarded(|| add_spherical_metadata(&input, &output))?)
+    })
+    .resolve::<ThrowJava>()
+}
+
+/// See `video::group_files`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_groupFiles<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    paths: JObjectArray<'local, JString<'local>>,
+) -> JIntArray<'local> {
+    env.with_env(|env| -> JniResult<_> {
+        let paths = strings(env, &paths)?;
+        let values = guarded(|| Ok(video::group_files(&paths)))?;
+        int_array(env, &values)
+    })
+    .resolve::<ThrowJava>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_addPhotoMetadata<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    jpeg: JByteArray<'local>,
+    source: JString<'local>,
+) -> JByteArray<'local> {
+    env.with_env(|env| -> JniResult<_> {
+        let (jpeg, source) = (env.convert_byte_array(&jpeg)?, source.try_to_string(env)?);
+        let out = guarded(|| video::add_photo_metadata(&jpeg, &source))?;
+        Ok(env.byte_array_from_slice(&out)?)
+    })
+    .resolve::<ThrowJava>()
+}
+
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_viewDirections<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    yaw: jdouble,
+    pitch: jdouble,
+    fov: jdouble,
+    aspect: jdouble,
+    columns: jint,
+    rows: jint,
+) -> JFloatArray<'local> {
+    env.with_env(|env| -> JniResult<_> {
+        let mesh = guarded(|| video::view_directions(yaw, pitch, fov, aspect, columns, rows))?;
+        float_array(env, &mesh)
+    })
+    .resolve::<ThrowJava>()
+}
+
+/// See `video::lens_streams`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_lensStreams<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    path: JString<'local>,
+    second_lens: JString<'local>,
+) -> JDoubleArray<'local> {
+    env.with_env(|env| -> JniResult<_> {
+        let path = path.try_to_string(env)?;
+        let second_lens = string_or_none(env, &second_lens)?;
+        let streams = guarded(|| video::lens_streams(&path, second_lens.as_deref()))?;
+        double_array(env, &streams)
     })
     .resolve::<ThrowJava>()
 }
@@ -774,6 +864,30 @@ fn string_or_none(env: &mut Env, value: &JString) -> JniResult<Option<String>> {
     })
 }
 
+fn strings(env: &mut Env, array: &JObjectArray<JString>) -> JniResult<Vec<String>> {
+    let mut values = Vec::new();
+    for i in 0..array.len(env)? {
+        let value = array.get_element(env, i)?;
+        values.push(value.try_to_string(env)?);
+        // Do not collect the references until the return.
+        env.delete_local_ref(value);
+    }
+    Ok(values)
+}
+
+fn string_array<'local>(
+    env: &mut Env<'local>,
+    values: &[String],
+) -> JniResult<JObjectArray<'local, JString<'local>>> {
+    let array = env.new_object_type_array::<JString>(values.len(), JString::default())?;
+    for (i, value) in values.iter().enumerate() {
+        let value = env.new_string(value)?;
+        array.set_element(env, i, &value)?;
+        env.delete_local_ref(value);
+    }
+    Ok(array)
+}
+
 fn int_array<'local>(env: &mut Env<'local>, values: &[i32]) -> JniResult<JIntArray<'local>> {
     let array = env.new_int_array(values.len())?;
     array.set_region(env, 0, values)?;
@@ -790,7 +904,8 @@ fn optional_bytes<'local>(
     })
 }
 
-/// Reads a recording. The three arrays have one element for each file. `start` and `end` are NaN for no value.
+/// Reads a recording. The three arrays have one element for each file. `fps`, `start` and `end` are NaN for no value, a
+/// number of frames is -1 for no value.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_eu_gryta_insta360stitch_Native_recordingOpen<'local>(
@@ -834,8 +949,8 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_recordingOpen<'local>
             camera_trim,
             bullet_time_view,
         };
-        let recording =
-            guarded(|| RecordingHandle::open(parts, fps, stabilization.as_deref(), options))?;
+        let (fps, stabilization) = (seconds(fps), stabilization.as_deref());
+        let recording = guarded(|| RecordingHandle::open(parts, fps, stabilization, options))?;
         Ok(Box::into_raw(Box::new(recording)) as jlong)
     })
     .resolve::<ThrowJava>()
@@ -872,9 +987,137 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_recordingNote<'local>
     handle: jlong,
     index: jint,
 ) -> JString<'local> {
-    let note = recording(handle).notes.get(index as usize);
+    let note = recording(handle).recording.notes.get(index as usize);
     env.with_env(|env| optional_string(env, note.map(String::as_str)))
         .resolve::<ThrowJava>()
+}
+
+/// See `RecordingHandle::streams`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_recordingStreams<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> JDoubleArray<'local> {
+    env.with_env(|env| double_array(env, &recording(handle).streams()))
+        .resolve::<ThrowJava>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_recordingHighlightsMs<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> JDoubleArray<'local> {
+    env.with_env(|env| double_array(env, &recording(handle).recording.highlights_ms()))
+        .resolve::<ThrowJava>()
+}
+
+/// As `gpsTrack`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_recordingGpsTrack<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    smooth: jboolean,
+) -> JDoubleArray<'local> {
+    let track = || gps_values(&recording(handle).recording.gps_track(smooth));
+    env.with_env(|env| double_array(env, &track()))
+        .resolve::<ThrowJava>()
+}
+
+/// As `gpx`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_recordingGpx<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    smooth: jboolean,
+) -> JString<'local> {
+    env.with_env(|env| {
+        let gpx = guarded(|| Ok(recording(handle).recording.gpx(smooth)?))?;
+        optional_string(env, gpx.as_deref())
+    })
+    .resolve::<ThrowJava>()
+}
+
+/// Gives the arguments of each run of ffmpeg, and writes the number of frames of each run into `frame_counts`, which has
+/// one element for each file. `count`, `scaled_lens_size` and `threads` are -1 for no value.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_recordingDecoderArgs<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    first: jint,
+    count: jint,
+    scaled_lens_size: jint,
+    ten_bits: jboolean,
+    hwaccel: JString<'local>,
+    threads: jint,
+    args: JObjectArray<'local, JString<'local>>,
+    frame_counts: JIntArray<'local>,
+) -> JObjectArray<'local> {
+    env.with_env(|env| -> JniResult<_> {
+        let options = video::DecoderArgs {
+            scaled_lens_size,
+            ten_bits,
+            hwaccel: string_or_none(env, &hwaccel)?,
+            threads,
+            args: strings(env, &args)?,
+        };
+        let (args, counts) = guarded(|| recording(handle).decoder_args(first, count, options))?;
+        frame_counts.set_region(env, 0, &counts)?;
+        let class = jni_str!("[Ljava/lang/String;");
+        let runs = env.new_object_array(args.len() as jsize, class, JObject::null())?;
+        for (i, args) in args.iter().enumerate() {
+            let args = string_array(env, args)?;
+            runs.set_element(env, i, &args)?;
+            env.delete_local_ref(args);
+        }
+        Ok(runs)
+    })
+    .resolve::<ThrowJava>()
+}
+
+/// `count` is -1 for no value.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_recordingEncoderArgs<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    output: JString<'local>,
+    width: jint,
+    first: jint,
+    count: jint,
+    ten_bits: jboolean,
+    video: JObjectArray<'local, JString<'local>>,
+    sound_list: JString<'local>,
+) -> JObjectArray<'local, JString<'local>> {
+    env.with_env(|env| -> JniResult<_> {
+        let (output, video) = (output.try_to_string(env)?, strings(env, &video)?);
+        let sound_list = string_or_none(env, &sound_list)?;
+        let list = sound_list.as_deref();
+        let args = guarded(|| {
+            recording(handle).encoder_args(&output, width, first, count, ten_bits, video, list)
+        })?;
+        string_array(env, &args)
+    })
+    .resolve::<ThrowJava>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_recordingSoundList<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> JString<'local> {
+    env.with_env(|env| -> JniResult<_> {
+        let list = guarded(|| recording(handle).sound_list())?;
+        Ok(env.new_string(list)?)
+    })
+    .resolve::<ThrowJava>()
 }
 
 /// Gives the row of a lens stream in its square, or -1 for a square stream.
@@ -1006,9 +1249,7 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_livePoints<'local>(
         // SAFETY: a pointer from `liveNew` or `liveNewPhoto` that is not freed: Kotlin holds the read lock during this call.
         let live = unsafe { &*(handle as *const core::LiveView) };
         let points = guarded(|| live_points(live, n, &values))?;
-        let array = env.new_float_array(points.len())?;
-        array.set_region(env, 0, &points)?;
-        Ok(array)
+        float_array(env, &points)
     })
     .resolve::<ThrowJava>()
 }
