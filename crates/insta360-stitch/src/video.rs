@@ -22,7 +22,7 @@ use crate::lens::{blend_weight, column_angle, direction, row_angle, LensModel};
 use crate::math::{apply, Mat3, Vec3};
 use crate::samples::{EightBits, Samples, TenBits};
 use crate::seamflow::{Flows, Geometry, SeamFlow, Strips};
-use crate::stitch::MAX_VIDEO_WIDTH;
+use crate::stitch::{check_width, MAX_VIDEO_WIDTH};
 use std::sync::OnceLock;
 
 #[cfg(feature = "parallel")]
@@ -199,11 +199,7 @@ impl FrameStitcher {
             );
         }
         check_lens_size(lens_size)?;
-        if width == 0 || !width.is_multiple_of(4) || width > MAX_VIDEO_WIDTH {
-            return invalid(format!(
-                "the output width must be a multiple of 4 and at most {MAX_VIDEO_WIDTH}, not {width}"
-            ));
-        }
+        check_width(width)?;
         let height = width / 2;
         let step = grid_step(width);
         Ok(FrameStitcher {

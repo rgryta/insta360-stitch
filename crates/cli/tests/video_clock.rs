@@ -749,6 +749,12 @@ fn the_ffmpeg_arguments_of_the_library_give_the_frames_the_sound_and_the_date_of
         assert_eq!(without_list.is_err(), paths.len() > 1);
         options.output = paths[0];
         assert!(recording.encoder_args(&files, 0..count, &options).is_err());
+        (options.output, options.sound_list) = (Path::new("other.mp4"), Some(paths[0]));
+        assert!(recording.encoder_args(&files, 0..count, &options).is_ok());
+        for width in [0, 1022, 16388] {
+            options.width = width;
+            assert!(recording.encoder_args(&files, 0..count, &options).is_err());
+        }
         assert!(recording.decoder_args(&[], 0..count, &decoder).is_err());
     }
     std::fs::remove_dir_all(&dir).unwrap();

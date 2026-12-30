@@ -33,7 +33,7 @@ pub struct DecoderRun {
 /// The options of [`crate::Recording::encoder_args`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct EncoderArgs<'a> {
-    /// The width of the stitched frames. The height is its half.
+    /// The width of the stitched frames: a multiple of 4. The height is its half.
     pub width: usize,
     /// The frames have 10 bits, not 8.
     pub ten_bits: bool,

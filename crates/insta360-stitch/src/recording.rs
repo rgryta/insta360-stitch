@@ -494,6 +494,7 @@ impl Recording {
     ) -> Result<Vec<OsString>> {
         let range = self.ffmpeg_range(files, frames)?;
         let streams = self.streams_of(0)?;
+        crate::stitch::check_width(options.width)?;
         if files.len() > 1 && options.sound_list.is_none() {
             return invalid("a recording of more than one file needs a sound list");
         }
