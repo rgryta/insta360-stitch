@@ -53,6 +53,10 @@ actual class Recording private constructor(value: Long) : AutoCloseable {
         executor: Executor = defaultExecutor,
     ): CompletableFuture<VideoStitcher> = createAsync(executor) { videoStitcherBlocking(lensSize, options) }
 
+    /** See [LiveView]. [lensSize] is the size of the lens streams in the file, [smallCopy] is for an `.lrv`. */
+    fun liveView(lensSize: Int, smallCopy: Boolean = false): LiveView =
+        LiveView(handle.use { Native.liveNew(it, lensSize, smallCopy) })
+
     /** Frees the native memory. It waits for the calls that run. A second `close()` does nothing. */
     actual override fun close() = cleanable.clean()
 
@@ -92,6 +96,20 @@ actual class Recording private constructor(value: Long) : AutoCloseable {
             executor: Executor = defaultExecutor,
         ): CompletableFuture<Recording> = createAsync(executor) { openBlocking(parts, fps, options) }
     }
+}
+
+/** Where the lens pictures show the directions of a view, to draw it without a stitched frame. */
+class LiveView internal constructor(value: Long) : AutoCloseable {
+    private val handle = NativeHandle(value, "live view", Native::liveFree)
+    private val cleanable = cleaner.register(this, handle)
+
+    /**
+     * For frame [n] of the range and each direction (x right, y up, z to the centre of the stitched picture): x and y in
+     * lens 0, x and y in lens 1 (0 to 1 from the top left corner), and the weight of lens 0.
+     */
+    fun points(n: Int, directions: FloatArray): FloatArray = handle.use { Native.livePoints(it, n, directions) }
+
+    override fun close() = cleanable.clean()
 }
 
 /**

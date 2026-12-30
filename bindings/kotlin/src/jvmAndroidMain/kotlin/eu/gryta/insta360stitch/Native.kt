@@ -152,6 +152,13 @@ internal object Native {
 
     @JvmStatic external fun videoFree(handle: Long)
 
+    @JvmStatic external fun liveNew(recording: Long, lensSize: Int, smallCopy: Boolean): Long
+
+    @JvmStatic external fun liveFree(handle: Long)
+
+    /** 3 values for each direction, 5 values for each point. */
+    @JvmStatic external fun livePoints(handle: Long, n: Int, directions: FloatArray): FloatArray
+
     /** The width and the height of an output frame, then the bytes of an input frame and of an output frame. */
     @JvmStatic external fun videoSizes(handle: Long): IntArray
 
