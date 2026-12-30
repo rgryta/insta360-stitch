@@ -253,7 +253,7 @@ stick, and the world up is at the top of the image. The view follows the stick d
 29.97 fps (slow motion), and the video has no audio. The view has no seam flow, because the stick is on the seam. We
 compared two clips (120 fps and 240 fps) with the Studio export: the Y PSNR is 18.5 and 18.6 dB (a rectilinear view
 without smoothing: 15.2 and 14.9 dB). The colour and the brightness of the Studio export are different, thus the
-PSNR stays low. `--width` sets the width of the flat video.
+PSNR stays low. `--width` sets the width of the flat video. This option does not go with `--stabilization`.
 
 If the IMU stream is too short for stabilization, the CLI shows a warning and uses
 `--stabilization off`. If the motion data is damaged or ends before the video, the CLI makes the video and
@@ -496,6 +496,7 @@ focuses the blue light a little differently. Use `--defringe` to remove it. It i
 - The filter fades in when it finds fringes in more than 0.1% of the pixels, and it is fully on at 0.2%. A change from off to on takes 30 frames.
 - On clips that the network did not learn from, 32% to 38% of the fringe stayed (measured against the change of Studio,
   without the blue objects). On one X4 Air clip, it was 74%. Small pieces of blue sky behind a fence can become slightly grey.
+  On one X5 8K clip, the filter took away more blue than Studio did, in 0.4% of the colour samples.
 - It runs on the processor. On a desktop with 12 cores, an 8K frame takes approximately 0.15 s: 60 frames took 20 s with the
   filter and 11 s without it.
 

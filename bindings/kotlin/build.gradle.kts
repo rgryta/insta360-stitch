@@ -101,6 +101,8 @@ kotlin {
         namespace = "eu.gryta.insta360stitch"
         compileSdk = 37
         minSdk = 36
+        // Else an app needs our compileSdk. The library uses nothing that is newer than its minSdk.
+        aarMetadata { minCompileSdk = 36 }
         compilerOptions {
             jvmTarget.set(JvmTarget.JVM_21)
         }

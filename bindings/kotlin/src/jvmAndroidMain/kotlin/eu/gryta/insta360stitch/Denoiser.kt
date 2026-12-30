@@ -37,7 +37,7 @@ data class DenoiseSettings(val knee: Float, val limit: Int)
  * @param gpu the use of the GPU ([GpuMode]); the default is [GpuMode.AUTO].
  * @param tenBits a sample has 10 bits in two bytes, the low byte first (`yuv420p10le`); the default is 8 bits.
  * @throws IllegalArgumentException if the size, the strength or the setting is wrong. `push` and `finish` throw
- *   [IOException] if the GPU stops during the filter.
+ *   [IOException] if the GPU stops during the filter. Then close this object and make a new one.
  */
 class Denoiser @JvmOverloads constructor(
     val width: Int,

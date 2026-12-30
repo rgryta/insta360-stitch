@@ -117,7 +117,8 @@ expect class Recording : AutoCloseable {
     /**
      * Makes a stitcher for the frames of the range. [lensSize] is the size of the lens streams in the file. The start
      * of the GPU can take seconds.
-     * @throws IllegalArgumentException if a size or an option is wrong.
+     * @throws IllegalArgumentException if an option is wrong.
+     * @throws Insta360UnsupportedException if the file has no lens data for this [lensSize].
      * @throws IOException if the file of the seam model cannot be read.
      */
     suspend fun videoStitcher(lensSize: Int, options: VideoStitcherOptions = VideoStitcherOptions()): VideoStitcher
