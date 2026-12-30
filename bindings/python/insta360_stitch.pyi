@@ -1,6 +1,8 @@
-from collections.abc import Sequence
+from array import array
+from collections.abc import Callable, Sequence
 from os import PathLike
-from typing import Literal
+from pathlib import Path
+from typing import Literal, TypeAlias
 
 from typing_extensions import Buffer
 
@@ -41,6 +43,13 @@ class Insta360File:
     @property
     def local_time(self) -> str | None:
         """The time on the camera clock when the camera made the file, as ``YYYYMMDDhhmmss``."""
+    @property
+    def camera(self) -> str | None:
+        """The name of the camera, for example ``Insta360 X5``, or ``None`` if the file does not have it."""
+    @property
+    def recording_mode(self) -> str | None:
+        """The name of the recording mode, as Insta360 Studio has it: for example ``VIDEO_NORMAL``, ``VIDEO_TIMESHIFT``,
+        ``PHOTO_NORMAL`` or ``PHOTO_HDR``. ``None`` if the file has no mode, or one that this library does not know."""
     @property
     def offset_state(self) -> int:
         """The state of the lens guard or accessory: 0 = none, 4 = standard guard, 5 = premium guard."""
@@ -124,6 +133,22 @@ class Insta360File:
         self, raw: Buffer, width: int, height: int, first_row: int, rows: int, channels: int = 3
     ) -> bytes:
         """The async form of ``stitch_photo_band``."""
+    def stitch_photo_bands(
+        self,
+        raw: Buffer,
+        width: int,
+        height: int,
+        rows_per_band: int,
+        handler: Callable[[int, bytes], object],
+        channels: int = 3,
+    ) -> None:
+        """Stitches the full photo and gives it to ``handler(first_row, band)`` in bands of ``rows_per_band`` rows.
+
+        The bands come in order from the top, and the last one can have fewer rows. Thus only one band is in memory, not
+        the full output. The GPU stitches the photo as in ``stitch_photo``. An error in ``handler`` stops the stitch, and
+        this function raises it. ``handler`` runs on the thread of the call. The stitch between two bands releases the
+        GIL. The arguments ``raw``, ``width``, ``height`` and ``channels`` are the same as for ``stitch_photo``.
+        """
     def stitch_bracket(self, raws: Sequence[Buffer], width: int, height: int) -> bytes:
         """Merges the photos of an HDR bracket (3 or more exposures) and stitches the result, as Insta360 Studio.
 
@@ -159,6 +184,87 @@ class Insta360File:
 async def add_spherical_metadata_async(input: str | PathLike[str], output: str | PathLike[str]) -> None:
     """The async form of ``add_spherical_metadata``. The event loop does not wait while the file is copied."""
 
+class CameraFile:
+    """A file of a recording or a shot, from ``group_files``."""
+
+    @property
+    def path(self) -> Path:
+        """The file with the camera data. Open this one."""
+    @property
+    def second_lens(self) -> Path | None:
+        """The file with lens 1, when each lens has its own file (X3, ONE X2, ONE X)."""
+    @property
+    def small_copy(self) -> Path | None:
+        """The small copy that the camera writes next to a video."""
+
+def group_files(paths: Sequence[str | PathLike[str]]) -> list[list[CameraFile]]:
+    """Groups the files of camera folders by their names, without a look into the files.
+
+    Each group is one recording or one shot. A long video has more than one file, in the order of the recording. The photos
+    of an HDR bracket or a burst have one group too: ``Insta360File.recording_mode`` tells which it is. Files with another
+    extension than .insv, .insp and .lrv are not in the result. A file that does not belong to another one is a group of
+    one file, also a file with a name that is not from the camera. The groups are in the order of their names.
+
+    For a video, give a group to ``Recording``: ``Recording([(f.path, None, f.second_lens) for f in group])``.
+    """
+
+class LensStreams:
+    """The lens streams of a video of the camera, from the header of its file. See ``lens_streams``."""
+
+    @property
+    def size(self) -> int:
+        """The width of the picture of one lens in the file."""
+    @property
+    def height(self) -> int:
+        """The height of the picture of one lens: less than ``size`` for a Bullet Time clip (see
+        ``Recording.band_offset``)."""
+    @property
+    def side_by_side(self) -> bool:
+        """Is ``True`` if one stream has the two lenses side by side, lens 0 on the left: a small copy, or a recording of
+        the ONE X with 50 frames/s. Else each lens has its own stream."""
+    @property
+    def rate(self) -> tuple[int, int]:
+        """The frame rate as a fraction, for example 30000 and 1001. A slow-motion clip has that of the camera."""
+    @property
+    def fps(self) -> float:
+        """The frame rate as a number."""
+    @property
+    def frame_count(self) -> int:
+        """The number of frames that the two lenses have."""
+    @property
+    def full_range(self) -> bool:
+        """Is ``True`` if the values go from 0 to 255. Else they go from 16 to 235: change them before the stitch."""
+    @property
+    def ten_bits(self) -> bool:
+        """Is ``True`` if the samples have 10 bits, not 8."""
+    @property
+    def start_s(self) -> float:
+        """The time (s) of the first picture. It is 0 for a file of the camera, but a program that cut the file can leave a
+        time with only sound before it."""
+    @property
+    def small_copy(self) -> bool:
+        """Is ``True`` if the lens pictures are those of a small copy (.lrv)."""
+
+def lens_streams(path: str | PathLike[str], second_lens: str | PathLike[str] | None = None) -> LensStreams:
+    """Reads the size, the frame rate and the number of frames of the lens streams from the header of a video file.
+
+    ``second_lens`` is the file with lens 1, when each lens has its own file. It raises ``UnsupportedError`` for a file
+    without the video of a 360 camera. This function releases the GIL.
+    """
+
+class DecoderRun:
+    """One run of ffmpeg, which writes frames for the stitcher to its standard output. From ``Recording.decoder_args``."""
+
+    @property
+    def args(self) -> list[str]:
+        """The arguments of ffmpeg, without the name of the program."""
+    @property
+    def frame_count(self) -> int:
+        """The number of frames that it gives. A damaged file can give fewer."""
+
+_Path: TypeAlias = str | PathLike[str]
+_Part: TypeAlias = _Path | tuple[_Path, int | None] | tuple[_Path, int | None, _Path | None]
+
 class Recording:
     """The camera data of a video recording of one or more files.
 
@@ -168,8 +274,8 @@ class Recording:
 
     def __init__(
         self,
-        parts: Sequence[tuple[str | PathLike[str], int] | tuple[str | PathLike[str], int, str | PathLike[str]]],
-        fps: float,
+        parts: Sequence[_Part],
+        fps: float | None = None,
         *,
         stabilization: Literal["lock", "follow", "off"] | None = None,
         rolling_shutter: bool = True,
@@ -180,9 +286,10 @@ class Recording:
     ) -> None:
         """Reads the frame times and the motion data of the files. Releases the GIL.
 
-        ``parts`` has the path and the number of video frames of each file: the camera splits a long recording into more
-        files. When each lens has its own file (X3, ONE X2, ONE X), give the ``_00_`` file, the number of frames and the
-        ``_10_`` file. ``fps`` is the frame rate of the video streams.
+        ``parts`` has the path of each file, or its path and its number of video frames: the camera splits a long recording
+        into more files. When each lens has its own file (X3, ONE X2, ONE X), give the ``_00_`` file, the number of frames
+        and the ``_10_`` file. ``fps`` is the frame rate of the video streams. Without a number of frames or a frame rate
+        (``None``), they come from the header of the file.
 
         ``stabilization``: ``"lock"`` is a level horizon and a fixed view direction, ``"follow"`` is a level horizon and a
         view that turns with the camera, and with ``"off"`` the video turns and tilts with the camera. The default is
@@ -196,8 +303,8 @@ class Recording:
         """
     @staticmethod
     async def open_async(
-        parts: Sequence[tuple[str | PathLike[str], int] | tuple[str | PathLike[str], int, str | PathLike[str]]],
-        fps: float,
+        parts: Sequence[_Part],
+        fps: float | None = None,
         *,
         stabilization: Literal["lock", "follow", "off"] | None = None,
         rolling_shutter: bool = True,
@@ -207,6 +314,13 @@ class Recording:
         bullet_time_view: bool = False,
     ) -> Recording:
         """The async form of the constructor. The event loop does not wait while the files are read."""
+    @property
+    def fps(self) -> float:
+        """The frame rate of the output."""
+    @property
+    def streams(self) -> LensStreams | None:
+        """The lens streams of the first file. The other files have the same. ``None`` if the header of the file does not
+        have them."""
     @property
     def frame_count(self) -> int:
         """The number of output frames of the whole recording."""
@@ -234,6 +348,69 @@ class Recording:
     @property
     def notes(self) -> list[str]:
         """What is not as usual with this recording, for the user."""
+    @property
+    def highlights_ms(self) -> list[float]:
+        """The highlight marks of the user in all the files, in ms of the output from the start of the recording.
+
+        Output frame n is at n / fps, also when the range starts later. ``Insta360File.highlights_ms`` gives the time of the
+        recording instead: a TimeShift or a timelapse is much shorter in the output.
+        """
+    def gps_track(self, smooth: bool = True) -> list[tuple[int, float, float, float]]:
+        """The GPS track of all the files, see ``Insta360File.gps_track``."""
+    def gpx(self, smooth: bool = True) -> str | None:
+        """The GPS track of all the files as the text of a GPX file, see ``Insta360File.gpx``."""
+    def decoder_args(
+        self,
+        first: int = 0,
+        count: int | None = None,
+        *,
+        scaled_lens_size: int | None = None,
+        ten_bits: bool = False,
+        hwaccel: str | None = None,
+        threads: int | None = None,
+        args: Sequence[str] = (),
+    ) -> list[DecoderRun]:
+        """The arguments of ffmpeg (5.1 or later) that give frames of the range to the stitcher. Releases the GIL.
+
+        ``first`` and ``count`` count from the start of the range. Without ``count``, the frames go to the end of the range.
+        A recording of more than one file needs one run after the other. The frames of each run come from its standard
+        output, for ``VideoStitcher.push``. The library does not start ffmpeg.
+
+        ``scaled_lens_size``: ffmpeg makes the lens pictures smaller. Give the same value to ``VideoStitcher``, also for
+        ``ten_bits`` (the frames have 10 bits, not 8). ``hwaccel`` is the value of ``-hwaccel``. ``threads`` is the number
+        of threads for each lens stream (without it, ffmpeg decides). ``args`` has more input options.
+
+        It raises ``ValueError`` for frames that are not in the range and for a path that is not Unicode, and
+        ``UnsupportedError`` if the header of a file does not have the lens streams.
+        """
+    def encoder_args(
+        self,
+        output: str | PathLike[str],
+        width: int,
+        *,
+        first: int = 0,
+        count: int | None = None,
+        ten_bits: bool = False,
+        video: Sequence[str] = (),
+        sound_list: str | PathLike[str] | None = None,
+    ) -> list[str]:
+        """The arguments of ffmpeg (5.1 or later) that make the MP4 file ``output`` from the stitched frames on its standard
+        input. Releases the GIL.
+
+        The video gets the sound, the date and the colour tags of the recording. For the 360 degree metadata, call
+        ``add_spherical_metadata`` after it. ``width`` is the width of the stitched frames: the height is its half.
+        ``first``, ``count`` and the errors are as in ``decoder_args``. ``ten_bits``: the frames have 10 bits, not 8.
+
+        ``video`` has the options of the video codec, for example ``["-c:v", "libx264", "-crf", "20"]``. More output options
+        are possible here, for example ``-an`` for a video without sound. If there are none, the codec is libx264, or
+        libx265 for 10 bits. HEVC gets ``-tag:v hvc1`` before them. ``sound_list`` is the path of a file with the text of
+        the method ``sound_list``: a recording of more than one file needs it.
+        """
+    def sound_list(self) -> str:
+        """The text of the file for the option ``sound_list`` of ``encoder_args``: it joins the sound of the files.
+
+        It has the full paths of the files. Write it as UTF-8. Releases the GIL.
+        """
     def band_offset(self, lens_width: int, lens_height: int) -> int | None:
         """The row at which a lens stream goes in a square of its width, or ``None`` for a square stream.
 
@@ -258,14 +435,26 @@ class LiveView:
     def points(self, n: int, directions: Buffer) -> bytes:
         """The lens positions of frame ``n`` of the range (0 for a photo) for the directions of a view. Releases the GIL.
 
-        ``directions`` has ``float32`` values (a NumPy array or an ``array("f")``), 3 for each direction, of any length: x
-        (right), y (up) and z (to the centre of the stitched picture). The result has 5 ``float32`` values for each one: x
-        and y in the picture of lens 0, x and y in that of lens 1 (0 to 1, from the top left corner of the lens picture),
-        and the weight of lens 0 (0 to 1). When a weight is 0, the position in that lens has no meaning.
+        ``directions`` has ``float32`` values (from ``view_directions``, a NumPy array or an ``array("f")``), 3 for each
+        direction, of any length: x (right), y (up) and z (to the centre of the stitched picture). The result has 5
+        ``float32`` values for each one: x and y in the picture of lens 0, x and y in that of lens 1 (0 to 1, from the top
+        left corner of the lens picture), and the weight of lens 0 (0 to 1). When a weight is 0, the position in that lens
+        has no meaning.
         The streams of a Bullet Time clip show only the lower half of each lens. Above it, y is less than 0: draw black.
 
         Between two corners of a mesh, a linear interpolation is sufficient when they are not more than 1 degree apart.
         """
+
+def view_directions(yaw: float, pitch: float, fov: float, aspect: float, columns: int, rows: int) -> array[float]:
+    """The directions of a view for ``LiveView.points``, as an ``array("f")``. Releases the GIL.
+
+    They are a mesh of ``columns`` x ``rows`` corners over the screen, row by row from the top left corner. The corners at
+    the edges are on the edges of the screen. All angles are in degrees.
+
+    ``yaw`` turns the view to the right and ``pitch`` turns it up. With 0 and 0, it looks to the centre of the stitched
+    picture. ``fov`` is the field of view of the longer side of the screen (more than 0 and less than 180), and ``aspect``
+    is its width divided by its height.
+    """
 
 class VideoStitcher:
     """Stitches the frames of a video.
@@ -357,6 +546,14 @@ def add_spherical_metadata(input: str | PathLike[str], output: str | PathLike[st
     The function writes a temporary file next to ``output`` and renames it. Thus, after an error, ``output`` did not change.
     It raises ``UnsupportedError`` for a fragmented MP4 file, and for a file a little smaller than 4 GB with 32-bit data
     offsets. This function releases the GIL.
+    """
+
+def add_photo_metadata(jpeg: Buffer, source_path: str | PathLike[str]) -> bytes:
+    """Adds the metadata to the JPEG file ``jpeg`` of a stitched photo, without a new encode.
+
+    It adds the packet that makes other programs show the photo in 360 degrees, and the EXIF data (the time and the GPS
+    position) of the photo of the camera at ``source_path``. It replaces an XMP packet and EXIF data that the file has. The
+    photo must be two times as wide as high, else it raises ``ValueError``. This function releases the GIL.
     """
 
 def camera_utc_offset_minutes(local_time: str, utc_unix_seconds: int) -> int | None:
