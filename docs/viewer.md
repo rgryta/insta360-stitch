@@ -48,8 +48,12 @@ If the computer is too slow for the picture, the sound has gaps.
 - **When you stop**, the viewer stitches the frame of the recording with the seam correction and the colour fusion. It
   does not remove the noise.
 - **During the play**, the picture comes from the small copy. **Full quality** plays the recording itself, with a width
-  of 3840 pixels and without the seam correction. If the computer is too slow for this, the viewer does not show all
-  the frames, and the time stays correct.
+  of 3840 pixels. If the computer is too slow for this, the viewer does not show all the frames, and the time stays
+  correct.
+
+During a drag and a play, the GPU draws the view directly from the two lens pictures (see
+[Live view](library.md#live-view)), without the seam correction and the colour fusion. An object near the camera can then be
+double at the seam until you stop.
 
 The camera does not write a small copy in all modes. If you copy only the `.insv` file to the computer, the viewer uses
 the recording for all these pictures.
