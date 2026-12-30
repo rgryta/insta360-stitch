@@ -170,7 +170,7 @@ impl Source {
             keys: keys_of(&parts, fps).unwrap_or_default(),
             parts,
             stitcher: recording.stitcher,
-            rotations: recording.rotations.into(),
+            rotations: recording.rotations,
             first: recording.first,
             fps,
         };

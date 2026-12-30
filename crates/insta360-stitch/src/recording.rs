@@ -22,6 +22,7 @@ use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::Path;
+use std::sync::Arc;
 
 /// A file of a recording. The camera splits a long recording into more files.
 pub struct RecordingPart<R> {
@@ -144,7 +145,7 @@ pub struct Recording {
     /// The first frame of the range.
     pub first: usize,
     /// The rotation of each frame of the range: entry i is for output frame `first` + i.
-    pub rotations: Vec<FrameRotation>,
+    pub rotations: Arc<[FrameRotation]>,
     /// The first and the last frame of a Bullet Time cut.
     pub bullet_time_cut: Option<(usize, usize)>,
     /// The range goes to the end of the recording, and no option or cut asked for its end.
@@ -430,7 +431,7 @@ impl Recording {
             part_gaps,
             file_times,
             first,
-            rotations,
+            rotations: rotations.into(),
             bullet_time_cut: cut,
             to_end: end.is_none(),
             part_streams: parts.iter().map(|part| part.streams.clone()).collect(),
