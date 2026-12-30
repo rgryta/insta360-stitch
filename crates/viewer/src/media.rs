@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use insta360_stitch::{
     band_offset, next_part_of, stitch_photo, video_key_samples, video_sample_times, FrameOptions,
-    FrameRotation, Image, RecordingOptions, Stitcher, VideoStitcher, VideoStitcherOptions,
+    FrameRotation, Image, LiveView, RecordingOptions, Stitcher, VideoStitcher,
+    VideoStitcherOptions,
 };
 
 use crate::input::*;
@@ -17,13 +18,37 @@ use crate::Result;
 /// The largest difference (s) between the ends of a recording and of its small copy.
 pub const LENGTH_TOLERANCE: f64 = 0.5;
 
-/// A stitched panorama.
+/// A stitched panorama, or two lens pictures.
 pub struct Picture {
     pub width: usize,
     pub height: usize,
     /// The data is the planes Y, U and V with half the size for the colours (full range). Else it is RGBA.
     pub yuv: bool,
+    /// The picture is not stitched: the two lens pictures, lens 0 on top. The window draws them with these positions.
+    pub live: Option<Live>,
     pub data: Vec<u8>,
+}
+
+/// Where the lens pictures of a frame show the directions of a view.
+#[derive(Clone)]
+pub struct Live {
+    pub view: Arc<LiveView>,
+    pub n: usize,
+    /// The height of the lens streams as a part of their width. The decoder puts them at the lower end of a square.
+    pub band: f32,
+}
+
+impl Live {
+    /// As [`LiveView::points`], for the pictures from the decoder.
+    pub fn points(&self, directions: &[f32]) -> insta360_stitch::Result<Vec<f32>> {
+        let mut points = self.view.points(self.n, directions)?;
+        for point in points.as_chunks_mut::<5>().0 {
+            for y in [1, 3] {
+                point[y] = 1.0 - (1.0 - point[y]) * self.band;
+            }
+        }
+        Ok(points)
+    }
 }
 
 /// Tells if the name is that of a photo. All other files are videos.
@@ -69,6 +94,7 @@ fn rgba(rgb: &[u8], width: usize, height: usize, step: usize) -> Picture {
         width: small,
         height: rows,
         yuv: false,
+        live: None,
         data,
     }
 }
@@ -120,13 +146,13 @@ impl Video {
             end,
             fps: source.fps,
             notes,
-            small: small.map(|small| {
+            small: small.and_then(|small| {
                 let width = 2 * small.parts[0].probe.lens_size;
-                Track::new(Rc::new(small), width, false)
+                Track::new(Rc::new(small), width, true).ok()
             }),
             // 4K is sufficient for the play, and the pixels of 8K would cost 4 times the work.
-            play: Track::new(source.clone(), lenses.min(3840), false),
-            sharp: Track::new(source, lenses, true),
+            play: Track::new(source.clone(), lenses.min(3840), true)?,
+            sharp: Track::new(source, lenses, false)?,
         })
     }
 }
@@ -207,11 +233,13 @@ pub fn keys_of(parts: &[Part], fps: f64) -> Option<Vec<usize>> {
     Some(keys)
 }
 
-/// One way to show a video: a source, an output size, and the parts of the stitch.
+/// One way to show a video: a source, and the size of the pictures.
 pub struct Track {
     source: Rc<Source>,
+    /// The width of a stitched picture. The lens pictures have at most half of it.
     width: usize,
-    seam_flow: bool,
+    /// The window draws the lens pictures without a stitch. The seam flow and the colour fusion are then not in the picture.
+    live: Option<Arc<LiveView>>,
     /// The value of `-hwaccel` for ffmpeg.
     pub hwaccel: Option<&'static str>,
     /// It starts with the first picture: it can use much memory of the GPU.
@@ -228,19 +256,24 @@ pub struct Decode {
 }
 
 impl Track {
-    fn new(source: Rc<Source>, width: usize, seam_flow: bool) -> Self {
+    fn new(source: Rc<Source>, width: usize, live: bool) -> Result<Self> {
+        let probe = &source.parts[0].probe;
         // The start of a hardware decoder takes longer than the decode of a small copy (measured: 0.4 s, not 0.16 s).
-        let hwaccel = match source.parts[0].probe.is_small_copy() {
+        let hwaccel = match probe.is_small_copy() {
             true => None,
             false => Some("auto"),
         };
-        Track {
+        let view = || {
+            let (stitcher, rotations) = (&source.stitcher, source.rotations.clone());
+            LiveView::video(stitcher, rotations, probe.lens_size, probe.is_small_copy())
+        };
+        Ok(Track {
+            live: live.then(view).transpose()?.map(Arc::new),
             source,
             width,
-            seam_flow,
             hwaccel,
             stitcher: None,
-        }
+        })
     }
 
     /// The frame that shows at `time`.
@@ -269,11 +302,8 @@ impl Track {
             };
             let stitcher = &self.source.stitcher;
             let frames = stitcher.frame_stitcher_with(probe.lens_size, &options)?;
-            let options = VideoStitcherOptions {
-                seam_flow: self.seam_flow,
-                ..Default::default()
-            };
             let rotations = self.source.rotations.clone();
+            let options = VideoStitcherOptions::default();
             self.stitcher = Some(VideoStitcher::new(frames, rotations, &options));
         }
         Ok(self.stitcher.as_mut().expect("it is there now"))
@@ -344,7 +374,6 @@ impl Track {
         hwaccel: Option<&str>,
         args: &[String],
     ) -> Result<Decode> {
-        let frame_bytes = self.stitcher()?.frames().input_frame_bytes();
         let source = &self.source;
         let options = DecoderOptions {
             ffmpeg: "ffmpeg",
@@ -366,18 +395,34 @@ impl Track {
         Ok(Decode {
             commands,
             first,
-            frame_bytes,
+            // Two lens pictures, and the colours with half the size.
+            frame_bytes: 3 * lens * lens,
         })
     }
 
-    /// Stitches frame `n`.
-    pub fn stitch(&mut self, n: usize, frame: &[u8]) -> Result<Picture> {
+    /// Makes the picture of frame `n`.
+    pub fn picture(&mut self, n: usize, frame: Vec<u8>) -> Result<Picture> {
+        if let Some(view) = &self.live {
+            let (probe, lens) = (&self.source.parts[0].probe, self.lens_size());
+            return Ok(Picture {
+                width: lens,
+                height: 2 * lens,
+                yuv: true,
+                live: Some(Live {
+                    view: view.clone(),
+                    n,
+                    band: probe.lens_height as f32 / probe.lens_size as f32,
+                }),
+                data: frame,
+            });
+        }
         let video = self.stitcher()?;
-        let data = video.frame(n, frame)?;
+        let data = video.frame(n, &frame)?;
         Ok(Picture {
             width: video.frames().width(),
             height: video.frames().height(),
             yuv: true,
+            live: None,
             data,
         })
     }
