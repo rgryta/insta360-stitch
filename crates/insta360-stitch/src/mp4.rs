@@ -537,7 +537,7 @@ fn time_scale(header: &[u8]) -> Option<u32> {
 
 /// The entries of the body of `stts`: a number of samples, and the ticks of each one.
 fn time_steps(stts: &[u8]) -> impl Iterator<Item = (u32, u32)> + '_ {
-    let entries = stts.get(8..).unwrap_or_default().chunks_exact(8);
+    let entries = stts.get(8..).unwrap_or_default().as_chunks::<8>().0.iter();
     entries.filter_map(|entry| Some((u32_at(entry, 0)?, u32_at(entry, 4)?)))
 }
 
