@@ -563,8 +563,8 @@ impl Recording {
         let Some(streams) = &self.part_streams[part] else {
             return unsupported("the header of a file does not have the lens streams");
         };
-        // The caller can round it, for example to 29.97.
-        if (streams.fps() / self.fps - 1.0).abs() > 1e-4 {
+        // The caller can round it, for example to 29.97, but the pictures must stay those of the rotations to the end.
+        if (streams.fps() / self.fps - 1.0).abs() * self.frame_count as f64 > 0.5 {
             return invalid(format!(
                 "the recording has {} frames/s, but its files have {}",
                 self.fps,

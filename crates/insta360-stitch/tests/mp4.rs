@@ -1,6 +1,6 @@
 use insta360_stitch::{
-    check_different_files, video_key_samples, video_sample_times, write_spherical_mp4,
-    write_spherical_mp4_file, Error,
+    check_different_files, lens_streams, video_key_samples, video_sample_times,
+    write_spherical_mp4, write_spherical_mp4_file, Error,
 };
 use std::io::Cursor;
 
@@ -452,5 +452,78 @@ fn gives_the_key_frames_of_a_video_track() {
     short[count + 3] = 200;
     for wrong in [file(&[0]), file(&[61, 1]), short] {
         assert!(matches!(keys(wrong, 0), Err(Error::Unsupported(_))));
+    }
+}
+
+#[test]
+fn a_header_with_many_tracks_does_not_block_the_library() {
+    let empty = make_box(b"trak", &[]).repeat(30_000);
+    let mvhd = full_box(b"mvhd", &[0; 96]);
+    let edits = make_box(b"edts", &[]);
+    let tracks = make_box(b"trak", &edits).repeat(20_000);
+    let file = small_copy(30000, &[(9, 1001)]);
+    let video = file.windows(4).rposition(|w| w == b"trak").unwrap() - 4;
+    let video = &file[video..];
+    for tracks in [empty, tracks, video.repeat(4000)] {
+        let moov = make_box(b"moov", &[mvhd.clone(), tracks].concat());
+        let file = [make_box(b"ftyp", b"isom"), moov].concat();
+        let start = std::time::Instant::now();
+        let _ = lens_streams(&mut Cursor::new(&file), None);
+        assert!(start.elapsed().as_secs() < 3, "{:?}", start.elapsed());
+    }
+}
+
+/// `timed_mp4` with a picture of two lenses.
+fn small_copy(scale: u32, steps: &[(u32, u32)]) -> Vec<u8> {
+    let mut file = timed_mp4(0, scale, steps);
+    let entry = file.windows(4).position(|w| w == b"hvc1").unwrap();
+    file[entry + 28..entry + 32].copy_from_slice(&[4, 0, 2, 0]);
+    file
+}
+
+#[test]
+fn a_coarse_clock_gives_the_real_frame_rate() {
+    // The times of the frames, in whole ticks of the clock.
+    let steps = |clock: f64, rate: f64, frames: usize| -> Vec<(u32, u32)> {
+        let time = |n: usize| (n as f64 * clock / rate).round() as u32;
+        (0..frames).map(|n| (1, time(n + 1) - time(n))).collect()
+    };
+    let ntsc = 30000.0 / 1001.0;
+    for (scale, steps, rate) in [
+        (30000, vec![(300, 1001)], [30000, 1001]),
+        (1000, steps(1000.0, 30.0, 60), [30, 1]),
+        (1000, steps(1000.0, 30.0, 9), [30, 1]),
+        (1000, steps(1000.0, ntsc, 300), [30000, 1001]),
+        (600, steps(600.0, ntsc, 300), [30000, 1001]),
+        (1000, steps(1000.0, 24.0, 200), [24, 1]),
+        (1000, steps(1000.0, 240.0, 200), [240, 1]),
+        // A copy through an MKV file: the times are whole ms, in a finer clock.
+        (
+            16000,
+            (steps(1000.0, ntsc, 300).iter())
+                .map(|&(n, step)| (n, step * 16))
+                .collect(),
+            [30000, 1001],
+        ),
+        // A missing frame, and a short last step.
+        (
+            1000,
+            [
+                steps(1000.0, 30.0, 60),
+                vec![(1, 67)],
+                steps(1000.0, 30.0, 59),
+                vec![(1, 3)],
+            ]
+            .concat(),
+            [30, 1],
+        ),
+        // Not a standard rate: the step between most of the frames.
+        (1000, vec![(100, 71), (50, 72)], [1000, 71]),
+        // The clock of a camera is exact.
+        (30000, vec![(200, 1001), (1, 1002)], [30000, 1001]),
+        (1000, vec![(100, 40)], [25, 1]),
+    ] {
+        let streams = lens_streams(&mut Cursor::new(small_copy(scale, &steps)), None).unwrap();
+        assert_eq!(streams.rate, rate, "{scale} {:?}", &steps[..1]);
     }
 }

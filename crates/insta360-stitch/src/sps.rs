@@ -180,12 +180,12 @@ fn avc(bits: &mut Bits) -> Option<Samples> {
 
 /// A scaling list of H.264 ends at the first value 0.
 fn scaling_list(bits: &mut Bits, size: usize) -> Option<()> {
-    let mut last = 8;
+    let mut last = 8i32;
     for _ in 0..size {
         let code = bits.golomb()?;
         // se(v): 1, -1, 2, -2 ...
         let change = (code.div_ceil(2) as i32) * if code % 2 == 1 { 1 } else { -1 };
-        last = (last + change).rem_euclid(256);
+        last = last.wrapping_add(change).rem_euclid(256);
         if last == 0 {
             break;
         }
@@ -260,4 +260,28 @@ fn hevc(bits: &mut Bits) -> Option<Samples> {
         ten_bits: depth == 2,
         colour,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_damaged_scaling_list_does_not_stop_the_program() {
+        // Exp-Golomb codes: the value 1, then 2^32 - 3, which is the change i32::MAX.
+        let code = |bits: &mut String, value: u64| {
+            let digits = format!("{:b}", value + 1);
+            bits.push_str(&"0".repeat(digits.len() - 1));
+            bits.push_str(&digits);
+        };
+        let mut text = String::new();
+        code(&mut text, 1);
+        code(&mut text, (1 << 32) - 3);
+        text.push_str(&"1".repeat(40));
+        let bytes: Vec<u8> = (text.as_bytes().chunks(8))
+            .map(|byte| (byte.iter()).fold(0, |all, bit| all << 1 | (bit - b'0')))
+            .collect();
+        let mut bits = Bits { data: bytes, at: 0 };
+        assert!(scaling_list(&mut bits, 16).is_some());
+    }
 }

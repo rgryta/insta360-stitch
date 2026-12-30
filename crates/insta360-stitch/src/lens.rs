@@ -666,7 +666,7 @@ pub fn blend_weight(valid0: bool, valid1: bool, alpha: f32) -> f32 {
 /// (see [`band_offset`]).
 pub(crate) fn band_height(trailer: &Trailer) -> f64 {
     match trailer.window_crop {
-        Some([_, _, w, h, _, _]) if h < w => h / w,
+        Some([_, _, w, h, _, _]) if h > 0.0 && h < w => h / w,
         _ => 1.0,
     }
 }

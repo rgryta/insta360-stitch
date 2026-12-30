@@ -31,7 +31,7 @@ class DecoderOptions(
  * @property tenBits the frames have 10 bits, not 8.
  * @property video the options of the video codec, for example `-c:v libx264 -crf 20`, one element for each word. More output
  *   options are possible here, for example `-an` for a video without sound. If there are none, the codec is libx264, or
- *   libx265 for 10 bits. HEVC gets `-tag:v hvc1` before them.
+ *   libx265 for 10 bits. Else give the codec also: without it, ffmpeg selects one. HEVC gets `-tag:v hvc1` before them.
  * @property soundList the file with the text of [Recording.soundList], for a recording of more than one file.
  */
 class EncoderOptions(

@@ -700,7 +700,28 @@ fn the_ffmpeg_arguments_of_the_library_give_the_frames_the_sound_and_the_date_of
         recording.decoder_args(&[(&input, None)], 0..10, &decoder)
     };
     assert!(at_rate(30.0).is_ok());
-    assert!(at_rate(30000.0 / 1001.0).is_err());
+    assert!(at_rate(29.0).is_err());
+
+    // A second file with a clock of 1000 ticks/s has the same frame rate.
+    let parts = split(&input);
+    let status = Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-i"])
+        .arg(dir.join("part1.mp4"))
+        .args(["-map", "0", "-c", "copy", "-video_track_timescale", "1000"])
+        .arg(dir.join("clock.mp4"))
+        .status();
+    assert!(status.unwrap().success());
+    let second = dir.join("clock.insv");
+    add_camera_data(
+        &dir.join("clock.mp4"),
+        &second,
+        5201..10_000,
+        25..60,
+        30,
+        &[],
+    );
+    let joined = open(&[&parts[0], &second], &Default::default());
+    assert_eq!((joined.fps, joined.rotations.len()), (30.0, FRAMES));
 
     // One file, and the same recording as two files of 30 frames.
     let parts = split(&input);

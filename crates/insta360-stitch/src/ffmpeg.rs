@@ -38,8 +38,8 @@ pub struct EncoderArgs<'a> {
     /// The frames have 10 bits, not 8.
     pub ten_bits: bool,
     /// The options of the video codec, for example `-c:v libx264 -crf 20`. More output options are possible here, for example
-    /// `-an` for a video without sound. If there are none, the codec is libx264, or libx265 for 10 bits. HEVC gets
-    /// `-tag:v hvc1` before them.
+    /// `-an` for a video without sound. If there are none, the codec is libx264, or libx265 for 10 bits. Else give the codec
+    /// also: without it, ffmpeg selects one. HEVC gets `-tag:v hvc1` before them.
     pub video: Vec<String>,
     /// The file with the text of [`crate::Recording::sound_list`], for a recording of more than one file.
     pub sound_list: Option<&'a Path>,

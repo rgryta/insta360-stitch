@@ -341,6 +341,11 @@ mod tests {
             assert!((0.0..1.0).contains(&got[1]), "{got:?}");
             assert_eq!(got[6] < 0.0, !small_copy, "{got:?}");
         }
+        // Damaged metadata.
+        stitcher.trailer.window_crop = Some([5376.0, 5376.0, 5312.0, 0.0, 0.0, 0.0]);
+        let view = LiveView::video(&stitcher, [FrameRotation::fixed(IDENTITY)], 64, false).unwrap();
+        let got = view.points(0, &directions).unwrap();
+        assert!(got.iter().all(|value| value.is_finite()), "{got:?}");
     }
 
     #[test]

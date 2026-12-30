@@ -1267,11 +1267,24 @@ fn a_recording_has_the_marks_and_the_positions_of_all_its_files() {
     parts[0].trailer.highlights = vec![time(-1.0), time(10.0), time(99.0)];
     parts[1].trailer.highlights = vec![time(99.0), time(150.0), time(400.0)];
     parts[0].trailer.gps = Some(vec![fix(100), fix(101)]);
+    // The camera can write the entries near the cut in the two files.
+    let flicker = [
+        (96.0, false),
+        (97.0, true),
+        (98.0, false),
+        (150.0, true),
+        (151.0, false),
+    ];
+    let flicker = flicker.map(|(frame, flag)| (time(frame), flag));
+    parts[0].trailer.flicker = Some(flicker[..3].to_vec());
+    parts[1].trailer.flicker = Some(flicker.to_vec());
     // The camera repeats the last position at the start of a file.
     parts[1].trailer.gps = Some(vec![fix(101), fix(104)]);
     parts[1].trailer.gps_start_ms = Some(103_000);
     let recording = Recording::open(&mut parts, 25.0, &options).unwrap();
     assert_eq!(recording.highlights_ms(), [400.0, 3960.0, 6000.0]);
+    let flicker = recording.stitcher.trailer.flicker_spans_ms();
+    assert_eq!(flicker, [[0.0, 3920.0], [1000.0, 6040.0]]);
     let track = recording.gps_track(false);
     let times: Vec<u64> = track.iter().map(|fix| fix.time_s).collect();
     assert_eq!(times, [100, 101, 104]);

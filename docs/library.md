@@ -136,7 +136,7 @@ start. `addSphericalMetadata` refuses a fragmented MP4 file (`-movflags frag_key
 4 GB with 32-bit data offsets. It writes a
 temporary file next to the output and renames it. Thus, after an error, the output did not change.
 
-Do not change or transfer the input buffer of `stitchPhoto`, `stitchPhotoBand`, `stitchBracket`, `Denoiser.push`,
+Do not change or transfer the input buffer of `stitchPhoto`, `stitchPhotoBand`, `stitchPhotoBands`, `stitchBracket`, `addPhotoMetadata`, `Denoiser.push`,
 `Defringer.apply` or a `VideoStitcher` until the promise is done: they read the buffer without a copy.
 
 Each stitch uses one thread of the libuv thread pool until it is complete. The pool has 4 threads.
@@ -279,7 +279,7 @@ stitched = file.stitch_photo(source.tobytes(), *source.size)  # Releases the GIL
 Image.frombytes("RGB", source.size, stitched).save("out.jpg", quality=95)
 ```
 
-Each heavy operation also has an async form: `Insta360File.open_async`, `stitch_photo_async`,
+These operations also have an async form: `Insta360File.open_async`, `stitch_photo_async`,
 `stitch_photo_band_async`, `preview_async`, `video_maps_async` and `add_spherical_metadata_async`. These are native
 coroutines. They do the work on a different thread, thus the event loop does not wait:
 
@@ -945,8 +945,8 @@ an app then plays the 8K file of an X5 with 30 frames/s. All packages have it, a
 color = w >= 1.0 ? texture(lens0, p0) : w <= 0.0 ? texture(lens1, p1) : mix(texture(lens1, p1), texture(lens0, p0), w);
 ```
 
-The streams of a Bullet Time clip show only the lower half of each lens. Use them as they are, without a pad. Where the
-position of the lens has y below 0, draw black.
+The streams of a Bullet Time clip show only the lower half of each lens. Use them as they are, without a pad: the
+frames of `decoderArgs` have one. Where the position of the lens has y below 0, draw black.
 
 The picture is the same as that of a stitch without the seam flow and the colour fusion. Thus an object near the camera can
 be double at the seam. When the video stops, show the stitched frame from `VideoStitcher.frame`. The [viewer](viewer.md) of

@@ -421,7 +421,10 @@ impl Trailer {
             self.gps.get_or_insert_default().extend(next);
         }
         if let Some(next) = &next.flicker {
-            self.flicker.get_or_insert_default().extend(next);
+            let flicker = self.flicker.get_or_insert_default();
+            // The two files can have the same entries near the cut.
+            let last = flicker.last().map_or(f64::MIN, |entry| entry.0);
+            flicker.extend(next.iter().filter(|entry| entry.0 > last));
         }
         self.highlights.extend(&next.highlights);
         // A mark near the end of a file can be in the two files.

@@ -7,6 +7,7 @@
 //!
 //! The module reads the `moov` box into memory. It copies the media data in sequence, thus a large video is not a problem.
 
+use std::collections::BTreeMap;
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -517,7 +518,9 @@ pub fn sound_span<R: Read + Seek>(input: &mut R) -> Result<Option<SoundSpan>> {
     let Some(scale) = time_scale(body(&moov, &mdhd)).filter(|_| units > 0) else {
         return Ok(None);
     };
-    let ((start_s, cut), file_start_s) = (track_edits(&moov, &path.trak)?, file_start(&moov)?);
+    let clock = movie_clock(&moov)?;
+    let (start_s, cut) = track_edits(&moov, clock, &path.trak)?;
+    let file_start_s = file_start(&moov, clock)?;
     Ok(Some(SoundSpan {
         start_s: start_s - file_start_s,
         seconds: units.saturating_sub(cut) as f64 / f64::from(scale),
@@ -541,18 +544,20 @@ fn time_steps(stts: &[u8]) -> impl Iterator<Item = (u32, u32)> + '_ {
     entries.filter_map(|entry| Some((u32_at(entry, 0)?, u32_at(entry, 4)?)))
 }
 
+/// The ticks for each second of the times in the edits of all tracks.
+fn movie_clock(moov: &[u8]) -> Result<Option<u32>> {
+    let mvhd = child(moov, &item_at(moov, 0, moov.len())?, 0, b"mvhd")?;
+    Ok(mvhd.and_then(|mvhd| time_scale(body(moov, &mvhd))))
+}
+
 /// The edits of a track: the wait before it (s, an edit with the media time -1), and the ticks that they cut from its
-/// start (the first samples of an AAC encoder are not sound).
-fn track_edits(moov: &[u8], trak: &Item) -> Result<(f64, u64)> {
-    let root = item_at(moov, 0, moov.len())?;
-    let (Some(edts), Some(mvhd)) = (
-        child(moov, trak, 0, b"edts")?,
-        child(moov, &root, 0, b"mvhd")?,
-    ) else {
+/// start (the first samples of an AAC encoder are not sound). `clock`: see [`movie_clock`].
+fn track_edits(moov: &[u8], clock: Option<u32>, trak: &Item) -> Result<(f64, u64)> {
+    let (Some(edts), Some(scale)) = (child(moov, trak, 0, b"edts")?, clock) else {
         return Ok((0.0, 0));
     };
     let edits = child(moov, &edts, 0, b"elst")?.and_then(|edits| {
-        let (edits, scale) = (body(moov, &edits), time_scale(body(moov, &mvhd))?);
+        let edits = body(moov, &edits);
         let count = u32_at(edits, 4)?;
         let wide = edits.first() == Some(&1);
         // The duration and the media time of an edit
@@ -578,25 +583,62 @@ fn track_edits(moov: &[u8], trak: &Item) -> Result<(f64, u64)> {
 }
 
 /// The start of the first track (s).
-fn file_start(moov: &[u8]) -> Result<f64> {
+fn file_start(moov: &[u8], clock: Option<u32>) -> Result<f64> {
     let root = item_at(moov, 0, moov.len())?;
     let mut first = f64::INFINITY;
     for trak in children(moov, &root, 0)? {
         if &trak.kind == b"trak" {
-            first = first.min(track_edits(moov, &trak)?.0);
+            first = first.min(track_edits(moov, clock, &trak)?.0);
         }
     }
     Ok(first)
 }
 
-/// Each video stream of the file, as the stream of one lens.
+/// The frame rates of cameras and editors, without their part 1000/1001.
+const RATES: [u32; 12] = [15, 24, 25, 30, 48, 50, 60, 90, 100, 120, 200, 240];
+
+/// The frame rate of a clock of `scale` ticks/s. `steps`: the number of frames for each length (ticks). A missing frame
+/// makes one longer step, thus the rate is that of the most frequent step. A coarse clock rounds: 30 frames/s with 1000
+/// ticks/s have steps of 33 and 34. An MKV file has whole ms, also after a copy to a finer clock. Then the mean of the
+/// steps gives the rate.
+fn frame_rate(scale: u32, steps: &BTreeMap<u32, u64>) -> Option<[u32; 2]> {
+    let (&step, _) = steps.iter().max_by_key(|&(_, count)| count)?;
+    let round = (scale / 1000).max(1);
+    let near = || steps.range(step.saturating_sub(round)..=step.saturating_add(round));
+    let ticks: f64 = near().map(|(&step, &n)| f64::from(step) * n as f64).sum();
+    let count: u64 = near().map(|(_, &n)| n).sum();
+    let mean = ticks / count as f64;
+    // Each part of the video between two other steps can have this error.
+    let parts = 1 + steps.values().sum::<u64>() - count;
+    let most = f64::from(round) * parts as f64 / count as f64;
+    let known = (RATES.iter())
+        .flat_map(|&rate| [[rate, 1], [rate * 1000, 1001]])
+        .map(|rate| {
+            let step = f64::from(scale) * f64::from(rate[1]) / f64::from(rate[0]);
+            ((step - mean).abs(), rate)
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .filter(|&(error, _)| near().count() > 1 && error <= most);
+    let (mut divisor, mut rest) = (scale, step);
+    while rest > 0 {
+        (divisor, rest) = (rest, divisor % rest);
+    }
+    let exact = [scale / divisor, step / divisor];
+    (step > 0).then(|| known.map_or(exact, |(_, rate)| rate))
+}
+
+/// The first two video streams of the file, each as the stream of one lens.
 fn video_streams<R: Read + Seek>(input: &mut R) -> Result<Vec<LensStreams>> {
     let Some(moov) = read_moov(input)? else {
         return Ok(Vec::new());
     };
-    let first_start = file_start(&moov)?;
+    let clock = movie_clock(&moov)?;
+    let first_start = file_start(&moov, clock)?;
     let mut streams = Vec::new();
-    while let Some(path) = video_path(&moov, streams.len())? {
+    for n in 0..2 {
+        let Some(path) = video_path(&moov, n)? else {
+            break;
+        };
         let (mdia, stbl, entry) = (&path.boxes[2], &path.boxes[4], &path.boxes[6]);
         // A visual sample entry: the size is at 24. Its fields have 78 bytes, then come its boxes.
         let Some(size) = u32_at(body(&moov, entry), 24).filter(|_| entry.size >= entry.header + 78)
@@ -612,33 +654,27 @@ fn video_streams<R: Read + Seek>(input: &mut R) -> Result<Vec<LensStreams>> {
         let Some(scale) = time_scale(body(&moov, &mdhd)) else {
             return unsupported("invalid MP4 mdhd box");
         };
-        // The step between most of the frames: a missing frame makes one longer step.
-        let mut steps = std::collections::BTreeMap::<u32, u64>::new();
+        let mut steps = BTreeMap::<u32, u64>::new();
         for (count, step) in time_steps(body(&moov, &stts)) {
             *steps.entry(step).or_default() += u64::from(count);
         }
         let frames: u64 = steps.values().sum();
-        let step = steps.into_iter().max_by_key(|&(_, count)| count);
-        let Some((step, _)) = step.filter(|&(step, _)| step > 0) else {
+        let Some(rate) = frame_rate(scale, &steps) else {
             return unsupported("invalid MP4 stts box");
         };
-        let (mut divisor, mut rest) = (scale, step);
-        while rest > 0 {
-            (divisor, rest) = (rest, divisor % rest);
-        }
         let known = (children(&moov, entry, 78)?.iter())
             .find_map(|item| samples(&item.kind, body(&moov, item)));
         streams.push(LensStreams {
             size: (size >> 16) as usize,
             height: (size & 0xffff) as usize,
             side_by_side: false,
-            rate: [scale / divisor, step / divisor],
+            rate,
             frame_count: frames as usize,
             // All cameras except the X6 record full range.
             full_range: known.is_none_or(|samples| samples.full_range),
             ten_bits: known.is_some_and(|samples| samples.ten_bits),
             colour: known.map_or(NO_COLOUR, |samples| samples.colour),
-            start_s: track_edits(&moov, &path.trak)?.0 - first_start,
+            start_s: track_edits(&moov, clock, &path.trak)?.0 - first_start,
         });
     }
     Ok(streams)

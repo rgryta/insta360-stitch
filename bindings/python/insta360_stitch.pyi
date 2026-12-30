@@ -146,7 +146,7 @@ class Insta360File:
 
         The bands come in order from the top, and the last one can have fewer rows. Thus only one band is in memory, not
         the full output. The GPU stitches the photo as in ``stitch_photo``. An error in ``handler`` stops the stitch, and
-        this function raises it. ``handler`` runs on the thread of the call. The stitch between two bands releases the
+        this function raises it. ``handler`` must not be ``async``. ``handler`` runs on the thread of the call. The stitch between two bands releases the
         GIL. The arguments ``raw``, ``width``, ``height`` and ``channels`` are the same as for ``stitch_photo``.
         """
     def stitch_bracket(self, raws: Sequence[Buffer], width: int, height: int) -> bytes:
@@ -403,7 +403,8 @@ class Recording:
 
         ``video`` has the options of the video codec, for example ``["-c:v", "libx264", "-crf", "20"]``. More output options
         are possible here, for example ``-an`` for a video without sound. If there are none, the codec is libx264, or
-        libx265 for 10 bits. HEVC gets ``-tag:v hvc1`` before them. ``sound_list`` is the path of a file with the text of
+        libx265 for 10 bits. Else give the codec also: without it, ffmpeg selects one. HEVC gets ``-tag:v hvc1`` before
+        them. ``sound_list`` is the path of a file with the text of
         the method ``sound_list``: a recording of more than one file needs it.
         """
     def sound_list(self) -> str:
