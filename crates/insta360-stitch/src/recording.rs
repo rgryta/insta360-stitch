@@ -131,7 +131,8 @@ pub struct Recording {
     pub stitcher: Stitcher,
     /// The frame rate of the output.
     pub fps: f64,
-    /// The lens streams of the first file. The other files have the same. `None` if the header of the file does not have them.
+    /// The lens streams of the first file. The other files have the same picture size and frame rate. `None` if the header
+    /// of the file does not have them.
     pub streams: Option<LensStreams>,
     /// The number of output frames of the whole recording.
     pub frame_count: usize,

@@ -106,7 +106,8 @@ expect class Insta360File : AutoCloseable {
     /**
      * Stitches the full photo and gives it to [onBand] in bands of [rowsPerBand] rows, from the top to the bottom. The
      * last band can be shorter. Use it to write a photo without the full output in memory, or to show progress.
-     * The handler runs on a background thread, one band at a time. It must not close the file.
+     * The handler runs on a background thread, one band at a time. It must not close the file, and it must not
+     * wait for another thread that uses the file. After a cancel, it gets no more bands.
      * The other arguments are the same as for [stitchPhoto].
      */
     suspend fun stitchPhotoBands(raw: ByteArray, width: Int, height: Int, channels: Int, rowsPerBand: Int, onBand: PhotoBandHandler)

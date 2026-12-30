@@ -10,7 +10,8 @@ import android.os.ParcelFileDescriptor
  * Java: `RecordingParts.of(file)`.
  *
  * The arguments of [Recording.decoderArgs] and [Recording.encoderArgs] have the numbers of the descriptors: keep the files
- * open while ffmpeg reads them, in the process of the app. [Recording.soundList] opens the files again: Android can refuse it.
+ * open while ffmpeg reads them, in the process of the app. ffmpeg and [Recording.soundList] open the files again by these
+ * numbers, and Android can refuse it. Then copy the files to the cache folder of the app.
  */
 @JvmName("of")
 @JvmOverloads

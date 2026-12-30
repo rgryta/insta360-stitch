@@ -161,7 +161,7 @@ export interface EncoderArgs {
   /**
    * The options of the video codec, for example `['-c:v', 'libx264', '-crf', '20']`. More output options are possible
    * here, for example `-an` for a video without sound. If there are none, the codec is libx264, or libx265 for 10 bits.
-   * HEVC gets `-tag:v hvc1` before them.
+   * Else give the codec also: without it, ffmpeg selects one. HEVC gets `-tag:v hvc1` before them.
    */
   video?: Array<string>
   /** The path of a file with the text of `Recording.soundList`, for a recording of more than one file. */
@@ -443,8 +443,8 @@ export declare class Recording {
   /** The first and the last frame of the cut of a Bullet Time clip, or null. */
   get bulletTimeCut(): Array<number> | null
   /**
-   * The lens streams of the first file. The other files have the same. Null if the header of the file does not have
-   * them.
+   * The lens streams of the first file. The other files have the same picture size and frame rate. Null if the header
+   * of the file does not have them.
    */
   get streams(): LensStreams | null
   /**

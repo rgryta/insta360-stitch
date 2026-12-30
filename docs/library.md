@@ -469,7 +469,8 @@ val recording = contentResolver.openFileDescriptor(uri, "r")!!.use {
 }
 ```
 
-`addSphericalMetadata` needs file paths, also on Android. Give it files in the cache folder of the app.
+`addSphericalMetadata`, `addPhotoMetadata` and `lensStreams` need file paths, also on Android. Give them files in
+the cache folder of the app.
 
 For a stabilized video, see [Stabilized video](#stabilized-video-2). For a player, see [Live view](#live-view). For a full
 stitched picture without stabilization, decode the two lens streams with `MediaCodec` and stitch them in a GLES or Vulkan shader of the app. `file.videoMaps(lensWidth, lensHeight)` gives the

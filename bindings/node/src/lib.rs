@@ -1501,8 +1501,8 @@ impl Recording {
         cut.map(|(first, last)| vec![first as u32, last as u32])
     }
 
-    /// The lens streams of the first file. The other files have the same. Null if the header of the file does not have
-    /// them.
+    /// The lens streams of the first file. The other files have the same picture size and frame rate. Null if the header
+    /// of the file does not have them.
     #[napi(getter)]
     pub fn streams(&self) -> Option<LensStreams> {
         self.recording.streams.as_ref().map(LensStreams::from)

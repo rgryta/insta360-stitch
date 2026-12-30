@@ -1066,8 +1066,8 @@ impl Recording {
         self.inner.fps
     }
 
-    /// The lens streams of the first file. The other files have the same. ``None`` if the header of the file does not
-    /// have them.
+    /// The lens streams of the first file. The other files have the same picture size and frame rate. ``None`` if the header
+    /// of the file does not have them.
     #[getter]
     fn streams(&self) -> Option<LensStreams> {
         self.inner.streams.as_ref().map(LensStreams::from)

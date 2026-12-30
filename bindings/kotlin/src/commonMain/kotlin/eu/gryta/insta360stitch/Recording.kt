@@ -87,7 +87,10 @@ expect class Recording : AutoCloseable {
     /** The frame rate of the output. */
     val fps: Double
 
-    /** The lens streams of the first file. The other files have the same. Null if the header of the file does not have them. */
+    /**
+     * The lens streams of the first file. The other files have the same picture size and frame rate. Null if the header of
+     * the file does not have them.
+     */
     val streams: LensStreams?
 
     /** The number of output frames of the whole recording. */
