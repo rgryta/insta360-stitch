@@ -4,6 +4,7 @@ import os
 import struct
 import time
 import tracemalloc
+from array import array
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -761,6 +762,28 @@ def test_gives_the_row_of_the_band_streams_of_a_bullet_time_recording(tmp_path):
     assert (recording.band_offset(2880, 1440), recording.band_offset(2880, 2880)) == (1440, None)
     with pytest.raises(UnsupportedError):
         Recording([(VIDEO, 3)], 10).band_offset(64, 32)
+
+
+def test_gives_the_lens_positions_of_a_live_view(tmp_path):
+    recording = Recording([(VIDEO, 3)], 10)
+    # To the centre of the stitched picture, to the opposite side, and to the seam on the right.
+    directions = array("f", [0, 0, 1, 0, 0, -2, 1, 0, 0])
+    photo = Insta360File(write_synthetic_x5(tmp_path / "IMG_1.insp"))
+    points = array("f", recording.live_view(64).points(2, directions))
+    # Each lens shows its side alone.
+    assert (len(points), points[4], points[9]) == (15, 0, 1)
+    assert [*points[2:4], *points[5:7]] == pytest.approx([0.5027, 0.6437, 0.5028, 0.3693], abs=1e-3)
+    points = array("f", photo.live_view(64).points(0, directions))
+    assert (points[4], points[9]) == (0, 1)
+    # At the seam, the two lenses show the direction near their edge.
+    assert points[10:] == pytest.approx(array("f", [0.5109, 0.0576, 0.5075, 0.0658, 0.5]), abs=1e-3)
+    for n, wrong in ((3, directions), (0, array("f", [0, 0, 1, 0]))):
+        with pytest.raises(ValueError, match="frame 3|3 values"):
+            recording.live_view(64).points(n, wrong)
+    with pytest.raises(BufferError):
+        recording.live_view(64).points(0, bytes(12))
+    with pytest.raises(ValueError):
+        photo.live_view(7)
 
 
 def test_the_denoiser_takes_frames_with_10_bits():

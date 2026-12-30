@@ -26,6 +26,7 @@ typedef struct I360File I360File;
 typedef struct I360Defringer I360Defringer;
 typedef struct I360Recording I360Recording;
 typedef struct I360Video I360Video;
+typedef struct I360LiveView I360LiveView;
 
 /* Bytes that the library allocated. Free them with i360_buffer_free. */
 typedef struct I360Buffer {
@@ -141,6 +142,18 @@ char *i360_recording_note(const I360Recording *recording, int32_t index);
 /* Writes the row of a lens stream in its square, or -1 for a square stream. */
 int32_t i360_recording_band_offset(const I360Recording *recording, int32_t lens_width, int32_t lens_height,
                                    int32_t *row, char **error);
+
+/* A live view: where the lens pictures show the directions of a view. lens_size is the size of the lens streams of a
+ * recording, or the height of a photo. After a failure, *out is NULL. */
+int32_t i360_live_new(const I360Recording *recording, int32_t lens_size, bool small_copy, I360LiveView **out,
+                      char **error);
+int32_t i360_live_new_photo(const I360File *file, int32_t lens_size, I360LiveView **out, char **error);
+/* Free a live view one time, after all other calls on it are complete. It does not need the recording or the file. */
+void i360_live_free(I360LiveView *view);
+/* Frame n of the range (0 for a photo). For each of the count directions (3 values: right, up, to the centre of the
+ * stitched picture), it writes 5 values: x and y in lens 0, x and y in lens 1 (0 to 1), the weight of lens 0. */
+int32_t i360_live_points(const I360LiveView *view, int32_t n, const float *directions, size_t count, float *out,
+                         char **error);
 
 /* Stitches the frames of a recording on the processor. After a failure, *out is NULL. */
 int32_t i360_video_new(const I360Recording *recording, int32_t lens_size, const I360VideoOptions *options,

@@ -19,7 +19,7 @@
 use crate::error::{invalid, unsupported, Result};
 use crate::fusion::{FusionGeometry, FusionHistory, FusionMaps};
 use crate::lens::{blend_weight, column_angle, direction, row_angle, LensModel};
-use crate::math::{apply, Mat3};
+use crate::math::{apply, Mat3, Vec3};
 use crate::samples::{EightBits, Samples, TenBits};
 use crate::seamflow::{Flows, Geometry, SeamFlow, Strips};
 use crate::stitch::MAX_VIDEO_WIDTH;
@@ -32,6 +32,8 @@ use rayon::prelude::*;
 mod gpu;
 #[cfg(feature = "gpu")]
 pub use gpu::GpuVideo;
+mod live;
+pub use live::LiveView;
 mod sequence;
 pub use sequence::{VideoStitcher, VideoStitcherOptions};
 
@@ -294,52 +296,74 @@ impl FrameStitcher {
     /// positions (as for a photo).
     fn grid(&self, rotation: &FrameRotation, seam: Option<&SeamFlow>) -> Vec<Point> {
         let gw = self.grid_cols.len();
-        let size = self.lens_size as f64;
-        let point = |k: usize| -> Point {
+        let point = |k: usize| {
             let p = direction(self.grid_rows[k / gw], self.grid_cols[k % gw]);
-            let ray = self.model.ray(&apply(&rotation.centre, &p));
-            let mut point = [
-                ray.u[0] as f32,
-                ray.v[0] as f32,
-                ray.u[1] as f32,
-                ray.v[1] as f32,
-                ray.alpha as f32,
-                (self.model.half_fov - ray.phi[0]) as f32,
-                (self.model.half_fov - ray.phi[1]) as f32,
-            ];
-            for (l, rows) in rotation.rows.iter().enumerate() {
-                if rows.is_empty() {
-                    continue;
-                }
-                let row = row_rotation(rows, (ray.v[l] / size).clamp(0.0, 1.0));
-                let (u, v, phi) = self.model.lens_ray(l, &apply(&row, &p));
-                point[2 * l] = u as f32;
-                point[2 * l + 1] = v as f32;
-                point[5 + l] = (self.model.half_fov - phi) as f32;
-            }
-            let d = apply(&rotation.centre, &p);
-            if let Some(shift) = seam.and_then(|seam| seam.shift(&d)) {
-                for l in 0..2 {
-                    point[2 * l] += shift[l].0;
-                    point[2 * l + 1] += shift[l].1;
-                }
-                if let Some(blend) = &self.model.blend {
-                    let moved = std::array::from_fn(|l| {
-                        (
-                            ray.u[l] + f64::from(shift[l].0),
-                            ray.v[l] + f64::from(shift[l].1),
-                        )
-                    });
-                    point[4] = blend.weight(&d, moved) as f32;
-                }
-            }
-            point
+            self.point(rotation, &p, seam)
         };
         let count = gw * self.grid_rows.len();
         #[cfg(feature = "parallel")]
         return (0..count).into_par_iter().map(point).collect();
         #[cfg(not(feature = "parallel"))]
         return (0..count).map(point).collect();
+    }
+
+    /// The lens model for the output direction `p`.
+    fn point(&self, rotation: &FrameRotation, p: &Vec3, seam: Option<&SeamFlow>) -> Point {
+        let size = self.lens_size as f64;
+        let ray = self.model.ray(&apply(&rotation.centre, p));
+        let mut point = [
+            ray.u[0] as f32,
+            ray.v[0] as f32,
+            ray.u[1] as f32,
+            ray.v[1] as f32,
+            ray.alpha as f32,
+            (self.model.half_fov - ray.phi[0]) as f32,
+            (self.model.half_fov - ray.phi[1]) as f32,
+        ];
+        for (l, rows) in rotation.rows.iter().enumerate() {
+            if rows.is_empty() {
+                continue;
+            }
+            let row = row_rotation(rows, (ray.v[l] / size).clamp(0.0, 1.0));
+            let (u, v, phi) = self.model.lens_ray(l, &apply(&row, p));
+            point[2 * l] = u as f32;
+            point[2 * l + 1] = v as f32;
+            point[5 + l] = (self.model.half_fov - phi) as f32;
+        }
+        let d = apply(&rotation.centre, p);
+        if let Some(shift) = seam.and_then(|seam| seam.shift(&d)) {
+            for l in 0..2 {
+                point[2 * l] += shift[l].0;
+                point[2 * l + 1] += shift[l].1;
+            }
+            if let Some(blend) = &self.model.blend {
+                let moved = std::array::from_fn(|l| {
+                    (
+                        ray.u[l] + f64::from(shift[l].0),
+                        ray.v[l] + f64::from(shift[l].1),
+                    )
+                });
+                point[4] = blend.weight(&d, moved) as f32;
+            }
+        }
+        point
+    }
+
+    /// See [`LiveView::points`].
+    fn view_points(&self, rotation: &FrameRotation, directions: &[[f32; 3]]) -> Vec<[f32; 5]> {
+        let size = self.lens_size as f32;
+        let view = |d: &[f32; 3]| {
+            // See `direction`: the centre of the output is at -z.
+            let p = [d[0], d[1], -d[2]].map(f64::from);
+            let point = self.point(rotation, &p, None);
+            let weight = blend_weight(point[5] >= 0.0, point[6] >= 0.0, point[4]);
+            let [x0, y0, x1, y1] = [0, 1, 2, 3].map(|i| (point[i] + 0.5) / size);
+            [x0, y0, x1, y1, weight]
+        };
+        #[cfg(feature = "parallel")]
+        return directions.par_iter().map(view).collect();
+        #[cfg(not(feature = "parallel"))]
+        return directions.iter().map(view).collect();
     }
 
     /// Stitches one frame. `rotation` is the output direction -> camera rotation of the frame
@@ -1450,6 +1474,55 @@ mod tests {
             worst_alpha < 0.02,
             "largest seam weight error {worst_alpha:.4}"
         );
+    }
+
+    #[test]
+    fn a_live_view_uses_the_lens_positions_and_the_weights_of_the_stitch() {
+        let size = 960;
+        let frames = FrameStitcher::new(&x5_like(size as f64), size, 2 * size).unwrap();
+        let centre = rotate_matrix(12.0, -25.0, 40.0);
+        let next = rotate_matrix(13.0, -25.0, 40.0);
+        let rolling = FrameRotation {
+            centre,
+            rows: [vec![centre, next], vec![next, centre]],
+        };
+        // The view directions of the grid points, from their position in the stitched picture. The length has no effect.
+        let gw = frames.grid_cols.len();
+        let directions: Vec<[f32; 3]> = (0..gw * frames.grid_rows.len())
+            .map(|k| {
+                let ((sp, cp), (st, ct)) = (frames.grid_rows[k / gw], frames.grid_cols[k % gw]);
+                [-sp * st, cp, -sp * ct].map(|v| 2.5 * v as f32)
+            })
+            .collect();
+        let points = frames.view_points(&rolling, &directions);
+        let (mut mixed, mut one) = (0, 0);
+        for (got, want) in points.iter().zip(frames.grid(&rolling, None)) {
+            let weight = blend_weight(want[5] >= 0.0, want[6] >= 0.0, want[4]);
+            assert!((got[4] - weight).abs() < 1e-3, "{got:?} {want:?}");
+            // Far outside its field of view, a position has no meaning: the weight of that lens is 0.
+            for l in 0..2 {
+                if want[5 + l] >= 0.0 {
+                    for i in 2 * l..2 * l + 2 {
+                        let pixel = got[i] * size as f32 - 0.5;
+                        assert!((pixel - want[i]).abs() < 0.01, "{got:?} {want:?}");
+                    }
+                }
+            }
+            if weight > 0.0 && weight < 1.0 {
+                mixed += 1
+            } else {
+                one += 1
+            }
+        }
+        assert!(mixed > 1000 && one > 1000, "{mixed} {one}");
+        // The centre of the stitched picture is straight ahead, a quarter to its right is x.
+        let ahead = frames.view_points(&rolling, &[[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]]);
+        let near = |column: usize| points[frames.grid_rows.len() / 2 * gw + column];
+        for (point, column) in ahead.iter().zip([gw / 2, gw * 3 / 4]) {
+            let l = if point[4] > 0.5 { 0 } else { 2 };
+            assert!((point[l] - near(column)[l]).abs() < 0.01);
+            assert!((point[l + 1] - near(column)[l + 1]).abs() < 0.01);
+        }
     }
 
     #[test]

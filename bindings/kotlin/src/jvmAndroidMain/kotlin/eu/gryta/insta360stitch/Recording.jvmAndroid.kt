@@ -53,6 +53,9 @@ actual class Recording private constructor(value: Long) : AutoCloseable {
         executor: Executor = defaultExecutor,
     ): CompletableFuture<VideoStitcher> = createAsync(executor) { videoStitcherBlocking(lensSize, options) }
 
+    actual fun liveView(lensSize: Int, smallCopy: Boolean): LiveView = LiveView(handle.use { Native.liveNew(it, lensSize, smallCopy) })
+    actual fun liveView(lensSize: Int): LiveView = liveView(lensSize, false)
+
     /** Frees the native memory. It waits for the calls that run. A second `close()` does nothing. */
     actual override fun close() = cleanable.clean()
 

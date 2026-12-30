@@ -212,6 +212,8 @@ abstract class Insta360FileBase internal constructor(value: Long) : AutoCloseabl
         CompletableFuture.supplyAsync({ videoMapsBlocking(lensWidth, lensHeight, width) }, executor)
 
     /** Frees the native memory. It waits for the calls that run. A second `close()` does nothing. */
+    fun liveView(lensSize: Int): LiveView = LiveView(handle.use { Native.liveNewPhoto(it, lensSize) })
+
     override fun close() {
         handle.checkNotInACall()
         cleanable.clean()

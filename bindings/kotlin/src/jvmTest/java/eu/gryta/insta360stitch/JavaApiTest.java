@@ -92,6 +92,9 @@ class JavaApiTest {
             assertEquals(2, cut.getCount());
             assertNull(cut.getBulletTimeCut());
             assertNull(cut.bandOffset(64, 64));
+            try (LiveView view = cut.liveView(64)) {
+                assertEquals(5, view.points(1, new float[] {0, 0, 1}).length);
+            }
         }
         VideoStitcherOptions options = new VideoStitcherOptions();
         options.setGpu(GpuMode.OFF);

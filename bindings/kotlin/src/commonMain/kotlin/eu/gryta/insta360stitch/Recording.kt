@@ -123,6 +123,16 @@ expect class Recording : AutoCloseable {
      */
     suspend fun videoStitcher(lensSize: Int, options: VideoStitcherOptions = VideoStitcherOptions()): VideoStitcher
 
+    /**
+     * Makes a live view of the frames of the range, for a player. [lensSize] is the size of the lens streams in the file.
+     * [smallCopy]: the file is a small copy of the camera (.lrv).
+     * @throws Insta360UnsupportedException if the file has no lens data for this [lensSize].
+     */
+    fun liveView(lensSize: Int, smallCopy: Boolean): LiveView
+
+    /** [liveView] for the file of the recording. */
+    fun liveView(lensSize: Int): LiveView
+
     /** Frees the native memory. A call after `close()` throws `IllegalStateException`. A second `close()` does nothing. */
     override fun close()
 

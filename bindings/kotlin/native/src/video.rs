@@ -156,6 +156,33 @@ impl RecordingHandle {
             video: Mutex::new(video),
         })
     }
+
+    /// A live view of the frames of the range. It does not need this recording after the call.
+    pub fn live_view(&self, lens_size: i32, small_copy: bool) -> Result<core::LiveView, Failure> {
+        let lens_size = size(lens_size, "lensSize")?;
+        let rotations = Arc::clone(&self.rotations);
+        Ok(core::LiveView::video(
+            &self.stitcher,
+            rotations,
+            lens_size,
+            small_copy,
+        )?)
+    }
+}
+
+impl crate::Handle {
+    /// A live view of a photo. It does not need this file after the call.
+    pub fn live_view(&self, lens_size: i32) -> Result<core::LiveView, Failure> {
+        Ok(core::LiveView::photo(
+            &self.stitcher,
+            size(lens_size, "lensSize")?,
+        )?)
+    }
+}
+
+/// 5 values for each direction (3 values), see `core::LiveView::points`.
+pub fn live_points(view: &core::LiveView, n: i32, directions: &[f32]) -> Result<Vec<f32>, Failure> {
+    Ok(view.points(size(n, "n")?, directions)?)
 }
 
 impl VideoHandle {

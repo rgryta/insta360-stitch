@@ -8,6 +8,7 @@ import eu.gryta.insta360stitch.cinterop.I360RecordingPart
 import eu.gryta.insta360stitch.cinterop.I360VideoOptions
 import eu.gryta.insta360stitch.cinterop.I360_OK
 import eu.gryta.insta360stitch.cinterop.i360_buffer_free
+import eu.gryta.insta360stitch.cinterop.i360_live_new
 import eu.gryta.insta360stitch.cinterop.i360_recording_band_offset
 import eu.gryta.insta360stitch.cinterop.i360_recording_free
 import eu.gryta.insta360stitch.cinterop.i360_recording_info
@@ -98,6 +99,14 @@ actual class Recording private constructor(recording: CPointer<I360Recording>) :
             }
             VideoStitcher(video!!)
         }
+
+    @Throws(Exception::class)
+    actual fun liveView(lensSize: Int, smallCopy: Boolean): LiveView = handle.use { recording ->
+        liveView { out, error -> i360_live_new(recording, lensSize, smallCopy, out, error) }
+    }
+
+    @Throws(Exception::class)
+    actual fun liveView(lensSize: Int): LiveView = liveView(lensSize, false)
 
     actual override fun close() = handle.free()
 

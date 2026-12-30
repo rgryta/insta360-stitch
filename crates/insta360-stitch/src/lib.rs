@@ -91,7 +91,7 @@ pub use trailer::{
 #[cfg(feature = "gpu")]
 pub use video::GpuVideo;
 pub use video::{
-    FrameFlow, FrameFusion, FrameOptions, FrameRotation, FrameStitcher, VideoStitcher,
+    FrameFlow, FrameFusion, FrameOptions, FrameRotation, FrameStitcher, LiveView, VideoStitcher,
     VideoStitcherOptions,
 };
 #[cfg(feature = "seam-dump")]

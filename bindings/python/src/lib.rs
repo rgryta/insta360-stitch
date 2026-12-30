@@ -516,6 +516,13 @@ impl Insta360File {
         Ok(Python::attach(|py| PyBytes::new(py, &out).unbind()))
     }
 
+    /// Makes a live view of a photo, with one frame (0). ``lens_size`` is the height of the photo in the file. It
+    /// releases the GIL.
+    fn live_view(&self, py: Python<'_>, lens_size: usize) -> PyResult<LiveView> {
+        py.detach(|| guarded(|| core::LiveView::photo(&self.stitcher, lens_size)))
+            .map(LiveView)
+    }
+
     /// Makes the remap planes for a .insv file with lens streams of ``lens_width`` x ``lens_height``.
     /// The output is ``width`` x ``width / 2``. The default width is ``2 * lens_width``, which keeps the resolution of the lenses.
     /// ``width`` must be a multiple of 4 and at most 16384.
@@ -924,6 +931,38 @@ impl Recording {
     fn band_offset(&self, lens_width: usize, lens_height: usize) -> PyResult<Option<usize>> {
         core::band_offset(&self.stitcher.trailer, lens_width, lens_height).map_err(to_py)
     }
+
+    /// Makes a live view of the frames of the range, for a player. ``lens_size`` is the size of the lens streams in the
+    /// file. It releases the GIL.
+    #[pyo3(signature = (lens_size, *, small_copy = false))]
+    fn live_view(&self, py: Python<'_>, lens_size: usize, small_copy: bool) -> PyResult<LiveView> {
+        let rotations = Arc::clone(&self.rotations);
+        py.detach(|| {
+            guarded(|| core::LiveView::video(&self.stitcher, rotations, lens_size, small_copy))
+        })
+        .map(LiveView)
+    }
+}
+
+/// Gives where the two lens pictures show the directions of a view, to draw a video or a photo on a screen without a
+/// stitch of the full sphere.
+#[pyclass(frozen, module = "insta360_stitch")]
+struct LiveView(core::LiveView);
+
+#[pymethods]
+impl LiveView {
+    /// The lens positions of frame ``n`` of the range (0 for a photo) for the directions of a view. It releases the GIL.
+    fn points<'py>(
+        &self,
+        py: Python<'py>,
+        n: usize,
+        directions: PyBuffer<f32>,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let directions = directions.to_vec(py)?;
+        let points = py.detach(|| guarded(|| self.0.points(n, &directions)))?;
+        let bytes: Vec<u8> = points.into_iter().flat_map(f32::to_ne_bytes).collect();
+        Ok(PyBytes::new(py, &bytes))
+    }
 }
 
 /// Stitches the frames of a video. Push the decoded frames in order and take the stitched frames in the same order.
@@ -1093,6 +1132,7 @@ fn python_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Defringer>()?;
     m.add_class::<Recording>()?;
     m.add_class::<VideoStitcher>()?;
+    m.add_class::<LiveView>()?;
     m.add_function(wrap_pyfunction!(camera_utc_offset_minutes, m)?)?;
     m.add_function(wrap_pyfunction!(add_spherical_metadata, m)?)?;
     m.add_function(wrap_pyfunction!(add_spherical_metadata_async, m)?)?;

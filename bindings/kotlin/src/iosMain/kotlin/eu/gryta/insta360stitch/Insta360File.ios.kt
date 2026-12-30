@@ -15,6 +15,7 @@ import eu.gryta.insta360stitch.cinterop.i360_is_time_shift
 import eu.gryta.insta360stitch.cinterop.i360_studio_defringes
 import eu.gryta.insta360stitch.cinterop.i360_studio_denoises
 import eu.gryta.insta360stitch.cinterop.i360_iso
+import eu.gryta.insta360stitch.cinterop.i360_live_new_photo
 import eu.gryta.insta360stitch.cinterop.i360_local_time
 import eu.gryta.insta360stitch.cinterop.i360_offset_state
 import eu.gryta.insta360stitch.cinterop.i360_open
@@ -229,6 +230,11 @@ actual class Insta360File private constructor(file: CPointer<I360File>) : AutoCl
                 }
             }!!
         }
+    }
+
+    @Throws(Exception::class)
+    actual fun liveView(lensSize: Int): LiveView = handle.use { file ->
+        liveView { out, error -> i360_live_new_photo(file, lensSize, out, error) }
     }
 
     actual override fun close() = handle.free()

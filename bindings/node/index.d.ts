@@ -177,6 +177,11 @@ export declare class Insta360File {
    * option `off`, or `INSTA360_STITCH_NO_GPU`), or null when a GPU stitched it or before the first full photo.
    */
   get photoGpuReason(): string | null
+  /**
+   * Makes a live view of a photo, with one frame (0). `lensSize` is the height of the photo in the file. For a video,
+   * use `Recording.liveView`.
+   */
+  liveView(lensSize: number): LiveView
   /** The width and height of the preview, or null if the trailer has no preview. */
   get previewSize(): Size | null
   /** Gives the small equirectangular preview that the camera stitched. */
@@ -316,10 +321,33 @@ export declare class Recording {
    */
   bandOffset(lensWidth: number, lensHeight: number): number | null
   /**
+   * Makes a live view of the frames of the range, for a player. `lensSize` is the size of the lens streams in the file.
+   * `smallCopy`: the file is a small copy of the camera (.lrv).
+   */
+  liveView(lensSize: number, smallCopy?: boolean | undefined | null): LiveView
+  /**
    * Makes a stitcher for the frames of the range. `lensSize` is the size of the lens streams in the file. The start
    * of the GPU can take seconds; it runs on the libuv thread pool.
    */
   videoStitcher(lensSize: number, options?: VideoStitcherOptions | undefined | null): Promise<VideoStitcher>
+}
+/**
+ * Gives where the two lens pictures show the directions of a view, to draw a video or a photo on a screen without a
+ * stitch of the full sphere. From `Recording.liveView` or `Insta360File.liveView`. The app keeps the decoded lens
+ * pictures on the GPU and draws a mesh over its screen: with `points`, each corner of the mesh gets its position in the
+ * two pictures and the weight to mix them. The seam flow and the colour fusion are not in it: at the seam, a stitched
+ * frame is better.
+ */
+export declare class LiveView {
+  /**
+   * The lens positions of frame `n` of the range (0 for a photo) for the directions of a view.
+   * A direction has 3 values, of any length: x (right), y (up) and z (to the centre of the stitched picture). The
+   * result has 5 values for each one: x and y in the picture of lens 0, x and y in that of lens 1 (0 to 1, from the top
+   * left corner of the lens picture), and the weight of lens 0 (0 to 1). When a weight is 0, the position in that lens
+   * has no meaning.
+   * Between two corners of a mesh, a linear interpolation is sufficient when they are not more than 1 degree apart.
+   */
+  points(n: number, directions: Float32Array): Float32Array
 }
 /**
  * Stitches the frames of a video, from `Recording.videoStitcher`. Push the decoded frames in order and take the

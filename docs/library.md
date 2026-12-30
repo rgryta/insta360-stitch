@@ -85,6 +85,9 @@ processor, the sequence is the same to the byte as the video of the CLI without 
 into a `Denoiser` for the denoise. The packages for Node.js, Python, Kotlin and Java have it too. The iOS library
 stitches on the processor.
 
+`LiveView` gives the data to draw a video or a photo on a screen without a stitch of the full sphere (see
+[Live view](#live-view)). The packages for Node.js, Python, Kotlin and Java have it too, also the iOS library.
+
 `video_key_samples` gives the numbers of the key frames of a video track. A decoder gives such a frame faster than the
 other frames: use it for a fast picture while a user moves along the timeline.
 
@@ -182,7 +185,7 @@ The third argument of `Recording.open` has the options `stabilization` (`'lock'`
 `scaledLensSize`, `smallCopy`, `tenBits`, `seamFlow`, `colorFusion`, `seamModel`, `seamMix` and `gpu`.
 
 For a jump, `await video.frame(n, frame)` gives frame n of the range at once, and `await video.seek(n)` starts the
-sequence again at frame n (see [Live view](#live-view)). `video.gpu` and `video.gpuReason` tell which one stitches the frames. As for the `Denoiser`,
+sequence again at frame n (see [A stitched frame for each position](#a-stitched-frame-for-each-position)). `video.gpu` and `video.gpuReason` tell which one stitches the frames. As for the `Denoiser`,
 await each call before the next call, and call `close()` at the end.
 
 ### The data of a recording
@@ -330,7 +333,7 @@ The options of `Recording` are `stabilization` (`"lock"`, `"follow"` or `"off"`)
 `ten_bits`, `seam_flow`, `color_fusion`, `seam_model`, `seam_mix` and `gpu`.
 
 For a jump, `video.frame(n, frame)` gives frame n of the range at once, and `video.seek(n)` starts the sequence again at
-frame n (see [Live view](#live-view)). `video.gpu` and `video.gpu_reason` tell which one stitches the frames. The async forms are
+frame n (see [A stitched frame for each position](#a-stitched-frame-for-each-position)). `video.gpu` and `video.gpu_reason` tell which one stitches the frames. The async forms are
 `Recording.open_async`, `push_async`, `finish_async` and `frame_async`. The constructor of `VideoStitcher` and of `Denoiser`
 starts the GPU, which can take seconds, and has no async form: in asyncio, use
 `await asyncio.to_thread(VideoStitcher, recording, 3840)`.
@@ -463,14 +466,14 @@ val recording = contentResolver.openFileDescriptor(uri, "r")!!.use {
 
 `addSphericalMetadata` needs file paths, also on Android. Give it files in the cache folder of the app.
 
-For a stabilized video, see [Stabilized video](#stabilized-video-2). For a fast preview without stabilization, decode
-the two lens streams with `MediaCodec` and stitch them in a GLES or Vulkan shader of the app. `file.videoMaps(lensWidth, lensHeight)` gives the
+For a stabilized video, see [Stabilized video](#stabilized-video-2). For a player, see [Live view](#live-view). For a full
+stitched picture without stabilization, decode the two lens streams with `MediaCodec` and stitch them in a GLES or Vulkan shader of the app. `file.videoMaps(lensWidth, lensHeight)` gives the
 planes that `FFMPEG_FILTER` uses: for each output pixel, the pixel position in the stream of lens 0 (`x0`, `y0`) and of
 lens 1 (`x1`, `y1`), as 16-bit little-endian values (65535: outside that lens), and the blend weight of lens 0 (`mask`,
 0 to 255). Load the planes as textures once, then mix the two samples with the weight for each frame. Give `videoMaps`
 the size of the lens streams in the file. The texture coordinate of a position is `(x0 + 0.5) / lensWidth`: it is
 correct also for a texture that is smaller than the stream. A stabilized
-video needs a different rotation for each frame, thus the planes do not apply to it.
+video needs a different rotation for each frame, thus the planes do not apply to it: use `liveView`.
 
 The planes are on the Java heap: 265 MB for an output of 7680 x 3840 (the default for an 8K video), 149 MB for
 5760 x 2880. The heap limit of an app is 256 MiB on many phones, and the other data of the app needs a part of it. For an
@@ -520,7 +523,7 @@ Recording.open(parts, 30000 / 1001.0).use { recording ->
 `seamMix` and `gpu`.
 
 For a jump, `video.frame(n, frame)` gives frame n of the range at once, and `video.seek(n)` starts the sequence again at
-frame n (see [Live view](#live-view)). On the JVM and Android, `video.gpu` and `video.gpuReason` tell which one stitches the frames. The calls must be
+frame n (see [A stitched frame for each position](#a-stitched-frame-for-each-position)). On the JVM and Android, `video.gpu` and `video.gpuReason` tell which one stitches the frames. The calls must be
 one after the other, as for the `Denoiser`.
 
 An input frame of an 8K video has 44 MB (88 MB with 10 bits), and the stitcher holds some frames in native memory. On a
@@ -813,7 +816,38 @@ For the denoise and the purple fringes, push the stitched frames into a `Denoise
 
 ### Live view
 
-To follow a drag, a frame must be ready in some ms:
+A player shows only a part of the sphere. `LiveView` gives the data to draw that part directly from the decoded lens
+pictures, with the stabilization and the rolling shutter correction, and without a stitch of the full sphere. On a Pixel 7,
+an app then plays the 8K file of an X5 with 30 frames/s. All packages have it, also the iOS library, for videos and photos:
+
+| | Video | Photo |
+|---|---|---|
+| Rust | `LiveView::video(&stitcher, rotations, lens_size, small_copy)` | `LiveView::photo(&stitcher, lens_size)` |
+| Node.js | `recording.liveView(lensSize, smallCopy)` | `file.liveView(lensSize)` |
+| Python | `recording.live_view(lens_size, small_copy=False)` | `file.live_view(lens_size)` |
+| Kotlin, Java | `recording.liveView(lensSize, smallCopy)` | `file.liveView(lensSize)` |
+
+`lens_size` is the size of the lens streams in the file, or the height of the photo in the file. The textures can be smaller.
+
+1. Decode the two lens pictures into two textures. For a video on Android, decode each stream with `MediaCodec` into a
+   `SurfaceTexture` (`samplerExternalOES`): then no picture goes through the memory of the app. In a photo and in a small copy
+   (`.lrv`), lens 0 is the left half. For the streams of a video, see [Video](#video).
+2. Make a mesh over the screen, with a corner for each 24 pixels or each degree. For each corner, calculate the direction in
+   which the user looks: x (right), y (up) and z (to the centre of the stitched picture).
+3. For each frame, call `points(n, directions)`: n is the frame of the range (0 for a photo). Each direction gets 5 values:
+   x and y in the picture of lens 0, x and y in that of lens 1 (0 to 1, from the top left corner), and the weight of lens 0.
+4. Draw the mesh with these values. The fragment shader mixes the two lenses:
+
+```glsl
+color = w >= 1.0 ? texture(lens0, p0) : w <= 0.0 ? texture(lens1, p1) : mix(texture(lens1, p1), texture(lens0, p0), w);
+```
+
+The picture is the same as that of a stitch without the seam flow and the colour fusion. Thus an object near the camera can
+be double at the seam. When the video stops, show the stitched frame from `VideoStitcher.frame`.
+
+### A stitched frame for each position
+
+Without a GPU view of the app, stitch each frame. To follow a drag, a frame must be ready in some ms:
 
 - Switch the seam flow off (`seam_flow` or `seamFlow`). It runs on the processor and needs most of the time: with the small copy
   on a desktop GPU, `frame` needs 14 ms without it and 120 to 140 ms with it.
