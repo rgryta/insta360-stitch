@@ -513,7 +513,7 @@ pub fn sound_span<R: Read + Seek>(input: &mut R) -> Result<Option<SoundSpan>> {
     };
     let units: u64 = time_steps(body(&moov, &stts))
         .map(|(count, step)| u64::from(count) * u64::from(step))
-        .sum();
+        .fold(0, u64::saturating_add);
     let Some(scale) = time_scale(body(&moov, &mdhd)).filter(|_| units > 0) else {
         return Ok(None);
     };

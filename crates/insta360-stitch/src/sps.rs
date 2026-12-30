@@ -68,7 +68,7 @@ impl Bits {
     }
 
     fn skip(&mut self, count: usize) -> Option<()> {
-        self.at += count;
+        self.at = self.at.saturating_add(count);
         (self.at <= 8 * self.data.len()).then_some(())
     }
 
@@ -217,7 +217,7 @@ fn hevc(bits: &mut Bits) -> Option<Samples> {
     }
     let depth = bits.golomb()?;
     bits.golomb()?;
-    let order_bits = bits.golomb()? as usize + 4;
+    let order_bits = (bits.golomb()? as usize).saturating_add(4);
     let first = if bits.flag()? { 0 } else { layers };
     bits.golombs(3 * (layers + 1 - first))?;
     bits.golombs(6)?;
@@ -250,7 +250,7 @@ fn hevc(bits: &mut Bits) -> Option<Samples> {
     }
     if bits.flag()? {
         for _ in 0..bits.golomb()? {
-            bits.skip(order_bits + 1)?;
+            bits.skip(order_bits.saturating_add(1))?;
         }
     }
     bits.skip(2)?;

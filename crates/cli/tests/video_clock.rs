@@ -538,6 +538,121 @@ fn the_commands_of_the_documentation_give_the_frames_the_sound_and_the_date_of_t
 }
 
 #[test]
+fn the_header_of_a_file_gives_the_size_the_rate_the_range_and_the_colour_of_its_streams() {
+    use insta360_stitch::ffmpeg::sound_span;
+    use insta360_stitch::{lens_streams, LensStreams};
+    if no_ffmpeg() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("insta360-header-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let make = |name: &str, size: &str, options: &[&str]| {
+        let file = dir.join(name);
+        let source = format!("testsrc2=s={size}:r=30000/1001:d=0.2,setparams=color_primaries=bt709:color_trc=smpte170m:colorspace=smpte170m");
+        let out = Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", &source])
+            .args(["-f", "lavfi", "-i", "sine=d=0.5:r=48000"])
+            .args(options)
+            .args(["-map", "1:a", "-c:a", "aac", "-shortest", "-f", "mp4"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        std::fs::File::open(file).unwrap()
+    };
+    let two = ["-map", "0:v", "-map", "0:v"];
+    let streams = LensStreams {
+        size: 128,
+        height: 128,
+        side_by_side: false,
+        rate: [30000, 1001],
+        frame_count: 6,
+        full_range: true,
+        ten_bits: false,
+        colour: [1, 6, 6],
+        start_s: 0.0,
+    };
+    // Each preset of an encoder has more or fewer fields before the range.
+    let x265 = |range, preset| {
+        [
+            "-c:v",
+            "libx265",
+            "-x265-params",
+            "log-level=0",
+            "-color_range",
+            range,
+            "-preset",
+            preset,
+        ]
+    };
+    let x264 = |range, preset| {
+        [
+            "-c:v",
+            "libx264",
+            "-g",
+            "5",
+            "-keyint_min",
+            "5",
+            "-color_range",
+            range,
+            "-preset",
+            preset,
+        ]
+    };
+    for (name, codec, format, range) in [
+        ("264", &x264("pc", "ultrafast")[..], "yuv420p", "pc"),
+        ("264tv", &x264("tv", "slow"), "yuv420p", "tv"),
+        ("264ten", &x264("pc", "medium"), "yuv420p10le", "pc"),
+        ("265", &x265("pc", "medium"), "yuv420p", "pc"),
+        ("265tv", &x265("tv", "ultrafast"), "yuv420p", "tv"),
+        ("265ten", &x265("tv", "slow"), "yuv420p10le", "tv"),
+    ] {
+        let options = [&two[..], codec, &["-pix_fmt", format]].concat();
+        let mut file = make(name, "128x128", &options);
+        let want = LensStreams {
+            full_range: range == "pc",
+            ten_bits: format == "yuv420p10le",
+            ..streams.clone()
+        };
+        assert_eq!(lens_streams(&mut file, None).unwrap(), want, "{name}");
+        let sound = sound_span(&mut file).unwrap().unwrap();
+        assert!(
+            sound.start_s == 0.0 && (sound.seconds - 0.2).abs() < 0.05,
+            "{sound:?}"
+        );
+    }
+
+    let one = ["-map", "0:v", "-c:v", "libx264", "-color_range", "pc"];
+    let mut both = make("both", "256x128", &one);
+    let side_by_side = LensStreams {
+        side_by_side: true,
+        ..streams.clone()
+    };
+    assert_eq!(lens_streams(&mut both, None).unwrap(), side_by_side);
+    assert!(side_by_side.is_small_copy() && !streams.is_small_copy());
+    // One lens in each file.
+    let (mut lens0, mut lens1) = (
+        make("lens0", "128x128", &one),
+        make("lens1", "128x128", &one),
+    );
+    assert_eq!(lens_streams(&mut lens0, Some(&mut lens1)).unwrap(), streams);
+    for (size, second) in [
+        ("128x128", None),
+        ("128x128", Some("64x64")),
+        ("100x128", None),
+    ] {
+        let mut file = make("bad", size, &one);
+        let mut second = second.map(|size| make("bad2", size, &one));
+        assert!(lens_streams(&mut file, second.as_mut()).is_err(), "{size}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn the_ffmpeg_arguments_of_the_library_give_the_frames_the_sound_and_the_date_of_the_range() {
     use insta360_stitch::ffmpeg::{DecoderArgs, EncoderArgs};
     use insta360_stitch::{Recording, RecordingOptions, RecordingPart};
