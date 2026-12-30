@@ -105,7 +105,7 @@ to the Studio export. Use `--no-rolling-shutter` to stitch without this correcti
 
 The stitch of each frame calculates the exact lens model on a grid, with the rotation of the
 frame: one ray for each 8 x 8 output pixels at 7680 x 3840 (approximately 0.375 degree), and one
-ray for each pixel below 1920. Between the grid points, the library interpolates the lens positions
+ray for each pixel up to a width of 960. Between the grid points, the library interpolates the lens positions
 linearly, because they change slowly. Thus, an 8K frame needs trigonometry for only 1/64 of its
 pixels. Outside the seam, only one lens is sampled. The chroma samples (4:2:0, left siting) use the
 same grid. Insta360 Studio uses a similar design on the GPU: a lens lookup map and a rotation
