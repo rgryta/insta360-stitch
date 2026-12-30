@@ -797,7 +797,8 @@ The two commands need ffmpeg 5.1 or later. Get the size, the frame rate and the 
 - **One file for each lens** (X3, ONE X2, ONE X). Give the `_10_` file as the second lens. In ffmpeg, lens 0 is `0:v:0`
   of the `_00_` file and lens 1 is `0:v:0` of the `_10_` file.
 - **A small copy (.lrv).** It has one stream with the two lenses side by side, lens 0 on the left: use the filter `crop`
-  in place of the two streams, and set the option for a small copy.
+  in place of the two streams, and set the option for a small copy. The ONE X writes its recordings with 50 frames/s in the
+  same form, at the full size: use `crop` there too, but without the option for a small copy.
 - **A source that is not in full range** (X6). Change the range to full in ffmpeg, before the last `format`:
   `scale=in_range=tv:out_range=pc,format=yuv420p12le`. Without the 12 bits, ffmpeg rounds the colours down.
 - **Bullet Time.** The streams have half the height: `band_offset` (`bandOffset` in Node.js and Kotlin) gives the row for the filter
@@ -824,7 +825,7 @@ an app then plays the 8K file of an X5 with 30 frames/s. All packages have it, a
 |---|---|---|
 | Rust | `LiveView::video(&stitcher, rotations, lens_size, small_copy)` | `LiveView::photo(&stitcher, lens_size)` |
 | Node.js | `recording.liveView(lensSize, smallCopy)` | `file.liveView(lensSize)` |
-| Python | `recording.live_view(lens_size, small_copy=False)` | `file.live_view(lens_size)` |
+| Python | `recording.live_view(lens_size, *, small_copy=False)` | `file.live_view(lens_size)` |
 | Kotlin, Java | `recording.liveView(lensSize, smallCopy)` | `file.liveView(lensSize)` |
 
 `lens_size` is the size of the lens streams in the file, or the height of the photo in the file. The textures can be smaller.
@@ -836,11 +837,18 @@ an app then plays the 8K file of an X5 with 30 frames/s. All packages have it, a
    which the user looks: x (right), y (up) and z (to the centre of the stitched picture).
 3. For each frame, call `points(n, directions)`: n is the frame of the range (0 for a photo). Each direction gets 5 values:
    x and y in the picture of lens 0, x and y in that of lens 1 (0 to 1, from the top left corner), and the weight of lens 0.
-4. Draw the mesh with these values. The fragment shader mixes the two lenses:
+   Python takes a `float32` array and gives bytes: `numpy.frombuffer(points, numpy.float32)`.
+4. On Android, change each position with the matrix of its `SurfaceTexture`. The matrix starts at the bottom left corner, and
+   it cuts the border that the decoder adds. Get it again after each `updateTexImage` with `getTransformMatrix`. In the
+   vertex shader: `p0 = (matrix0 * vec4(x0, 1.0 - y0, 0.0, 1.0)).xy`. Without it, a lens picture can be upside down.
+5. Draw the mesh with these values. The fragment shader mixes the two lenses:
 
 ```glsl
 color = w >= 1.0 ? texture(lens0, p0) : w <= 0.0 ? texture(lens1, p1) : mix(texture(lens1, p1), texture(lens0, p0), w);
 ```
+
+The streams of a Bullet Time clip show only the lower half of each lens. Use them as they are, without a pad. Where the
+position of the lens has y below 0, draw black.
 
 The picture is the same as that of a stitch without the seam flow and the colour fusion. Thus an object near the camera can
 be double at the seam. When the video stops, show the stitched frame from `VideoStitcher.frame`.
@@ -906,7 +914,7 @@ packages, your program does it. This is the packet, here for a photo of 11904 x 
  GPano:CroppedAreaLeftPixels="0" GPano:CroppedAreaTopPixels="0"/></rdf:RDF></x:xmpmeta>
 ```
 
-With sharp (0.34.3 or later): `.withXmp(packet)` before `.toFile`. With Pillow (11 or later): `save("out.jpg", xmp=packet.encode(),
+With sharp (0.34.3 or later): `.withXmp(packet)` before `.toFile`. sharp does not keep the EXIF data of the source. With Pillow (11 or later): `save("out.jpg", xmp=packet.encode(),
 exif=image.getexif())`, where `image` is the source as `Image.open` gave it.
 
 ## Photo stitch on the GPU

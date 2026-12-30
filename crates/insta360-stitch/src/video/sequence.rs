@@ -12,7 +12,7 @@ use crate::{FusionHistory, GpuMode};
 /// The frames on each side of a frame whose seam flows give the seam flow of the frame, as Insta360 (t - 2 to t + 2).
 const FLOW_RADIUS: usize = 2;
 
-/// The options of [`VideoStitcher::new`]. The default is that of Insta360 Studio.
+/// The options of [`VideoStitcher::new`]. The default is that of the CLI: Studio uses its neural network for the seam.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VideoStitcherOptions {
     /// Moves the picture of each lens at the seam, thus a near object does not show two times. Set it to `false` for

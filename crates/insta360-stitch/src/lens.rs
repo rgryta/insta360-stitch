@@ -662,6 +662,15 @@ pub fn blend_weight(valid0: bool, valid1: bool, alpha: f32) -> f32 {
     }
 }
 
+/// The height of the lens streams as a part of their width: less than 1 for the band streams of a Bullet Time recording
+/// (see [`band_offset`]).
+pub(crate) fn band_height(trailer: &Trailer) -> f64 {
+    match trailer.window_crop {
+        Some([_, _, w, h, _, _]) if h < w => h / w,
+        _ => 1.0,
+    }
+}
+
 /// The row at which a band stream goes in a square of its width. A Bullet Time recording has band streams: lens
 /// streams with half the height, which show the lower half of each lens. The lens model is for a square that ends with
 /// the band, thus pad each band to `width` x `width` with the band at this row (`width - height`). `None` for a square

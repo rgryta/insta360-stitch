@@ -75,6 +75,18 @@ impl FrameRotation {
     }
 }
 
+/// Refuses a rotation that the stitch cannot use.
+fn check_rotation(rotation: &FrameRotation) -> Result<()> {
+    let all = std::iter::once(&rotation.centre).chain(rotation.rows.iter().flatten());
+    if all.flatten().flatten().any(|v| !v.is_finite()) {
+        return invalid("the frame rotation is not finite");
+    }
+    if rotation.rows.iter().any(|rows| rows.len() == 1) {
+        return invalid("the row rotations of a lens need at least two times");
+    }
+    Ok(())
+}
+
 /// The rotation at the fraction `f` (0 = top row, 1 = bottom row) of evenly spaced row rotations. The rotations
 /// of one frame differ by less than a degree, thus a linear interpolation of the matrices is sufficient.
 fn row_rotation(rows: &[Mat3], f: f64) -> Mat3 {
@@ -360,10 +372,8 @@ impl FrameStitcher {
             let [x0, y0, x1, y1] = [0, 1, 2, 3].map(|i| (point[i] + 0.5) / size);
             [x0, y0, x1, y1, weight]
         };
-        #[cfg(feature = "parallel")]
-        return directions.par_iter().map(view).collect();
-        #[cfg(not(feature = "parallel"))]
-        return directions.iter().map(view).collect();
+        // On the thread of the caller, which draws: the threads of rayon can be busy with a stitch for 100 ms.
+        directions.iter().map(view).collect()
     }
 
     /// Stitches one frame. `rotation` is the output direction -> camera rotation of the frame
@@ -555,14 +565,7 @@ impl FrameStitcher {
                 out.len()
             ));
         }
-        let all = std::iter::once(&rotation.centre).chain(rotation.rows.iter().flatten());
-        if all.flatten().flatten().any(|v| !v.is_finite()) {
-            return invalid("the frame rotation is not finite");
-        }
-        if rotation.rows.iter().any(|rows| rows.len() == 1) {
-            return invalid("the row rotations of a lens need at least two times");
-        }
-        Ok(())
+        check_rotation(rotation)
     }
 
     /// As [`FrameStitcher::stitch_yuv420_flow`], with the colour `fusion` of the frame (from

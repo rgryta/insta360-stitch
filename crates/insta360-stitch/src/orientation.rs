@@ -564,10 +564,7 @@ pub fn rolling_rotations(
         return Ok(none());
     };
     // The part of the rows of the square that the stream has.
-    let band = match trailer.window_crop {
-        Some([_, _, w, h, _, _]) if h < w => h / w,
-        _ => 1.0,
-    };
+    let band = crate::lens::band_height(trailer);
     frames
         .iter()
         .enumerate()

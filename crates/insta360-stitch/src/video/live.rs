@@ -1,8 +1,8 @@
 //! The data to draw a live view: a player on a screen needs only the part of the sphere that is on the screen.
 
-use super::{FrameOptions, FrameRotation, FrameStitcher};
+use super::{check_rotation, FrameOptions, FrameRotation, FrameStitcher};
 use crate::error::{invalid, Error, Result};
-use crate::lens::LensModel;
+use crate::lens::{band_height, LensModel};
 use crate::math::IDENTITY;
 use crate::Stitcher;
 use std::sync::Arc;
@@ -15,6 +15,8 @@ use std::sync::Arc;
 pub struct LiveView {
     frames: FrameStitcher,
     rotations: Arc<[FrameRotation]>,
+    /// The height of the lens streams as a part of their width: below 1 for the band streams of Bullet Time.
+    band: f32,
 }
 
 impl LiveView {
@@ -30,9 +32,16 @@ impl LiveView {
             small_copy,
             ..Default::default()
         };
+        let rotations = rotations.into();
+        rotations.iter().try_for_each(check_rotation)?;
         Ok(LiveView {
             frames: stitcher.frame_stitcher_with(lens_size, &options)?,
-            rotations: rotations.into(),
+            rotations,
+            // A small copy has the full lens pictures.
+            band: match small_copy {
+                true => 1.0,
+                false => band_height(&stitcher.trailer) as f32,
+            },
         })
     }
 
@@ -43,6 +52,7 @@ impl LiveView {
         Ok(LiveView {
             frames: FrameStitcher::new(&model, lens_size, lens_size.saturating_mul(2))?,
             rotations: [FrameRotation::fixed(level)].into(),
+            band: 1.0,
         })
     }
 
@@ -52,6 +62,8 @@ impl LiveView {
     /// result has 5 values for each one: x and y in the picture of lens 0, x and y in that of lens 1 (0 to 1, from the
     /// top left corner of the lens picture), and the weight of lens 0 (0 to 1). When a weight is 0, the position in
     /// that lens has no meaning.
+    ///
+    /// The streams of a Bullet Time clip show only the lower half of each lens. Above it, y is less than 0: draw black.
     ///
     /// Between two corners of a mesh, a linear interpolation is sufficient when they are not more than 1 degree apart.
     pub fn points(&self, n: usize, directions: &[f32]) -> Result<Vec<f32>> {
@@ -63,10 +75,16 @@ impl LiveView {
         if !rest.is_empty() {
             return invalid("a direction has 3 values");
         }
-        Ok(self
-            .frames
-            .view_points(rotation, directions)
-            .into_flattened())
+        let mut points = self.frames.view_points(rotation, directions);
+        // The lens model is for a square that ends with the band (see `band_offset`).
+        if self.band < 1.0 {
+            for point in &mut points {
+                for y in [1, 3] {
+                    point[y] = 1.0 - (1.0 - point[y]) / self.band;
+                }
+            }
+        }
+        Ok(points.into_flattened())
     }
 }
 
@@ -164,5 +182,117 @@ mod tests {
             assert!(matches!(error, Error::InvalidArgument(_)), "{error}");
         }
         assert!(LiveView::photo(&stitcher, 7).is_err());
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn points_do_not_wait_for_a_stitch() {
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+        let bytes = include_bytes!("../../../../tests/fixtures/synthetic_x5.insp");
+        let stitcher = Stitcher::new(crate::parse_trailer(bytes).unwrap());
+        let view = LiveView::photo(&stitcher, 64).unwrap();
+        // All rayon threads are busy, as with the stitch of a frame.
+        let (stop, stopped) = channel::<()>();
+        let stopped = std::sync::Mutex::new(stopped);
+        std::thread::scope(|scope| {
+            scope.spawn(|| rayon::broadcast(|_| stopped.lock().unwrap().recv().is_err()));
+            std::thread::sleep(Duration::from_millis(200));
+            let (done, points) = channel();
+            scope.spawn(move || done.send(view.points(0, &[0.5; 3000]).unwrap().len()));
+            let got = points.recv_timeout(Duration::from_secs(5));
+            drop(stop);
+            assert_eq!(got, Ok(5000));
+        });
+    }
+
+    #[test]
+    fn a_video_uses_its_frame_and_the_small_copy() {
+        let bytes = include_bytes!("../../../../tests/fixtures/synthetic_x5.insp");
+        let stitcher = Stitcher::new(crate::parse_trailer(bytes).unwrap());
+        let turned = crate::math::rotate_matrix(12.0, -25.0, 40.0);
+        let rotations = [FrameRotation::fixed(IDENTITY), FrameRotation::fixed(turned)];
+        let d = [0.3f32, 0.2, 1.0];
+        for small_copy in [false, true] {
+            let view = LiveView::video(&stitcher, rotations.clone(), 832, small_copy).unwrap();
+            let options = FrameOptions {
+                small_copy,
+                ..Default::default()
+            };
+            let frames = stitcher.frame_stitcher_with(832, &options).unwrap();
+            for (n, rotation) in rotations.iter().enumerate() {
+                let want = frames.view_points(rotation, &[d]).into_flattened();
+                assert_eq!(view.points(n, &d).unwrap(), want);
+            }
+        }
+        let x = |small| {
+            LiveView::video(&stitcher, rotations.clone(), 832, small)
+                .unwrap()
+                .points(1, &d)
+                .unwrap()[0]
+        };
+        assert!(((x(true) - x(false)) * 832.0 - 0.39).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_photo_without_a_level_is_an_error() {
+        let bytes = include_bytes!("../../../../tests/fixtures/synthetic_x5.insp");
+        let mut stitcher = Stitcher::new(crate::parse_trailer(bytes).unwrap());
+        stitcher.level = Err("no motion data".into());
+        assert!(matches!(
+            LiveView::photo(&stitcher, 64),
+            Err(Error::Unsupported(_))
+        ));
+    }
+
+    #[test]
+    fn a_row_rotation_of_one_time_is_an_error() {
+        let bytes = include_bytes!("../../../../tests/fixtures/synthetic_x5.insp");
+        let stitcher = Stitcher::new(crate::parse_trailer(bytes).unwrap());
+        for wrong in [
+            FrameRotation {
+                centre: IDENTITY,
+                rows: [vec![IDENTITY], Vec::new()],
+            },
+            FrameRotation::fixed([[f64::NAN; 3]; 3]),
+        ] {
+            let view = LiveView::video(&stitcher, [wrong], 64, false);
+            assert!(matches!(view, Err(Error::InvalidArgument(_))));
+        }
+    }
+
+    #[test]
+    fn a_bullet_time_clip_has_the_rows_of_its_band_streams() {
+        let bytes = include_bytes!("../../../../tests/fixtures/synthetic_x5.insp");
+        let mut stitcher = Stitcher::new(crate::parse_trailer(bytes).unwrap());
+        stitcher.trailer.window_crop = Some([5376.0, 5376.0, 5312.0, 2656.0, 0.0, 1328.0]);
+        let row = crate::band_offset(&stitcher.trailer, 64, 32)
+            .unwrap()
+            .unwrap();
+        // Below and above the horizon.
+        let directions = [0.3, -0.4, 1.0, 0.3, 0.4, 1.0];
+        for small_copy in [false, true] {
+            let rotations = [FrameRotation::fixed(IDENTITY)];
+            let view = LiveView::video(&stitcher, rotations.clone(), 64, small_copy).unwrap();
+            let got = view.points(0, &directions).unwrap();
+            let square = view
+                .frames
+                .view_points(&rotations[0], directions.as_chunks().0);
+            for (got, mut want) in got.as_chunks::<5>().0.iter().zip(square) {
+                // A small copy has the full square.
+                if !small_copy {
+                    for y in [1, 3] {
+                        want[y] = (want[y] * 64.0 - row as f32) / 32.0;
+                    }
+                }
+                let near = got
+                    .iter()
+                    .zip(want)
+                    .all(|(got, want)| (got - want).abs() < 1e-5);
+                assert!(near, "{got:?} {want:?}");
+            }
+            assert!((0.0..1.0).contains(&got[1]), "{got:?}");
+            assert_eq!(got[6] < 0.0, !small_copy, "{got:?}");
+        }
     }
 }
