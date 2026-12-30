@@ -270,7 +270,7 @@ impl Shared {
             // Without the fast picture, the sharp one comes, or its error.
             if let Ok(Some(frame)) = self.one_frame(decode) {
                 // The time stays that of the mouse: the picture can be a key frame before it, and the mouse can move on.
-                self.show_picture(track.stitch(n, &frame)?, None);
+                self.show_picture(track.picture(n, frame)?, None);
             }
             if !self.wait(PAUSE) {
                 return Ok(());
@@ -286,7 +286,7 @@ impl Shared {
             frame => frame?,
         };
         if let Some(frame) = frame {
-            self.show_picture(track.stitch(n, &frame)?, Some(track.time_of(n)));
+            self.show_picture(track.picture(n, frame)?, Some(track.time_of(n)));
         }
         Ok(())
     }
@@ -316,7 +316,7 @@ impl Shared {
                 // Also the decoder is too slow. The video then plays more slowly, and the sound has gaps.
                 clock.set(due);
             }
-            let picture = track.stitch(n, &frame)?;
+            let picture = track.picture(n, frame)?;
             skipped = 0;
             let early = clock.now().map_or(0.0, |now| due - now);
             let go_on = self.wait(Duration::from_secs_f64(early.max(0.0)));
@@ -447,7 +447,7 @@ mod tests {
     }
 
     /// Makes a file of the camera at 30 fps with a key frame each 10 frames. The grey level of frame n is 4 n. The output
-    /// of a recording is 512 pixels wide, that of a small copy (`.lrv`) 256. `start`: the time (s) of the first frame on
+    /// of a recording is 512 pixels wide, its lens pictures 256, and those of a small copy (`.lrv`) 128. `start`: the time (s) of the first frame on
     /// the clock of the camera.
     fn make(output: &Path, frames: usize, start: u64, fields: &[Vec<u8>]) {
         let (size, lenses, maps): (_, _, &[&str]) = match output.extension() {
@@ -617,7 +617,7 @@ mod tests {
         };
         let player = Player::start(8192, || {});
         open(&player, input);
-        assert_eq!(picture(&player), (256, 0, 0.0));
+        assert_eq!(picture(&player), (128, 0, 0.0));
         assert_eq!(picture(&player), (512, 0, 0.0));
         let media = player.shown().media.clone().unwrap();
         assert_eq!(
@@ -629,7 +629,7 @@ mod tests {
             drag: true,
         });
         // The time of the mouse stays, then the time is that of the frame.
-        assert_eq!(picture(&player), (256, 37, 1.24));
+        assert_eq!(picture(&player), (128, 37, 1.24));
         assert_eq!(picture(&player), (512, 37, 37.0 / 30.0));
         // Without a drag: only the sharp picture.
         player.ask(Want::Jump {
@@ -653,7 +653,7 @@ mod tests {
         for (frame, key) in [(37, 30), (40, 40), (59, 50)] {
             let time = frame as f64 / 30.0;
             player.ask(Want::Jump { time, drag: true });
-            assert_eq!(picture(&player), (512, key, time));
+            assert_eq!(picture(&player), (256, key, time));
             assert_eq!(picture(&player), (512, frame, time));
         }
         drop(player);
@@ -690,9 +690,9 @@ mod tests {
         };
         let (player, pictures) = recorded();
         open(&player, input);
-        assert_eq!(pictures.next().picture, (256, 0, 0.0));
+        assert_eq!(pictures.next().picture, (128, 0, 0.0));
         assert_eq!(pictures.next().picture, (512, 0, 0.0));
-        for (original, width) in [(false, 256), (true, 512)] {
+        for (original, width) in [(false, 128), (true, 256)] {
             player.ask(Want::Play {
                 time: 1.0,
                 original,
@@ -727,7 +727,7 @@ mod tests {
         });
         assert!(!player.shown().playing);
         let mut last = pictures.next();
-        while last.picture.0 == 256 {
+        while last.picture.0 == 128 {
             last = pictures.next();
         }
         assert_eq!(last.picture, (512, 15, 0.5));
@@ -785,7 +785,7 @@ mod tests {
             original: true,
         });
         let (first, second) = (pictures.next(), pictures.next());
-        assert_eq!(first.picture, (512, 0, 2.0));
+        assert_eq!(first.picture, (256, 0, 2.0));
         // The damage is 1.6 s long.
         let seconds = (second.at - first.at).as_secs_f64();
         assert!(seconds < 1.2, "{seconds}");
@@ -803,18 +803,18 @@ mod tests {
         open(&player, input);
         assert_eq!(
             (pictures.next().picture.0, pictures.next().picture.0),
-            (256, 512)
+            (128, 512)
         );
         let jump = |time: f64, drag: bool| player.ask(Want::Jump { time, drag });
         jump(1.5, false);
         error_of(&player);
         jump(0.5, true);
         let fast = pictures.next();
-        assert_eq!((fast.picture, fast.error), ((256, 15, 0.5), None));
+        assert_eq!((fast.picture, fast.error), ((128, 15, 0.5), None));
         assert_eq!(pictures.next().picture, (512, 15, 0.5));
         // The fast picture is good, and the sharp one is not: the error stays.
         jump(1.5, true);
-        assert_eq!(pictures.next().picture, (256, 45, 1.5));
+        assert_eq!(pictures.next().picture, (128, 45, 1.5));
         error_of(&player);
         std::thread::sleep(2 * PAUSE);
         assert!(player.shown().error.is_some());
@@ -880,14 +880,14 @@ mod tests {
         damage(&input, 0);
         let (player, pictures) = recorded();
         open(&player, input);
-        assert_eq!(pictures.next().picture, (256, 0, 0.0));
+        assert_eq!(pictures.next().picture, (128, 0, 0.0));
         error_of(&player);
         player.ask(Want::Play {
             time: 1.0,
             original: false,
         });
         let first = pictures.next();
-        assert_eq!((first.picture, first.error), ((256, 30, 1.0), None));
+        assert_eq!((first.picture, first.error), ((128, 30, 1.0), None));
         drop(player);
         std::fs::remove_dir_all(folder).ok();
     }
@@ -903,7 +903,7 @@ mod tests {
             open(&player, input.clone());
             assert_eq!(
                 (pictures.next().picture.0, pictures.next().picture.0),
-                (256, 512)
+                (128, 512)
             );
             player.ask(Want::Play {
                 time: 1.5,
@@ -911,7 +911,7 @@ mod tests {
             });
             let end = 59.0 / 30.0;
             let mut last = pictures.next();
-            while last.picture.0 == 256 {
+            while last.picture.0 == 128 {
                 assert!(last.picture.2 <= end, "{:?}", last.picture);
                 last = pictures.next();
             }
@@ -927,7 +927,7 @@ mod tests {
         };
         let player = Player::start(256, || {});
         open(&player, input);
-        assert_eq!(picture(&player), (256, 0, 0.0));
+        assert_eq!(picture(&player), (128, 0, 0.0));
         drop(player);
         std::fs::remove_dir_all(folder).ok();
     }

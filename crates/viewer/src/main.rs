@@ -448,6 +448,7 @@ mod tests {
             width: 2,
             height: 2,
             yuv: false,
+            live: None,
             data: vec![0; 16],
         });
         app.player.shown().seen = true;
