@@ -1138,16 +1138,15 @@ fn codec_args(options: &VideoOptions, probe: &Probe, fps: f64) -> Vec<String> {
     args
 }
 
-/// Reads frames of `bytes` from `source` into buffers from `free`, and sends each full buffer to `full`.
+/// Reads frames of `bytes` from `source` and sends each full frame to `full`.
 /// It stops at the end of the stream, after `limit` frames, or when the receiver stops.
 fn read_frames(
     mut source: impl Read,
     bytes: usize,
     limit: usize,
     full: SyncSender<Vec<u8>>,
-) -> std::io::Result<usize> {
-    let mut count = 0;
-    while count < limit {
+) -> std::io::Result<()> {
+    for _ in 0..limit {
         let mut buffer = vec![0; bytes];
         match source.read_exact(&mut buffer) {
             Ok(()) => {}
@@ -1157,9 +1156,8 @@ fn read_frames(
         if full.send(buffer).is_err() {
             break;
         }
-        count += 1;
     }
-    Ok(count)
+    Ok(())
 }
 
 /// Filters the frames that go to `inner` with the block denoise. Each frame is `frame_bytes` bytes, and `write` can
@@ -2357,7 +2355,7 @@ mod tests {
         // `video` renames a file to the output: as root, this replaced /dev/null.
         let input = folder.join("no-such.insv");
         let options = test_video_options();
-        let error = video(&[input], Path::new("/dev/null"), &options, 1, GpuMode::Off);
+        let error = video(&[input], Path::new("/dev/null"), &options, GpuMode::Off);
         let error = error.unwrap_err().to_string();
         assert!(
             error.contains("the output /dev/null is not a file"),
@@ -4035,11 +4033,11 @@ mod tests {
         let data: Vec<u8> = (0..10).collect();
         let run = |limit: usize| {
             let (full_tx, full) = sync_channel(4);
-            let n = read_frames(&data[..], 4, limit, full_tx).unwrap();
-            (n, full.iter().collect::<Vec<_>>())
+            read_frames(&data[..], 4, limit, full_tx).unwrap();
+            full.iter().collect::<Vec<_>>()
         };
         // 10 bytes in frames of 4: two full frames, the rest is not a frame.
-        assert_eq!(run(10), (2, vec![vec![0, 1, 2, 3], vec![4, 5, 6, 7]]));
-        assert_eq!(run(1), (1, vec![vec![0, 1, 2, 3]]));
+        assert_eq!(run(10), vec![vec![0, 1, 2, 3], vec![4, 5, 6, 7]]);
+        assert_eq!(run(1), vec![vec![0, 1, 2, 3]]);
     }
 }

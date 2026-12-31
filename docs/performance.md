@@ -6,7 +6,7 @@ The CLI stitches a photo of 11904x5952 pixels on the processor in approximately 
 decode and encode, on a desktop computer with 24 threads. The rows are independent, thus the
 library uses all processor cores. The JPEG encode uses the same threads: each row of blocks is a stripe that
 ends with a restart marker, thus the threads encode stripes at the same time. With one stitch thread (`--threads 1`), the CLI takes 15 s. The seam flow and the colour
-fusion are calculated one time for each photo (0.4 s for the seam flow, on one thread).
+fusion are calculated one time for each photo (0.4 s for the seam flow with one thread).
 
 The CLI needs approximately 240 MB of memory for this photo (310 MB with the GPU). The decoded source uses 212 MB.
 On the processor, the CLI stitches 64 rows at a time (256 rows on the GPU) and gives them directly to the JPEG encoder. Thus, it does not keep
