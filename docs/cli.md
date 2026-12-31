@@ -3,6 +3,7 @@
 ```sh
 insta360-stitch gpx VID_20260101_100000_00_001.insv track.gpx   # Writes the GPS track as a GPX file
 insta360-stitch info VID_20260101_100000_00_001.insv      # Shows the trailer data as JSON
+insta360-stitch list DCIM/Camera01      # Shows which files belong together, as JSON
 insta360-stitch photo IMG_20260101_100000_00_002.insp out.jpg
 insta360-stitch preview VID_20260101_100000_00_001.insv poster.jpg   # Writes the small preview from the camera
 insta360-stitch video VID_20260101_100000_00_001.insv out.mp4 --preset veryfast
@@ -31,7 +32,8 @@ output, and the exit code is 1. A wrong option gives the exit code 2.
 
 ## Info
 
-The `info` command writes the data of the trailer as JSON:
+The `info` command writes the data of the trailer as JSON. It also works for a file that the library cannot stitch, for example
+of a camera with one lens:
 
 | Key | Value |
 |---|---|
@@ -40,14 +42,39 @@ The `info` command writes the data of the trailer as JSON:
 | `lensType` | The lens type of the camera (113 for the X5). |
 | `accessory`, `offsetState` | The name and the number of the lens guard or accessory: for example `Protect_A` (4, the standard guard), `Protect_S` (5, the premium guard), `DivingWater` (2) or `Filter_ND16` (7). Without one, `null` and 0. |
 | `recordingMode`, `subMediaType` | The name and the number of the recording mode, for example `VIDEO_TIMESHIFT` (9). `null` if the file has none. |
+| `hdr` | `true` for an HDR video, and for a photo of an HDR bracket. |
 | `iso` | The ISO of the recording, or `null` with automatic exposure. |
 | `calibration` | The size of the calibration frame (`width`, `height`). |
 | `localTime` | The local time of the camera at the recording. |
+| `startTimeMs` | The UTC time at the start of a video, in ms from 1970-01-01. `null` for a photo, and for many videos of the X3 and the older cameras: they do not have it. |
+| `position` | The first GPS position (`latitude` and `longitude` in degrees, `altitude` in metres), or `null` without GPS data. |
+| `streams` | The lens streams of a video: the size of one lens (`width`, `height`), `fps`, `frameCount`, `seconds` and `tenBits`. `null` for a photo, and when the file of the second lens (`_10_`) is not in the folder. For a long recording, these are the values of this file, not of all the parts. |
 | `firstFrameUs` | The time of the first frame on the clock of the motion sensor (µs). |
 | `imuSamples` | The number of motion sensor samples in the first 120 s. |
 | `flickerSpansMs` | The spans with flicker (see [Anti-flicker](#anti-flicker)). |
-| `highlightsMs` | The highlight marks that you set during the recording, in ms from the first frame. |
+| `highlightsMs` | The highlight marks that you set during the recording, in ms from the first frame. For a TimeShift, this is the time of the recording, not that of its shorter video. |
 | `preview` | The size of the small preview of the camera (`width`, `height`), or `null`. |
+
+## List
+
+The `list` command writes the files of a folder as JSON, in groups. A group is one recording or one photo. It has more than one
+file for a long recording (its parts, in order) and for the photos of an HDR bracket or a burst:
+
+```json
+[
+  [
+    {
+      "path": "DCIM/Camera01/VID_20260101_100000_00_001.insv",
+      "secondLens": null,
+      "smallCopy": "DCIM/Camera01/LRV_20260101_100000_01_001.lrv"
+    }
+  ]
+]
+```
+
+`secondLens` is the file of lens 1 of an older camera (`_10_`), and `smallCopy` is the `.lrv` file. To stitch a recording, give the
+`path` of all the files in its group to `video`. The command uses only the names: it does not open the files, and it does not
+look in the folders in this folder.
 
 ## Preview
 
@@ -527,6 +554,10 @@ no 360 video metadata, and its `moov` box is at the end of the file.
 
 The output keeps the global metadata of the `.insv` file, for example `creation_time`, the audio
 and the colour tags (BT.709). The output always has full range.
+
+When the recording has GPS data, the output has its first position, as the video of a phone. Photo programs show the video
+on a map with it. Thus, each person who gets the file can see where you made it. To leave the position out, use
+`--encoder-arg=-metadata --encoder-arg=location=`.
 
 The tool writes its temporary files in a folder next to the output, not in the system temporary
 folder. That folder can be in memory, and a long 8K video can be larger than the memory. Thus,

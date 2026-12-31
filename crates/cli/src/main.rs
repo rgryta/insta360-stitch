@@ -15,11 +15,12 @@ use insta360_stitch::math::IDENTITY;
 #[cfg(feature = "gpu")]
 use insta360_stitch::GpuStitcher;
 use insta360_stitch::{
-    band_offset, check_different_files, exif_segment, first_lens_of, gps_track, merge_bracket,
-    next_part_of, panorama_xmp, preview_rgb, read_preview, stitch_photo_band, trailer_length,
-    write_spherical_mp4_file, Defringer, DenoiseSettings, Denoiser, FrameOptions, GpuMode, Image,
-    LensModel, PhotoSeam, RecordingOptions, SeamModel, Stabilization, Stitcher, Trailer,
-    VideoStitcher, VideoStitcherOptions, MAX_VIDEO_WIDTH, TAIL_LENGTH,
+    band_offset, check_different_files, exif_segment, first_lens_of, gps_track, group_files,
+    lens_streams, merge_bracket, next_part_of, panorama_xmp, preview_rgb, read_preview,
+    second_lens_of, stitch_photo_band, trailer_length, write_spherical_mp4_file, Defringer,
+    DenoiseSettings, Denoiser, FrameOptions, GpuMode, Image, LensModel, LensStreams, PhotoSeam,
+    RecordingOptions, SeamModel, Stabilization, Stitcher, Trailer, VideoStitcher,
+    VideoStitcherOptions, MAX_VIDEO_WIDTH, TAIL_LENGTH,
 };
 use jpeg_encoder::{ColorType, Encoder, EncodingError};
 use rayon::prelude::*;
@@ -87,6 +88,9 @@ enum Commands {
     },
     /// Shows the data in the trailer of a file, as JSON
     Info { file: PathBuf },
+    /// Shows which files of a folder belong together, as JSON: a list of recordings and photos, each with its files. A
+    /// long video and an HDR bracket have more than one file. The folders in this folder are not in the list
+    List { folder: PathBuf },
     /// Stitches a .insp photo into an equirectangular JPEG
     Photo {
         input: PathBuf,
@@ -243,9 +247,6 @@ struct VideoOptions {
     /// (`mctf_process_type` 2)
     #[arg(long)]
     no_denoise: bool,
-    /// The default. Older command lines can still give it
-    #[arg(long, hide = true, conflicts_with = "no_denoise")]
-    denoise: bool,
     /// The strength of the denoise, as a factor of the default (1.0). A larger factor filters more noise and changes
     /// the pixels more. Insta360 Studio filters a video with a high ISO more strongly: if you set the ISO by hand,
     /// the default grows with it (see docs/cli.md). From more than 0 up to 16. Not with `--no-denoise`
@@ -334,6 +335,7 @@ fn main() -> ExitCode {
     let result = match cli.command {
         Commands::Gpx { input, output, raw } => gpx(&input, &output, !raw),
         Commands::Info { file } => info(&file),
+        Commands::List { folder } => list(&folder),
         Commands::Photo {
             input,
             output,
@@ -397,6 +399,20 @@ fn info(path: &Path) -> Result<()> {
     let stitcher = Stitcher::new(trailer_of(path)?);
     let trailer = &stitcher.trailer;
     let [width, height] = trailer.calibration_frame();
+    let position = trailer.gps_track(true).first().map(|at| {
+        serde_json::json!({ "latitude": at.latitude, "longitude": at.longitude, "altitude": at.altitude_m })
+    });
+    // A photo has no lens streams.
+    let streams = streams_of(path).ok().map(|streams| {
+        serde_json::json!({
+            "width": streams.size,
+            "height": streams.height,
+            "fps": streams.fps(),
+            "frameCount": streams.frame_count,
+            "seconds": streams.frame_count as f64 / streams.fps(),
+            "tenBits": streams.ten_bits,
+        })
+    });
     let json = serde_json::json!({
         "stitchable": stitcher.unsupported_reason().is_none(),
         "reason": stitcher.unsupported_reason(),
@@ -406,21 +422,55 @@ fn info(path: &Path) -> Result<()> {
         "offsetState": u64::from(trailer.offset_state),
         "recordingMode": trailer.recording_mode(),
         "subMediaType": trailer.sub_media_type.map(u64::from),
+        "hdr": trailer.is_hdr(),
         "iso": trailer.iso,
         "calibration": { "width": width, "height": height },
         "localTime": trailer.local_time,
+        "startTimeMs": trailer.start_time_ms(),
+        "position": position,
+        "streams": streams,
         "firstFrameUs": trailer.first_frame_us,
         "imuSamples": trailer.imu.as_ref().map_or(0, |imu| imu.len()),
         "flickerSpansMs": trailer.flicker_spans_ms(),
         "highlightsMs": trailer.highlights_ms(),
         "preview": trailer.preview_size().map(|(width, height)| serde_json::json!({ "width": width, "height": height })),
     });
-    writeln!(
-        std::io::stdout(),
-        "{}",
-        serde_json::to_string_pretty(&json)?
-    )
-    .map_err(|e| format!("cannot write the JSON: {e}").into())
+    write_json(&json)
+}
+
+/// The lens streams of the video `path`. The file of the second lens is found by its name.
+fn streams_of(path: &Path) -> Result<LensStreams> {
+    let read = |path: &Path| open(path).map(BufReader::new);
+    let second_lens = second_lens_of(path).filter(|file| file.exists());
+    let mut second_lens = second_lens.as_deref().map(read).transpose()?;
+    Ok(lens_streams(&mut read(path)?, second_lens.as_mut())?)
+}
+
+fn list(folder: &Path) -> Result<()> {
+    let files = std::fs::read_dir(folder)
+        .and_then(|entries| {
+            entries
+                .map(|entry| Ok(entry?.path()))
+                .collect::<std::io::Result<Vec<_>>>()
+        })
+        .map_err(|e| format!("cannot read the folder {}: {e}", folder.display()))?;
+    let text = |path: PathBuf| path.display().to_string();
+    let groups = group_files(&files).into_iter().map(|group| {
+        let files = group.into_iter().map(|file| {
+            serde_json::json!({
+                "path": text(file.path),
+                "secondLens": file.second_lens.map(text),
+                "smallCopy": file.small_copy.map(text),
+            })
+        });
+        files.collect::<Vec<_>>()
+    });
+    write_json(&groups.collect::<Vec<_>>().into())
+}
+
+fn write_json(json: &serde_json::Value) -> Result<()> {
+    writeln!(std::io::stdout(), "{json:#}")
+        .map_err(|e| format!("cannot write the JSON: {e}").into())
 }
 
 /// The number of output rows that the CLI stitches at one time on the processor.
@@ -1526,6 +1576,7 @@ fn encoder_command(
             },
             (None, None) => Sound::Copy,
         },
+        place: probe.place,
         video: &video,
         // ffmpeg writes moov at the end. with_360_metadata moves it to the start and adds the 360 video metadata.
         output: stitched,
@@ -1638,6 +1689,7 @@ fn video(inputs: &[PathBuf], output: &Path, options: &VideoOptions, gpu: GpuMode
             false => 0,
         },
     };
+    probe.place = recording.gps_track(true).first().copied();
     let (stitcher, rotations) = (recording.stitcher, recording.rotations);
     // For an output that is narrower than two lens streams, ffmpeg scales the lenses down first (area filter).
     // Thus, the stitch does not alias, and the pipe moves less data.
@@ -2781,7 +2833,6 @@ mod tests {
             no_color_fusion: false,
             bullet_time_view: false,
             no_denoise: false,
-            denoise: false,
             denoise_strength: None,
             defringe: false,
             wind_filter: false,
@@ -2826,6 +2877,7 @@ mod tests {
                 start_s: 0.0,
                 wrong_times: false,
                 audio_list: None,
+                place: None,
             }
         );
         // A small copy (.lrv): one stream with the two lenses.

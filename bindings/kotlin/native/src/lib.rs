@@ -199,6 +199,15 @@ impl Handle {
         u64::from(self.stitcher.trailer.offset_state) as i32
     }
 
+    /// 0 if the file does not have it.
+    fn start_time_ms(&self) -> i64 {
+        self.stitcher.trailer.start_time_ms().unwrap_or(0) as i64
+    }
+
+    fn is_hdr(&self) -> bool {
+        self.stitcher.trailer.is_hdr()
+    }
+
     fn is_pure_video(&self) -> bool {
         self.stitcher.trailer.is_pure_video()
     }

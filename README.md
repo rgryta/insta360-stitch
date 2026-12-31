@@ -88,6 +88,7 @@ gives the tested modes and the measured difference to Insta360 Studio.
 ```sh
 insta360-stitch gpx VID_20260101_100000_00_001.insv track.gpx   # Writes the GPS track as a GPX file
 insta360-stitch info VID_20260101_100000_00_001.insv      # Shows the trailer data as JSON
+insta360-stitch list DCIM/Camera01      # Shows which files belong together, as JSON
 insta360-stitch photo IMG_20260101_100000_00_002.insp out.jpg
 insta360-stitch preview VID_20260101_100000_00_001.insv poster.jpg   # Writes the small preview from the camera
 insta360-stitch video VID_20260101_100000_00_001.insv out.mp4 --preset veryfast

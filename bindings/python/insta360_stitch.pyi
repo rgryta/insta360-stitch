@@ -51,6 +51,13 @@ class Insta360File:
     def offset_state(self) -> int:
         """The number of the lens guard or accessory: 0 = none, 4 = standard guard, 5 = premium guard. See ``accessory``."""
     @property
+    def start_time_ms(self) -> int | None:
+        """The UTC time at the start of a video, in ms from 1970-01-01, from the clock of the camera. ``None`` for a photo,
+        and for many videos of the X3 and the older cameras: they do not have it."""
+    @property
+    def is_hdr(self) -> bool:
+        """Is ``True`` for an HDR video, and for a photo of an HDR bracket."""
+    @property
     def is_pure_video(self) -> bool:
         """Is ``True`` for a ``PUREVIDEO`` (night) recording: the camera already filters its noise in time."""
     @property

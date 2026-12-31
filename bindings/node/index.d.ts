@@ -240,6 +240,13 @@ export declare class Insta360File {
   get accessory(): string | null
   /** The number of the lens guard or accessory: 0 = none, 4 = standard guard, 5 = premium guard. See `accessory`. */
   get offsetState(): number
+  /**
+   * The UTC time at the start of a video, in ms from 1970-01-01, from the clock of the camera: `new Date(file.startTimeMs)`.
+   * Null for a photo, and for many videos of the X3 and the older cameras: they do not have it.
+   */
+  get startTimeMs(): number | null
+  /** Is `true` for an HDR video, and for a photo of an HDR bracket. */
+  get isHdr(): boolean
   /** Is `true` for a `PUREVIDEO` (night) recording: the camera already filters its noise in time. */
   get isPureVideo(): boolean
   /** Is `true` when Insta360 Studio denoises this video. Studio does not denoise a video that the camera chip already filtered in time (`mctf_process_type` 2). */

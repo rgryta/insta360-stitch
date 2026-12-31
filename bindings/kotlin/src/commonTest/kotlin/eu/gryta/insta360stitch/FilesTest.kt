@@ -93,6 +93,13 @@ class FilesTest {
     }
 
     @Test
+    fun givesTheStartTimeAndTheHdrMode() = runTest {
+        val video = tempFile("VID_4.insv", syntheticFile(field(36, 1_787_280_787_000) + field(97, 2)))
+        Insta360File.open(video).use { assertEquals(1_787_280_787_000 to true, it.startTimeMs to it.isHdr) }
+        Insta360File.open(tempFile("IMG_4.insp", syntheticFile())).use { assertEquals(null to false, it.startTimeMs to it.isHdr) }
+    }
+
+    @Test
     fun givesTheNameOfTheAccessory() = runTest {
         for ((state, name) in listOf(0L to null, 5L to "Protect_S", 2L to "DivingWater", 99L to null)) {
             Insta360File.open(tempFile("IMG_$state.insp", syntheticFile(field(68, state)))).use {

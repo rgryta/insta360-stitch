@@ -147,7 +147,7 @@ type PhotoPlan = std::sync::Arc<(LensModel, PhotoSeam)>;
 
 /// The size, the channels and a fingerprint of the pixels of a photo.
 /// shortcut: the fingerprint reads 65536 bytes spread over the photo; two photos that differ only in other bytes
-/// share a seam. Upgrade: let the caller keep the seam (`stitch_photo_band_with`).
+/// share a seam. Upgrade: the caller keeps the seam (`PhotoSeam` and `stitch_photo_band`).
 #[derive(PartialEq, Eq, Clone, Copy)]
 struct PhotoKey(usize, usize, usize, u64);
 

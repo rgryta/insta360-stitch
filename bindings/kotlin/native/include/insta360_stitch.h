@@ -78,6 +78,10 @@ char *i360_recording_mode(const I360File *file);
 /* The lens guard or accessory: its name (NULL without one, and for an unknown one), and its number (0 without one). */
 char *i360_accessory(const I360File *file);
 int32_t i360_offset_state(const I360File *file);
+/* The UTC time at the start of a video, in ms from 1970-01-01. 0 if the file does not have it. */
+int64_t i360_start_time_ms(const I360File *file);
+/* True for an HDR video, and for a photo of an HDR bracket. */
+bool i360_is_hdr(const I360File *file);
 /* True for a PUREVIDEO (night) recording: the camera already filters its noise in time. */
 bool i360_is_pure_video(const I360File *file);
 /* True when Insta360 Studio denoises this video (not when the camera chip already filtered it in time). */

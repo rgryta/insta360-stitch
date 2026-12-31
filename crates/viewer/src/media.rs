@@ -6,9 +6,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use insta360_stitch::{
-    band_offset, next_part_of, stitch_photo, video_key_samples, video_sample_times, FrameOptions,
-    FrameRotation, Image, LiveView, RecordingOptions, Stitcher, VideoStitcher,
-    VideoStitcherOptions,
+    band_offset, next_part_of, video_key_samples, video_sample_times, FrameOptions, FrameRotation,
+    Image, LiveView, RecordingOptions, Stitcher, VideoStitcher, VideoStitcherOptions,
 };
 
 use crate::input::*;
@@ -69,7 +68,7 @@ pub fn photo(path: &Path, limit: usize, notes: &mut Vec<String>) -> Result<Pictu
         channels: 3,
         data: decoded.as_raw(),
     };
-    let stitched = stitch_photo(&source, &stitcher.model(height)?)?;
+    let stitched = stitcher.photo(&source, None)?;
     Ok(rgba(&stitched, width, height, width.div_ceil(limit)))
 }
 

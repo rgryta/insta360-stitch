@@ -898,6 +898,15 @@ test('gives the camera and the recording mode', async () => {
   assert.deepEqual([plain.camera, plain.recordingMode], [null, null]);
 });
 
+test('gives the start time and the HDR mode', async () => {
+  const start = 1_787_280_787_000;
+  const open = (extra, name) => Insta360File.open(syntheticX5(extra, name));
+  const video = await open(Buffer.concat([field(36, start), field(97, 2)]), 'VID_1.insv');
+  assert.deepEqual([video.startTimeMs, video.isHdr], [start, true]);
+  const photo = await Insta360File.open(syntheticX5());
+  assert.deepEqual([photo.startTimeMs, photo.isHdr], [null, false]);
+});
+
 test('gives the name of the accessory', async () => {
   const open = (state) => Insta360File.open(syntheticX5(field(68, state), `IMG_${state}.insp`));
   const files = await Promise.all([0, 5, 2, 99].map(open));

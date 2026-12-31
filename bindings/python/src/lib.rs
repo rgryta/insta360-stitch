@@ -293,6 +293,19 @@ impl Insta360File {
         self.stitcher.trailer.offset_state.into()
     }
 
+    /// The UTC time at the start of a video, in ms from 1970-01-01, from the clock of the camera. ``None`` for a photo, and
+    /// for many videos of the X3 and the older cameras: they do not have it.
+    #[getter]
+    fn start_time_ms(&self) -> Option<u64> {
+        self.stitcher.trailer.start_time_ms()
+    }
+
+    /// Is ``True`` for an HDR video, and for a photo of an HDR bracket.
+    #[getter]
+    fn is_hdr(&self) -> bool {
+        self.stitcher.trailer.is_hdr()
+    }
+
     /// Is ``True`` for a ``PUREVIDEO`` (night) recording: the camera already filters its noise in time.
     #[getter]
     fn is_pure_video(&self) -> bool {

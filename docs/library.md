@@ -90,8 +90,7 @@ bracket and stitches the result (`merge_bracket` only merges them). `Trailer::gp
 `Trailer::gpx` give the GPS track, and `Trailer::highlights_ms` gives the highlight marks. The marks of a TimeShift are in
 the time of the recording, not in that of its shorter video: `Recording::highlights_ms` gives the time of the video.
 All packages have these functions. For the functions that group the files and read the header of a video, see
-[The files of the camera](#the-files-of-the-camera). See the API documentation on docs.rs. It shows only the default features. `cargo doc --open`
-in your project also shows the parts of `gpu`, `wind-filter` and `seam-model`, if your project uses these features.
+[The files of the camera](#the-files-of-the-camera). See the API documentation on docs.rs.
 
 ## Node.js
 
@@ -131,7 +130,7 @@ Do not change or transfer the input buffer of `stitchPhoto`, `stitchPhotoBand`, 
 Each stitch uses one thread of the libuv thread pool until it is complete. The pool has 4 threads.
 To make it larger, set `UV_THREADPOOL_SIZE`.
 
-The package needs Node.js 18 or later. Other members of `Insta360File`: `localTime`, `offsetState`, `isPureVideo` and
+The package needs Node.js 18 or later. Other members of `Insta360File`: `localTime`, `offsetState`, `isPureVideo`, `isHdr` and
 `iso`. The module also has `cameraUtcOffsetMinutes(localTime, utcUnixSeconds)`. A `Denoiser` has `frameBytes`, the size of one frame.
 
 ### Stabilized video
@@ -297,7 +296,7 @@ The stitch functions of the Python package accept `bytes`, `bytearray`, `memoryv
 while the function runs.
 
 Other members of `Insta360File`: `preview()` and `preview_size` (the small preview of the camera), `local_time`,
-`offset_state`, `is_pure_video` and `iso`. The module also has
+`offset_state`, `is_pure_video`, `is_hdr` and `iso`. The module also has
 `camera_utc_offset_minutes(local_time, utc_unix_seconds)`. A `Denoiser` has `frame_bytes`, the size of one frame.
 
 ### Stabilized video
@@ -456,8 +455,8 @@ val recording = contentResolver.openFileDescriptor(uri, "r")!!.use {
 }
 ```
 
-`addSphericalMetadata`, `addPhotoMetadata` and `lensStreams` need file paths, also on Android. Give them files in
-the cache folder of the app.
+`lensStreams` and `addPhotoMetadata` take an open file too (Java: `OpenFiles.lensStreams` and `OpenFiles.addPhotoMetadata`).
+`addSphericalMetadata` needs file paths, also on Android. Give it files in the cache folder of the app.
 
 For a stabilized video, see [Stabilized video](#stabilized-video-2). For a player, see [Live view](#live-view).
 
@@ -564,8 +563,27 @@ fun lensFrame(images: List<Image>, lensSize: Int, frame: ByteArray) {
   `tenBits = true`.
 - **Output.** A stitched frame has the planes Y, U and V in full range, with the colours of BT.709. For a view in 360 degrees,
   load them as three textures and change them to RGB in the shader.
+- **A video file.** To save a clip, encode the stitched frames with `MediaCodec` and write them with `MediaMuxer`. The encoder of a
+  phone can be too small for 7680 x 3840: use the option `width`, for example 3840. In the format of the encoder, set
+  `KEY_COLOR_RANGE` to `COLOR_RANGE_FULL`, `KEY_COLOR_STANDARD` to `COLOR_STANDARD_BT709` and `KEY_COLOR_TRANSFER` to
+  `COLOR_TRANSFER_SDR_VIDEO`, else players show too much contrast. Frame n gets the time n / fps.
+- **The sound of a clip.** Copy the samples of the sound track from `MediaExtractor` to `MediaMuxer`, without a new encode. Start at
+  the time `recording.first` / fps, stop after `recording.count` frames, and subtract the start from each time. For a recording of
+  more than one file, `recording.partFrames` gives the number of frames of each file.
+- **The position and the metadata.** Before `start()`, give the first point of `recording.gpsTrack()` to `setLocation` of the
+  `MediaMuxer`. `MediaMuxer` has no function for the date of the recording. When the file is complete, `addSphericalMetadata`
+  makes a copy that players show in 360 degrees. Both files must be in a folder of the app: then copy the result to its
+  `content://` URI.
 - **Photos.** Many phones cannot show a texture of 11904 pixels. For the screen, decode the photo with `inSampleSize = 2`: the
   stitch of the smaller bitmap is correct, and it needs a quarter of the memory.
+
+### A video on iOS
+
+iOS has no ffmpeg either. Read the frames with an `AVAssetReader` that has one output for each video track. In a `.insv` file with
+two video tracks, lens 0 is the second one. Ask for `kCVPixelFormatType_420YpCbCr8BiPlanarFullRange`: iOS then changes the
+range of an X6 recording. This format has U and V in turns in one plane, and rows with padding: write them as the planes Y, U
+and V without a gap, the two lenses one after the other in each plane, as the Kotlin function above. For the output, the same
+rules apply as on Android, with `AVAssetWriter`. We did not test this part on a device.
 
 ### Denoise
 
@@ -607,7 +625,7 @@ val denoiser = Denoiser(7680, 3840, 1f, settings)
 `file.iso` (an `Int`, in Java an `Integer`) is the ISO that was set by hand, or null for automatic exposure. It is on
 iOS too.
 
-Other members of `Insta360File`: `localTime`, `offsetState`, `isPureVideo`, `previewSize` and `preview()`. The module
+Other members of `Insta360File`: `localTime`, `offsetState`, `isPureVideo`, `isHdr`, `previewSize` and `preview()`. The module
 also has `cameraUtcOffsetMinutes(localTime, utcUnixSeconds)`. `Insta360UnsupportedException.reason` gives the
 reason. `photoGpu`, `photoGpuReason` and `denoiseSettings` are only on the JVM and Android, thus common
 (multiplatform) code cannot use them.
@@ -743,6 +761,7 @@ These functions are in all packages, also in the iOS library:
 | Groups the files of a folder into recordings and shots | `group_files` | `groupFiles` | `group_files` |
 | The size, the frame rate and the number of frames of the lens streams | `lens_streams` | `lensStreams` | `lens_streams` |
 | The name of the camera, the recording mode and the lens guard or accessory. The library reads only the end of the file for this | `Trailer`: `camera`, `recording_mode`, `accessory` | `file.camera`, `file.recordingMode`, `file.accessory` | `file.camera`, `file.recording_mode`, `file.accessory` |
+| If it is an HDR recording, and the UTC time at the start of a video (ms from 1970-01-01, empty for a photo and for many videos of the X3 and the older cameras) | `Trailer`: `is_hdr`, `start_time_ms` | `file.isHdr`, `file.startTimeMs` | `file.is_hdr`, `file.start_time_ms` |
 | The highlight marks and the GPS track of a recording of more than one file | `Recording`: `highlights_ms`, `gps_track`, `gpx` | `recording.highlightsMs`, `gpsTrack`, `gpx` | `recording.highlights_ms`, `gps_track`, `gpx` |
 
 The camera writes more than one file for a long video, for each lens of an older camera (X3, ONE X2, ONE X), for the small copy
@@ -759,6 +778,10 @@ for (const group of groupFiles(await readdir(folder))) { // With names only, run
 In Python, this is `Recording([(f.path, None, f.second_lens) for f in group])`. In Kotlin, it is
 `Recording.open(group.map { RecordingPart(it.path, secondLens = it.secondLens) })`. The photos of a burst are one group too:
 stitch each one. `recordingMode` tells which it is: `PHOTO_HDR` is a bracket.
+
+You can also open a file that the library cannot stitch, for example of a camera with one lens. `stitchable` is then `false`, and
+the name of the camera, the time, the position and the preview are still there. In Rust, `Stitcher::new` does this, and
+`Stitcher::unsupported_reason` gives the reason.
 
 In Java, `groupFiles`, `lensStreams`, `addPhotoMetadata` and `viewDirections` are static methods of `Insta360Stitch`.
 
@@ -793,7 +816,8 @@ ffmpeg -v error -f rawvideo -pix_fmt yuv420p -color_range pc -colorspace bt709 -
   -map 0:v -map "1:a?" -c:v libx264 -crf 20 -c:a copy -copypriorss 0 -map_metadata 1 video.mp4
 ```
 
-`-map_metadata 1` keeps the date of the recording. Without `-copypriorss 0`, the file also has some sound from before `START`:
+`-map_metadata 1` keeps the date of the recording. ffmpeg cannot read the GPS data. For the position in the video, add
+`-metadata location=+47.1234+008.1234/` with the first point of the GPS track. Without `-copypriorss 0`, the file also has some sound from before `START`:
 players do not play it, but other programs can.
 
 For frames with 10 bits, use `yuv420p10le` and an encoder that has 10 bits, for example `libx265`. For HEVC, add
@@ -885,8 +909,10 @@ frame and the number of frames to both, and call `seek` of the `VideoStitcher` w
 Without `seek`, each frame gets the stabilization of another frame, with no error. Give the scaled lens size and the 10 bits
 to `decoderArgs` as to the `VideoStitcher`. Give the 10 bits also to `encoderArgs`: without them, the video is noise, and
 ffmpeg gives no error. In Kotlin and Java, the values are in `DecoderOptions` and `EncoderOptions`. `soundList` reads the
-files: use `await` in Node.js. In Kotlin, it is a `suspend` function. The option `video` of `encoderArgs` has the options of
-the codec, for example `-c:v libx265 -crf 22`. Without it, the codec is libx264, or libx265 for 10 bits. `decoderArgs` also
+files: use `await` in Node.js. In Kotlin, it is a `suspend` function. `encoderArgs` puts the first GPS position of the
+recording into the video: each person who gets the file can see where it was made. The option `video`
+has the options of the codec, for example `-c:v libx265 -crf 22`. Without it, the codec is libx264, or libx265 for 10 bits. For
+a video without the position, give the options of the codec and also `-metadata location=`. `decoderArgs` also
 changes a source to full range, pads the streams of Bullet Time and repeats the last frames that a file does not have. A
 damaged file can give fewer frames than `frameCount` (`frame_count`): check the number, and check the exit code of ffmpeg.
 

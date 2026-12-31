@@ -80,6 +80,9 @@ fn recording_of(
     (dir, input)
 }
 
+/// The GPS position of `add_camera_data` in the metadata of a video.
+const PLACE: &str = "location=-33.8568+151.2153/";
+
 /// Writes the video `mp4` with a trailer to `input`: the motion samples `samples` of the recording (one each ms from 1 s),
 /// the exposures of the frames `exposed`, and the number of the first frame in this file.
 fn add_camera_data(
@@ -100,10 +103,19 @@ fn add_camera_data(
     let exposures: Vec<u8> = exposed
         .flat_map(|n| [time(n).to_le_bytes(), 0.001f64.to_le_bytes()].concat())
         .collect();
+    // One valid GPS position: 33.8568 degrees south, 151.2153 degrees east.
+    let mut gps = 1_787_280_787u64.to_le_bytes().to_vec();
+    gps.extend(*b"\0\0A");
+    gps.extend(33.8568f64.to_le_bytes());
+    gps.push(b'S');
+    gps.extend(151.2153f64.to_le_bytes());
+    gps.push(b'E');
+    gps.extend([0u8; 24]);
     let mut insv = std::fs::read(mp4).unwrap();
     insv.extend(trailer::trailer(&[
         trailer::record(0x300, &imu),
         trailer::record(0x400, &exposures),
+        trailer::record(0x700, &gps),
         trailer::metadata(
             &[
                 &[
@@ -414,6 +426,34 @@ fn the_audio_before_the_start_is_not_in_the_file() {
         let tone = tone_start_with(&input, options);
         assert!((tone - 0.4).abs() < 0.03, "{options:?}: {tone} s");
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_video_has_the_position_of_the_recording() {
+    if no_ffmpeg() {
+        return;
+    }
+    let (dir, input) = recording("place", ["setpts=N*1000"; 2], |_| true);
+    let [first, second] = split(&input);
+    let place = |input: &Path, extra: &[&str]| {
+        let (error, _) = stitch(input, &[&["--end", "1.1"], extra].concat());
+        assert_eq!(error, None);
+        let tags = Command::new("ffprobe")
+            .args(["-v", "error", "-show_entries", "format_tags"])
+            .arg(input.with_file_name("out.mp4"))
+            .output()
+            .unwrap();
+        String::from_utf8(tags.stdout).unwrap()
+    };
+    let tags = place(&input, &[]);
+    assert!(tags.contains(PLACE), "{tags}");
+    let tags = place(&second, &[first.to_str().unwrap()]);
+    assert!(tags.contains(PLACE), "{tags}");
+    // docs/cli.md: this makes a video without the position.
+    let without = ["--encoder-arg=-metadata", "--encoder-arg=location="];
+    let tags = place(&input, &without);
+    assert!(!tags.contains("location"), "{tags}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -768,7 +808,13 @@ fn the_ffmpeg_arguments_of_the_library_give_the_frames_the_sound_and_the_date_of
             .output()
             .unwrap();
         let probe = String::from_utf8_lossy(&probe.stdout);
-        for text in [date, "nb_frames=40", "color_range=pc", "r_frame_rate=30/1"] {
+        for text in [
+            date,
+            PLACE,
+            "nb_frames=40",
+            "color_range=pc",
+            "r_frame_rate=30/1",
+        ] {
             assert!(probe.contains(text), "{paths:?}: no {text} in {probe}");
         }
         let tone = tone_start_with(&input, &["-ignore_editlist", "1"]);

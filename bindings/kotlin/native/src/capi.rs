@@ -220,6 +220,24 @@ pub unsafe extern "C" fn i360_offset_state(file: *const Handle) -> i32 {
 
 /// Gives true for a PUREVIDEO (night) recording, else false.
 ///
+/// Gives the UTC time at the start of a video (ms from 1970-01-01), or 0 if the file does not have it (or an invalid `file`).
+///
+/// # Safety
+/// `file` is a pointer from `i360_open` that is not freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_start_time_ms(file: *const Handle) -> i64 {
+    // SAFETY: as the function contract says.
+    unsafe { file_arg(file) }.map_or(0, |file| file.start_time_ms())
+}
+
+/// # Safety
+/// `file` is a pointer from `i360_open` that is not freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_is_hdr(file: *const Handle) -> bool {
+    // SAFETY: as the function contract says.
+    unsafe { file_arg(file) }.is_ok_and(|file| file.is_hdr())
+}
+
 /// # Safety
 /// `file` is a pointer from `i360_open` that is not freed.
 #[unsafe(no_mangle)]
@@ -1361,6 +1379,9 @@ mod tests {
         let (_, file, _) = open(&FIXTURE.replace("synthetic_x5", "synthetic_marks"));
         let mut kinds = [false; 3];
         unsafe {
+            assert_eq!(i360_start_time_ms(file), 1_787_280_787_000);
+            assert_eq!(i360_start_time_ms(std::ptr::null()), 0);
+            assert!(!i360_is_hdr(file) && !i360_is_hdr(std::ptr::null()));
             kinds[0] = i360_is_time_shift(file);
             kinds[1] = i360_is_bullet_time(file);
             kinds[2] = i360_studio_defringes(file);

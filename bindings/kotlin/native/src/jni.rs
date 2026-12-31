@@ -270,6 +270,25 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_offsetState<'local>(
     handle(file).offset_state()
 }
 
+/// Gives 0 if the file does not have the time.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_startTimeMs<'local>(
+    _env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    file: jlong,
+) -> jlong {
+    handle(file).start_time_ms()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_isHdr<'local>(
+    _env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    file: jlong,
+) -> jboolean {
+    handle(file).is_hdr()
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_eu_gryta_insta360stitch_Native_isPureVideo<'local>(
     _env: EnvUnowned<'local>,

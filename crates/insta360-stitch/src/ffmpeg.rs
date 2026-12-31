@@ -3,7 +3,7 @@
 
 use crate::error::{invalid, Result};
 pub use crate::mp4::{sound_span, SoundSpan};
-use crate::LensStreams;
+use crate::{GpsFix, LensStreams};
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
@@ -385,6 +385,8 @@ pub struct EncoderInput<'a> {
     /// See [`sound_range`].
     pub sound_range: Vec<String>,
     pub sound: Sound<'a>,
+    /// The first point of the GPS track. It is in the trailer, thus ffmpeg cannot copy it.
+    pub place: Option<GpsFix>,
     pub video: &'a [String],
     pub output: &'a Path,
 }
@@ -452,9 +454,13 @@ pub fn encoder_args(encoder: &EncoderInput) -> Vec<OsString> {
     }
     command
         // The global metadata (for example creation_time) of the .insv. ffmpeg copies it from input 0 only.
-        .args(["-map_metadata", &metadata.to_string()])
-        .args(encoder.video)
-        .arg(file_arg(encoder.output));
+        .args(["-map_metadata", &metadata.to_string()]);
+    if let Some(at) = encoder.place {
+        // ISO 6709, with the digits that an Android phone writes.
+        let place = format!("location={:+08.4}{:+09.4}/", at.latitude, at.longitude);
+        command.args(["-metadata", &place]);
+    }
+    command.args(encoder.video).arg(file_arg(encoder.output));
     command.0
 }
 
