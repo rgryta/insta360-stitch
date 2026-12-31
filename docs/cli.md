@@ -11,9 +11,9 @@ insta360-stitch video VID_20260101_110000_00_001.insv VID_20260101_110000_00_002
 
 Use `insta360-stitch <command> --help` for all the options of a command. `--threads` is an option
 of all commands: it sets the threads of the stitch (1 to 1024). The default is one thread for each CPU core.
-Use fewer threads to keep CPU time for other services on the same computer. The JPEG encode of
-a photo uses the same threads. `--gpu auto|off` is also an option of all commands, as "Image Processing Acceleration"
-in Insta360 Studio: `auto` (the default) uses the GPU for the photo stitch, the video stitch and the denoise when there is one, `off`
+Use fewer threads to keep CPU time for other services on the same computer. The seam flow, the colour fusion
+and the JPEG encode of a photo use the same threads. `--gpu auto|off` is also an option of all commands, as
+"Image Processing Acceleration" in Insta360 Studio: `auto` (the default) uses the GPU for the photo stitch, the video stitch and the denoise when there is one, `off`
 always uses the processor.
 
 The output replaces a file that has the same name. The CLI refuses an output that is the input, that has the
@@ -337,8 +337,7 @@ correction. See [Rolling shutter](how-it-works.md#rolling-shutter).
 By default, the CLI aligns the two lenses at the seam with the seam flow of the photo export: each
 frame gets the mean of the flows of the frames t - 2 to t + 2. Objects near the camera then do not
 show two times at the seam. Use `--no-seam-flow` to stitch without it: the stitch is faster and
-uses less memory. See [Seam flow](how-it-works.md). With `--threads`, the seam flow and the
-colour fusion use 1 or 2 of those threads (with `--threads 1`, the video uses 2 threads).
+uses less memory. See [Seam flow](how-it-works.md).
 
 Insta360 Studio uses a neural network for the seam flow of a video. Use `--seam-model builtin` for the network of
 this project (in the CLI, 0.8 MB), or `--seam-model <FILE>` to supply your own as an ONNX file: the network then makes

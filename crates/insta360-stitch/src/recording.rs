@@ -369,10 +369,10 @@ impl Recording {
         drop(levels);
 
         // The cut fills only the ends that have no time.
-        let trimmed = (start.is_some(), end.is_some()) != (asked.0.is_some(), asked.1.is_some());
         let time = |frame: usize| frame as f64 / fps;
         let start = start.or(cut.map(|cut| time(cut.0)));
         let end = end.or(cut.map(|cut| time(cut.1)));
+        let trimmed = (start.is_some(), end.is_some()) != (asked.0.is_some(), asked.1.is_some());
         let (first, count) =
             frame_range(fps, frame_count, start, end).map_err(|error| match error {
                 Error::InvalidArgument(why) if trimmed => {

@@ -1666,11 +1666,11 @@ fn two_lens_files_with_a_different_length_give_a_note() {
 
 #[test]
 fn a_bullet_time_clip_is_cut_only_with_the_camera_trim() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/synthetic_bullet_time.insv"
+    );
     let open = |camera_trim| {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/fixtures/synthetic_bullet_time.insv"
-        );
         let part = RecordingPart::open(path, None::<&str>, 240).unwrap();
         let options = RecordingOptions {
             camera_trim,
@@ -1685,6 +1685,18 @@ fn a_bullet_time_clip_is_cut_only_with_the_camera_trim() {
     let all = open(false);
     assert_eq!((all.bullet_time_cut, all.first), (None, 0));
     assert!(all.rotations.len() == 240 && all.to_end);
+    // An end before the cut: the message tells that the cut is the cause.
+    let mut part = RecordingPart::open(path, None::<&str>, 240).unwrap();
+    let options = RecordingOptions {
+        end: Some((first - 1) as f64 / 30.0),
+        ..Default::default()
+    };
+    let error = Recording::open(std::slice::from_mut(&mut part), 30.0, &options);
+    let error = error.err().expect("an empty range").to_string();
+    assert!(
+        error.contains("The camera trim of the file applies"),
+        "{error}"
+    );
 }
 
 /// The number of frames of the videos below.

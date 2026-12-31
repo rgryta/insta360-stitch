@@ -23,7 +23,7 @@ insta360-stitch video VID.insv out.mp4 --threads 6 --hwaccel vaapi --encoder hev
 - `-async_depth 1` keeps fewer frames in the encoder: less memory at the same speed.
 - On a computer that has other services, `--threads 6` keeps 2 of 8 cores free. On an Intel Core 3
   N355, 6 threads stitch as fast as 8 (stitch on the processor). With the stitch on the GPU (the default when there
-  is one), the processor does only the seam flow and the colour fusion, thus `--threads` is less important.
+  is one), the processor does only the seam flow and the colour fusion. They also use the threads of `--threads`.
 
 ## NVIDIA NVENC
 

@@ -44,6 +44,9 @@
 //!
 //! Images are 8-bit grey, row by row. A flow is two planes (x, y) of the same size: I0(p) ~ I1(p + flow(p)).
 
+#[cfg(feature = "parallel")]
+use rayon::prelude::*;
+
 const EPS: f32 = 0.001;
 const INF: f32 = 1e10;
 
@@ -626,7 +629,10 @@ fn inverse_search(
     };
     let inner = (p.grad_descent_iter as f32 / num_iter as f32).floor() as usize;
     let psz2 = psz / 2;
-    for stripe in 0..stripes {
+    // A stripe reads and writes only its own rows, thus the stripes can run at the same time.
+    let part = (stripe_sz * ws).max(1);
+    let run = |(stripe, (sx, sy)): (usize, (&mut [f32], &mut [f32]))| {
+        let first = stripe * part;
         for iter in 0..num_iter {
             let (dir, start_is, end_is, start_js, end_js): (isize, isize, isize, isize, isize) =
                 if iter % 2 == 0 {
@@ -655,43 +661,43 @@ fn inverse_search(
                     let k = is as usize * ws + js as usize;
                     let rw = row_weight(is as usize, k);
                     if iter == 0 {
-                        sp.sx[k] = ux.at(j + psz2, i + psz2);
-                        sp.sy[k] = uy.at(j + psz2, i + psz2);
+                        sx[k - first] = ux.at(j + psz2, i + psz2);
+                        sy[k - first] = uy.at(j + psz2, i + psz2);
                     }
                     let mut min_ssd = INF;
                     if initial.is_some() || p.use_spatial_propagation {
-                        min_ssd = ssd(i, j, sp.sx[k], sp.sy[k], rw);
+                        min_ssd = ssd(i, j, sx[k - first], sy[k - first], rw);
                     }
                     if let Some((ix, iy)) = initial {
                         let (cx, cy) = (ix.at(j + psz2, i + psz2), iy.at(j + psz2, i + psz2));
                         let c = ssd(i, j, cx, cy, rw);
                         if c < min_ssd {
                             min_ssd = c;
-                            sp.sx[k] = cx;
-                            sp.sy[k] = cy;
+                            sx[k - first] = cx;
+                            sy[k - first] = cy;
                         }
                     }
                     if p.use_spatial_propagation {
                         if dir * js > dir * start_js {
                             let n = (is * ws as isize + js - dir) as usize;
-                            let c = ssd(i, j, sp.sx[n], sp.sy[n], rw);
+                            let c = ssd(i, j, sx[n - first], sy[n - first], rw);
                             if c < min_ssd {
                                 min_ssd = c;
-                                sp.sx[k] = sp.sx[n];
-                                sp.sy[k] = sp.sy[n];
+                                sx[k - first] = sx[n - first];
+                                sy[k - first] = sy[n - first];
                             }
                         }
                         if dir * is > dir * start_is {
                             let n = ((is - dir) * ws as isize + js) as usize;
-                            let c = ssd(i, j, sp.sx[n], sp.sy[n], rw);
+                            let c = ssd(i, j, sx[n - first], sy[n - first], rw);
                             if c < min_ssd {
-                                sp.sx[k] = sp.sx[n];
-                                sp.sy[k] = sp.sy[n];
+                                sx[k - first] = sx[n - first];
+                                sy[k - first] = sy[n - first];
                             }
                         }
                     }
                     let _ = min_ssd;
-                    let (mut cx, mut cy) = (sp.sx[k], sp.sy[k]);
+                    let (mut cx, mut cy) = (sx[k - first], sy[k - first]);
                     let mut det = t.xx[k] * t.yy[k] - t.xy[k] * t.xy[k];
                     if det.abs() < EPS {
                         det = EPS;
@@ -721,16 +727,21 @@ fn inverse_search(
                     // FDS: the new flow must also be strictly inside the limits of this scale.
                     let inside = |v: f32, (a, b): (f32, f32)| v > a.min(b) && v < a.max(b);
                     let allowed = limits.is_none_or(|[lx, ly]| inside(cx, lx) && inside(cy, ly));
-                    if (cx - sp.sx[k]).hypot(cy - sp.sy[k]) <= psz as f32 && allowed {
-                        sp.sx[k] = cx;
-                        sp.sy[k] = cy;
+                    if (cx - sx[k - first]).hypot(cy - sy[k - first]) <= psz as f32 && allowed {
+                        sx[k - first] = cx;
+                        sy[k - first] = cy;
                     }
                     js += dir;
                 }
                 is += dir;
             }
         }
-    }
+    };
+    #[cfg(feature = "parallel")]
+    let parts = sp.sx.par_chunks_mut(part).zip(sp.sy.par_chunks_mut(part));
+    #[cfg(not(feature = "parallel"))]
+    let parts = sp.sx.chunks_mut(part).zip(sp.sy.chunks_mut(part));
+    parts.enumerate().for_each(run);
 }
 
 /// `Densification_ParBody`: the dense flow from the overlapping patches, weighted by 1 / max(1, |I1(p + s) - I0(p)|).
