@@ -3,6 +3,7 @@ package eu.gryta.insta360stitch
 import cnames.structs.I360File
 import eu.gryta.insta360stitch.cinterop.I360Buffer
 import eu.gryta.insta360stitch.cinterop.I360_OK
+import eu.gryta.insta360stitch.cinterop.i360_accessory
 import eu.gryta.insta360stitch.cinterop.i360_buffer_free
 import eu.gryta.insta360stitch.cinterop.i360_camera
 import eu.gryta.insta360stitch.cinterop.i360_free
@@ -10,8 +11,10 @@ import eu.gryta.insta360stitch.cinterop.i360_gps_track
 import eu.gryta.insta360stitch.cinterop.i360_gpx
 import eu.gryta.insta360stitch.cinterop.i360_highlights_ms
 import eu.gryta.insta360stitch.cinterop.i360_is_bullet_time
+import eu.gryta.insta360stitch.cinterop.i360_is_hdr
 import eu.gryta.insta360stitch.cinterop.i360_is_pure_video
 import eu.gryta.insta360stitch.cinterop.i360_is_time_shift
+import eu.gryta.insta360stitch.cinterop.i360_start_time_ms
 import eu.gryta.insta360stitch.cinterop.i360_studio_defringes
 import eu.gryta.insta360stitch.cinterop.i360_studio_denoises
 import eu.gryta.insta360stitch.cinterop.i360_iso
@@ -85,7 +88,10 @@ actual class Insta360File private constructor(file: CPointer<I360File>) : AutoCl
     actual val localTime: String? get() = handle.use { i360_local_time(it).takeString() }
     actual val camera: String? get() = handle.use { i360_camera(it).takeString() }
     actual val recordingMode: String? get() = handle.use { i360_recording_mode(it).takeString() }
+    actual val accessory: String? get() = handle.use { i360_accessory(it).takeString() }
     actual val offsetState: Int get() = handle.use { i360_offset_state(it) }
+    actual val startTimeMs: Long? get() = handle.use { i360_start_time_ms(it) }.takeIf { it > 0 }
+    actual val isHdr: Boolean get() = handle.use { i360_is_hdr(it) }
     actual val isPureVideo: Boolean get() = handle.use { i360_is_pure_video(it) }
     actual val studioDenoises: Boolean get() = handle.use { i360_studio_denoises(it) }
     actual val studioDefringes: Boolean get() = handle.use { i360_studio_defringes(it) }

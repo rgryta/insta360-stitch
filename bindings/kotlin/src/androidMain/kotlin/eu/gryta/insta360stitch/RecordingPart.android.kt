@@ -15,7 +15,5 @@ import android.os.ParcelFileDescriptor
  */
 @JvmName("of")
 @JvmOverloads
-fun RecordingPart(file: ParcelFileDescriptor, frameCount: Int? = null, secondLens: ParcelFileDescriptor? = null): RecordingPart {
-    val path = { open: ParcelFileDescriptor -> "/proc/self/fd/${open.fd}" }
-    return RecordingPart(path(file), frameCount, secondLens?.let(path)).also { it.openFiles = listOf(file, secondLens) }
-}
+fun RecordingPart(file: ParcelFileDescriptor, frameCount: Int? = null, secondLens: ParcelFileDescriptor? = null): RecordingPart =
+    RecordingPart(file.path, frameCount, secondLens?.path).also { it.openFiles = listOf(file, secondLens) }

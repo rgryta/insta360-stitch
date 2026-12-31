@@ -149,7 +149,7 @@ pub struct Trailer {
     /// The name of the camera (ExtraMetadata field 2), for example `Insta360 X5`.
     pub camera: Option<String>,
     /// The calibration: count, two sets of [radius cx cy rx ry rz], calibration width, calibration height, lens word.
-    /// All values are 0 if the file has only the v6 calibration (Insta360 X6).
+    /// All values are 0 if the file has only the v6 calibration (Insta360 X6), or no calibration of two lenses.
     pub offset: [f64; 16],
     /// The v6 calibration (ExtraMetadata field 111 `offset_v6`), if the file has one. Insta360 uses it before the
     /// older calibrations. For each lens: xi fx fy cx cy rx ry rz tx ty tz d0..d12 width height lens-type.
@@ -198,7 +198,7 @@ pub struct Trailer {
     /// The valid GPS fixes of the camera (record 0x700), in the order of the file. See [`crate::gps_track`].
     pub gps: Option<Vec<GpsFix>>,
     /// A UTC time (ms) at the start of a video (ExtraMetadata field 36). Insta360 Studio does not put a GPS fix before
-    /// this time in the GPX file. A photo does not have it.
+    /// this time in the GPX file. The X3 and the older cameras often write another number: see [`Trailer::start_time_ms`].
     pub gps_start_ms: Option<u64>,
     /// The flicker flags of the camera (record 0x1d00): the time (µs, IMU clock) and the flag of each entry. See
     /// [`Trailer::flicker_spans_ms`].
@@ -297,6 +297,34 @@ impl Trailer {
     /// `PHOTO_NORMAL` or `PHOTO_HDR`. `None` if the file has no mode, or one that this library does not know.
     pub fn recording_mode(&self) -> Option<&'static str> {
         self.sub_media_type?.name()
+    }
+
+    /// The name of the lens guard or accessory, as Insta360 Studio has it: for example `Protect_A` (the standard lens
+    /// guard), `Protect_S` (the premium lens guard), `DivingWater` or `Filter_ND16`. `None` without an accessory, and
+    /// for one that this library does not know: `offset_state` has its number.
+    pub fn accessory(&self) -> Option<&'static str> {
+        match self.offset_state {
+            OffsetState::Common => None,
+            state => state.name(),
+        }
+    }
+
+    /// Whether the file is an HDR video, or a photo of an HDR bracket.
+    pub fn is_hdr(&self) -> bool {
+        // The older cameras do not write the HDR mode, and the photos do not have it.
+        self.hdr_mode == Some(HdrMode::On)
+            || matches!(
+                self.sub_media_type,
+                Some(SubMediaType::VideoHdr | SubMediaType::PhotoHdr)
+            )
+    }
+
+    /// The UTC time at the start of a video, in ms from 1970-01-01, from the clock of the camera. `None` for a photo, and
+    /// for many videos of the X3 and the older cameras: they do not have it.
+    pub fn start_time_ms(&self) -> Option<u64> {
+        // The older cameras often write a number of 1 to 6 digits in this field. 1e12 is in 2001.
+        self.gps_start_ms
+            .filter(|ms| (1_000_000_000_000..100_000_000_000_000).contains(ms))
     }
 
     /// Whether the file is a `PUREVIDEO` (night video) recording.
@@ -573,6 +601,10 @@ pub fn read_trailer<R: Read + Seek>(reader: &mut R) -> Result<Trailer> {
     }
     trailer.flicker = read_flicker(reader, records.get(&RECORD_FLICKER))?;
     trailer.highlights = read_highlights(reader, records.get(&RECORD_HIGHLIGHTS))?;
+    if signs.is_some() {
+        // All other times of these cameras are in ms. We have no file with a mark to prove it for the marks.
+        trailer.highlights.iter_mut().for_each(|t| *t *= 1e3);
+    }
     trailer.gps = read_gps(reader, records.get(&RECORD_GPS))?;
 
     if let Some(&(preview_at, preview_len)) = records.get(&RECORD_PREVIEW) {
@@ -1352,19 +1384,21 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
     }
     trailer.mei_calibration = trailer.mei_calibration.or(offset_v3);
     // As Studio: the guard that the camera found replaces the guard of the settings. A diving housing or a filter stays.
-    if let (Some(guard), OffsetState::Common | OffsetState::ProtectA | OffsetState::ProtectS) =
-        (found_guard, trailer.offset_state)
+    if let (
+        Some(guard),
+        OffsetState::Common
+        | OffsetState::ProtectA
+        | OffsetState::ProtectS
+        | OffsetState::ProtectAuto,
+    ) = (found_guard, trailer.offset_state)
     {
         trailer.offset_state = guard;
     }
-    match offset {
-        Some(values) if values.len() == 16 && values.iter().all(|v| v.is_finite()) => {
-            trailer.offset.copy_from_slice(&values);
-            Ok(trailer)
-        }
-        None if trailer.mei_calibration.is_some() => Ok(trailer),
-        _ => unsupported("no ExtraMetadata calibration offset"),
+    // Without a calibration of two lenses, `LensModel::check` refuses the stitch. The other data is still good.
+    if let Some(values) = offset.filter(|v| v.len() == 16 && v.iter().all(|v| v.is_finite())) {
+        trailer.offset.copy_from_slice(&values);
     }
+    Ok(trailer)
 }
 
 /// Reads a v3 or v6 calibration: `2`, the N values of each lens, and a version word (version = word >> 16).

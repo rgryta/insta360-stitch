@@ -3,8 +3,10 @@
 use std::path::Path;
 use std::process::Command;
 
+use serde_json::json;
+
 mod common;
-use common::{add_metadata, add_trailer, has, synthetic_insv, synthetic_insv_of};
+use common::{add_metadata, add_trailer, has, synthetic_insv, synthetic_insv_of, trailer};
 
 /// The frame count of the first video stream of `path`.
 fn frames(path: &Path) -> usize {
@@ -550,6 +552,119 @@ fn a_closed_pipe_for_the_messages_does_not_stop_a_video() {
     assert_eq!(out.status.code(), Some(1));
     let error = String::from_utf8_lossy(&out.stderr);
     assert!(error.starts_with("insta360-stitch: "), "{error}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn info_gives_the_names_of_the_recording_mode_and_the_accessory() {
+    let path = std::env::temp_dir().join(format!("insta360-info-{}.insp", std::process::id()));
+    let info = |mode: u64, accessory: u64| {
+        let fields = [
+            trailer::field_bytes(5, trailer::OFFSET.as_bytes()),
+            trailer::field_bytes(26, &trailer::field_varint(1, mode)),
+            trailer::field_varint(68, accessory),
+        ];
+        std::fs::write(&path, trailer::trailer(&[trailer::metadata(&fields)])).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+            .arg("info")
+            .arg(&path)
+            .output()
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        json!(["recordingMode", "subMediaType", "accessory", "offsetState"].map(|key| &json[key]))
+    };
+    assert_eq!(info(4, 2), json!(["PHOTO_HDR", 4, "DivingWater", 2]));
+    assert_eq!(info(3, 0), json!(["PHOTO_NORMAL", 3, null, 0]));
+    std::fs::remove_file(&path).unwrap();
+}
+
+/// The JSON that the program writes for `args`.
+fn json_of(args: &[&Path]) -> serde_json::Value {
+    let program = env!("CARGO_BIN_EXE_insta360-stitch");
+    let out = Command::new(program).args(args).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn info_gives_the_start_the_position_and_the_streams_of_a_video() {
+    let marks = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/synthetic_marks.insp"
+    );
+    let marks = json_of(&[Path::new("info"), Path::new(marks)]);
+    assert_eq!(marks["startTimeMs"], json!(1_787_280_787_000u64));
+    let position = &marks["position"];
+    assert_eq!(position["latitude"], json!(-33.501953125), "{position}");
+    assert_eq!(position["longitude"], json!(151.25), "{position}");
+    // A photo has no lens streams.
+    assert_eq!(
+        (&marks["streams"], &marks["hdr"]),
+        (&json!(null), &json!(false))
+    );
+    if !has("ffmpeg") {
+        return;
+    }
+    let (dir, [lens0, lens1]) = two_lens_files("info", [30, 30]);
+    let info = json_of(&[Path::new("info"), &lens0]);
+    let want = json!({
+        "width": 64, "height": 64, "fps": 30.0, "frameCount": 30, "seconds": 1.0, "tenBits": false,
+    });
+    assert_eq!(info["streams"], want);
+    assert_eq!(
+        (&info["startTimeMs"], &info["position"]),
+        (&json!(null), &json!(null))
+    );
+    // Without the file of the other lens, the size of a lens is not known.
+    std::fs::remove_file(lens1).unwrap();
+    assert_eq!(
+        json_of(&[Path::new("info"), &lens0])["streams"],
+        json!(null)
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn list_gives_the_files_of_each_recording_of_a_folder() {
+    let dir = std::env::temp_dir().join(format!("insta360-list-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("other")).unwrap();
+    let file = |name: &str| dir.join(name).display().to_string();
+    for name in [
+        "VID_20260101_100000_00_001.insv",
+        "VID_20260101_100000_00_002.insv",
+        "LRV_20260101_100000_01_001.lrv",
+        "VID_20260101_120000_00_003.insv",
+        "VID_20260101_120000_10_003.insv",
+        "notes.txt",
+    ] {
+        std::fs::write(dir.join(name), "").unwrap();
+    }
+    let entry = |path: &str, second_lens: Option<&str>, small_copy: Option<&str>| json!({ "path": file(path), "secondLens": second_lens.map(file), "smallCopy": small_copy.map(file) });
+    let want = json!([
+        [
+            entry(
+                "VID_20260101_100000_00_001.insv",
+                None,
+                Some("LRV_20260101_100000_01_001.lrv")
+            ),
+            entry("VID_20260101_100000_00_002.insv", None, None),
+        ],
+        [entry(
+            "VID_20260101_120000_00_003.insv",
+            Some("VID_20260101_120000_10_003.insv"),
+            None
+        )],
+    ]);
+    assert_eq!(json_of(&[Path::new("list"), &dir]), want);
+    assert_eq!(json_of(&[Path::new("list"), &dir.join("other")]), json!([]));
+    let missing = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+        .arg("list")
+        .arg(dir.join("not-there"))
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&missing.stderr);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(error.contains("not-there"), "{error}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

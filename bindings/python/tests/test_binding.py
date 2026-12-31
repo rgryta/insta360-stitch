@@ -145,6 +145,20 @@ def test_tells_a_pure_video_from_the_sub_media_type(tmp_path, synthetic_x5):
     assert (Insta360File(synthetic_x5).recording_mode, Insta360File(synthetic_x5).camera) == (None, None)
 
 
+def test_gives_the_start_time_and_the_hdr_mode(tmp_path, synthetic_x5):
+    start = 1_787_280_787_000
+    video = Insta360File(write_synthetic_x5(tmp_path / "VID_1.insv", field(36, start) + field(97, 2)))
+    assert (video.start_time_ms, video.is_hdr) == (start, True)
+    photo = Insta360File(synthetic_x5)
+    assert (photo.start_time_ms, photo.is_hdr) == (None, False)
+
+
+def test_gives_the_name_of_the_accessory(tmp_path):
+    files = [Insta360File(write_synthetic_x5(tmp_path / f"IMG_{state}.insp", field(68, state))) for state in (0, 5, 2, 99)]
+    assert [file.accessory for file in files] == [None, "Protect_S", "DivingWater", None]
+    assert [file.offset_state for file in files] == [0, 5, 2, 99]
+
+
 def test_studio_does_not_denoise_a_video_that_the_camera_chip_filtered(tmp_path, synthetic_x5):
     # ExtraMetadata field 149 is mctf_process_type: 1 = off, 2 = the filter of the camera chip, 4 = PUREVIDEO.
     chip = write_synthetic_x5(tmp_path / "VID_1.insv", field(149, 2))

@@ -7,6 +7,7 @@ import android.system.Os
 import android.system.OsConstants
 import android.util.Log
 import kotlinx.coroutines.test.runTest
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import kotlin.test.Test
@@ -111,6 +112,23 @@ class AndroidTest {
                 assertEquals(3, it.frameCount)
                 assertEquals(lensStreams(path), it.streams)
             }
+        }
+    }
+
+    @Test
+    fun anOpenFileGivesItsStreamsAndTheMetadataOfAPhoto() = runTest {
+        val video = tempFile("VID_1.insv", syntheticVideo(1_000_000))
+        val source = tempFile("IMG_1.insp", SYNTHETIC_X5)
+        val jpeg = ByteArrayOutputStream().also { bitmap().compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray()
+        fun open(path: String) = ParcelFileDescriptor.open(File(path), ParcelFileDescriptor.MODE_READ_ONLY)
+        open(video).use {
+            assertEquals(lensStreams(video), lensStreams(it))
+            assertEquals(lensStreams(video), lensStreamsAsync(it).get())
+        }
+        open(source).use {
+            val expected = addPhotoMetadata(jpeg, source)
+            assertContentEquals(expected, addPhotoMetadata(jpeg, it))
+            assertContentEquals(expected, addPhotoMetadataAsync(jpeg, it).get())
         }
     }
 

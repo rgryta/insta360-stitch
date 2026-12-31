@@ -1241,6 +1241,54 @@ fn camera_trailer(name: &str, lens_type: u32, offset_state: u64) -> Trailer {
 }
 
 #[test]
+fn a_file_without_a_calibration_of_two_lenses_gives_its_other_data() {
+    for offset in [
+        None,
+        Some("1_1482.285_1521.993_1521.620_0_0_180_3040_3040_41"),
+    ] {
+        let mut fields = vec![
+            field_bytes(2, b"Insta360 GO 3"),
+            field_varint(7, 20260821105307),
+        ];
+        fields.extend(offset.map(|offset| field_bytes(5, offset.as_bytes())));
+        let imu = record(0x300, &imu_samples(2, 1000, [0, 0, -1024], 1_000_000));
+        let t = parse_trailer(&trailer(&[imu, metadata(&fields)])).unwrap();
+        assert_eq!(t.camera.as_deref(), Some("Insta360 GO 3"));
+        assert_eq!(t.local_time.as_deref(), Some("20260821105307"));
+        let stitcher = Stitcher::new(t);
+        let why = stitcher.unsupported_reason().unwrap();
+        assert!(
+            why.starts_with("unsupported lens type 0 of the Insta360 GO 3"),
+            "{why}"
+        );
+        assert!(stitcher.model(64).is_err());
+    }
+    // A supported camera with a damaged calibration.
+    let mut t = camera_trailer("Insta360 X5", 113, 0);
+    (t.offset, t.mei_calibration) = ([0.0; 16], None);
+    assert!(Stitcher::new(t).unsupported_reason().is_some());
+}
+
+#[test]
+fn gives_the_hdr_mode_and_the_start_time() {
+    let of = |fields: &[Vec<u8>]| {
+        let camera = field_bytes(2, b"Insta360 X5");
+        let t = parse_trailer(&trailer(&[metadata(&[&[camera], fields].concat())])).unwrap();
+        (t.is_hdr(), t.start_time_ms())
+    };
+    let mode = |mode| field_bytes(26, &field_varint(1, mode));
+    assert_eq!(of(&[mode(0), field_varint(97, 1)]), (false, None));
+    assert_eq!(of(&[mode(9), field_varint(97, 2)]), (true, None));
+    // The older cameras and the photos have only the recording mode.
+    assert_eq!(of(&[mode(6)]), (true, None));
+    assert_eq!(of(&[mode(4)]), (true, None));
+    let start = 1_787_280_787_000;
+    assert_eq!(of(&[field_varint(36, start)]), (false, Some(start)));
+    // The X3 and the older cameras often write a small number that is not a time of the day.
+    assert_eq!(of(&[field_varint(36, 123_456)]), (false, None));
+}
+
+#[test]
 fn accepts_only_the_cameras_and_guards_that_agree_with_studio() {
     let reason = |t: Trailer| Stitcher::new(t).unsupported_reason().map(str::to_owned);
     // No guard, the standard guard and the premium guard.
@@ -1427,6 +1475,11 @@ fn the_motion_of_the_one_x_and_one_x2_gets_the_units_and_axes_of_the_x5() {
             record(0x400, &table),
             record(0xc00, &table),
             record(0x600, &times),
+            // One highlight mark, 500 ms after the first frame.
+            record(
+                0xa00,
+                &[&[1, 1, 0, 0, 0][..], &7501u64.to_le_bytes()].concat(),
+            ),
             metadata(&[
                 field_bytes(2, OLDER_CAMERAS[camera].0.as_bytes()),
                 field_bytes(5, OLDER_CAMERAS[camera].1.as_bytes()),
@@ -1435,6 +1488,7 @@ fn the_motion_of_the_one_x_and_one_x2_gets_the_units_and_axes_of_the_x5() {
         ]);
         let t = parse_trailer(&bytes).unwrap();
         assert_eq!(t.first_frame_us, Some(7_001_000.0));
+        assert_eq!(t.highlights_ms(), [500.0]);
         assert_eq!(
             t.frame_times.as_deref(),
             Some(&[7_001_000.0, 7_034_000.0][..])
@@ -1570,6 +1624,8 @@ fn the_guard_that_the_camera_found_replaces_the_guard_of_the_settings() {
         (0, Some(1), 4),
         (4, None, 4),
         (5, Some(0), 5),
+        (6, Some(2), 5),
+        (6, None, 6),
         // A diving housing stays.
         (2, Some(3), 2),
     ] {
@@ -1577,6 +1633,22 @@ fn the_guard_that_the_camera_found_replaces_the_guard_of_the_settings() {
         fields.extend(found.map(|value| field_varint(104, value)));
         let t = parse_trailer(&trailer(&[metadata(&fields)])).unwrap();
         assert_eq!(u64::from(t.offset_state), want, "{setting} {found:?}");
+    }
+}
+
+#[test]
+fn gives_the_name_of_the_accessory() {
+    for (state, want) in [
+        (0, None),
+        (4, Some("Protect_A")),
+        (5, Some("Protect_S")),
+        (2, Some("DivingWater")),
+        (8, Some("Filter_ND32")),
+        (99, None),
+    ] {
+        let fields = [field_bytes(5, OFFSET.as_bytes()), field_varint(68, state)];
+        let t = parse_trailer(&trailer(&[metadata(&fields)])).unwrap();
+        assert_eq!(t.accessory(), want, "{state}");
     }
 }
 

@@ -500,7 +500,8 @@ impl Recording {
     }
 
     /// The arguments of ffmpeg (5.1 or later) that make a video from the stitched frames `frames` of the range on its
-    /// standard input. The video gets the sound, the date and the colour tags of the recording. `files` is as in
+    /// standard input. The video gets the sound, the date, the first GPS position and the colour tags of the
+    /// recording. `files` is as in
     /// [`Recording::decoder_args`]. For the 360 degree metadata, call [`crate::write_spherical_mp4_file`] after it.
     pub fn encoder_args(
         &self,
@@ -540,6 +541,7 @@ impl Recording {
             sound_list: options.sound_list,
             sound_range: sound_range(streams.start_s, streams.fps(), self.frame_count, range),
             sound: Sound::Copy,
+            place: self.gps_track(true).first().copied(),
             video: &video,
             output: options.output,
         }))

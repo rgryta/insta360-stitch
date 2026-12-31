@@ -24,6 +24,9 @@ seam-model = ["dep:tract-core", "dep:tract-onnx"]
 # For the training of a seam model: gives the data that the seam-model feature gives a network. Not a stable interface.
 seam-dump = ["seam-model"]
 
+[package.metadata.docs.rs]
+features = ["gpu", "seam-model", "wind-filter"]
+
 [dependencies]
 rayon = { version = "1", optional = true }
 wgpu = { version = "30", optional = true, default-features = false, features = ["std", "dx12", "metal", "vulkan", "wgsl"] }

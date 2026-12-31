@@ -137,7 +137,7 @@ pub fn seam_dump(
         .into());
     }
     // The rule of the library for the lens guard (`LensModel::new`).
-    let guard = trailer.mei_calibration.is_some() && trailer.offset_state == OffsetState::ProtectS;
+    let guard = trailer.mei_calibration.is_some() && trailer.offset_state != OffsetState::Common;
     let frames = Stitcher::new(trailer).frame_stitcher(probe.lens_size, &frame_options)?;
     let masks = frames
         .seam_dump_masks()

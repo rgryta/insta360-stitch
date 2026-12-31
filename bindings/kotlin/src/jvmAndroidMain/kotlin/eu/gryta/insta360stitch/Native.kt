@@ -26,7 +26,14 @@ internal object Native {
 
     @JvmStatic external fun recordingMode(handle: Long): String?
 
+    @JvmStatic external fun accessory(handle: Long): String?
+
     @JvmStatic external fun offsetState(handle: Long): Int
+
+    /** 0 if the file does not have it. */
+    @JvmStatic external fun startTimeMs(handle: Long): Long
+
+    @JvmStatic external fun isHdr(handle: Long): Boolean
 
     @JvmStatic external fun isPureVideo(handle: Long): Boolean
 

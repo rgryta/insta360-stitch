@@ -36,8 +36,24 @@ expect class Insta360File : AutoCloseable {
      */
     val recordingMode: String?
 
-    /** The state of the lens guard or accessory: 0 = none, 4 = standard guard, 5 = premium guard. */
+    /**
+     * The name of the lens guard or accessory, as Insta360 Studio has it: for example `Protect_A` (the standard lens
+     * guard), `Protect_S` (the premium lens guard), `DivingWater` or `Filter_ND16`. Null without an accessory, and for
+     * one that this library does not know: [offsetState] has its number.
+     */
+    val accessory: String?
+
+    /** The number of the lens guard or accessory: 0 = none, 4 = standard guard, 5 = premium guard. See [accessory]. */
     val offsetState: Int
+
+    /**
+     * The UTC time at the start of a video, in ms from 1970-01-01, from the clock of the camera. Null for a photo, and for
+     * many videos of the X3 and the older cameras: they do not have it.
+     */
+    val startTimeMs: Long?
+
+    /** Is `true` for an HDR video, and for a photo of an HDR bracket. */
+    val isHdr: Boolean
 
     /**
      * Is `true` for a `PUREVIDEO` (night) recording: the camera already filters its noise in time.

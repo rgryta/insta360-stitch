@@ -13,7 +13,7 @@ use insta360_stitch::ffmpeg::{
 pub use insta360_stitch::ffmpeg::{range_of_part, FrameRange};
 use insta360_stitch::{
     check_different_files, check_photo_layout, first_lens_of, read_trailer, second_lens_of, Error,
-    LensStreams, Recording, RecordingOptions, RecordingPart, Stitcher, Trailer,
+    GpsFix, LensStreams, Recording, RecordingOptions, RecordingPart, Stitcher, Trailer,
 };
 use zune_jpeg::zune_core::{bytestream::ZCursor, options::DecoderOptions as JpegOptions};
 
@@ -181,6 +181,8 @@ pub struct Probe {
     /// The list of the files with the audio, when the recording has more than one part (see `write_audio_list`). `video`
     /// sets it.
     pub audio_list: Option<PathBuf>,
+    /// The first GPS position of the recording. `video` sets it.
+    pub place: Option<GpsFix>,
 }
 
 impl Probe {
@@ -427,6 +429,7 @@ pub fn parse_probe(text: &str) -> Result<Probe> {
         start_s: 0.0,
         wrong_times: false,
         audio_list: None,
+        place: None,
     })
 }
 

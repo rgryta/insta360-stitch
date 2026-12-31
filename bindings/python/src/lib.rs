@@ -279,10 +279,31 @@ impl Insta360File {
         self.stitcher.trailer.recording_mode()
     }
 
-    /// The state of the lens guard or accessory: 0 = none, 4 = standard guard, 5 = premium guard.
+    /// The name of the lens guard or accessory, as Insta360 Studio has it: for example ``Protect_A`` (the standard lens
+    /// guard), ``Protect_S`` (the premium lens guard), ``DivingWater`` or ``Filter_ND16``. ``None`` without an
+    /// accessory, and for one that this library does not know: ``offset_state`` has its number.
+    #[getter]
+    fn accessory(&self) -> Option<&'static str> {
+        self.stitcher.trailer.accessory()
+    }
+
+    /// The number of the lens guard or accessory: 0 = none, 4 = standard guard, 5 = premium guard. See ``accessory``.
     #[getter]
     fn offset_state(&self) -> u64 {
         self.stitcher.trailer.offset_state.into()
+    }
+
+    /// The UTC time at the start of a video, in ms from 1970-01-01, from the clock of the camera. ``None`` for a photo, and
+    /// for many videos of the X3 and the older cameras: they do not have it.
+    #[getter]
+    fn start_time_ms(&self) -> Option<u64> {
+        self.stitcher.trailer.start_time_ms()
+    }
+
+    /// Is ``True`` for an HDR video, and for a photo of an HDR bracket.
+    #[getter]
+    fn is_hdr(&self) -> bool {
+        self.stitcher.trailer.is_hdr()
     }
 
     /// Is ``True`` for a ``PUREVIDEO`` (night) recording: the camera already filters its noise in time.
