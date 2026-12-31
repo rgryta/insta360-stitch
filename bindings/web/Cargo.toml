@@ -1,0 +1,15 @@
+[package]
+name = "insta360-stitch-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# Not `workspace = true`: a browser has no threads for the feature `parallel`, and the workspace has it on.
+insta360-stitch = { path = "../../crates/insta360-stitch", default-features = false }
+serde_json = "1"
