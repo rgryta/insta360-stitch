@@ -923,7 +923,7 @@ const RANGE_TOLERANCE: f64 = 0.001;
 /// The frames of the time range `start` to `end` (seconds) of a video with `fps` and `frame_count`: the numbers of
 /// the first frame and of the frames. Frame n is at the time n / fps. Studio keeps every frame with a time from
 /// `start` to `end`, with a tolerance of 1 ms, and it does not resample.
-pub fn frame_range(
+fn frame_range(
     fps: f64,
     frame_count: usize,
     start: Option<f64>,

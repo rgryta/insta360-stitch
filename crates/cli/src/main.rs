@@ -9,18 +9,18 @@ use std::thread::JoinHandle;
 
 use clap::{error::ErrorKind, CommandFactory, Parser, Subcommand, ValueEnum};
 use insta360_stitch::ffmpeg::{
-    encoder_args, is_hevc, sound_input, sound_list, sound_span, EncoderInput, Sound, SoundFile,
+    encoder_args, is_hevc, sound_input, DecoderArgs, EncoderInput, Sound,
 };
 use insta360_stitch::math::IDENTITY;
 #[cfg(feature = "gpu")]
 use insta360_stitch::GpuStitcher;
 use insta360_stitch::{
-    band_offset, check_different_files, exif_segment, first_lens_of, gps_track, group_files,
-    lens_streams, merge_bracket, next_part_of, panorama_xmp, preview_rgb, read_preview,
-    second_lens_of, stitch_photo_band, trailer_length, write_spherical_mp4_file, Defringer,
-    DenoiseSettings, Denoiser, FrameOptions, GpuMode, Image, LensModel, LensStreams, PhotoSeam,
-    RecordingOptions, SeamModel, Stabilization, Stitcher, Trailer, VideoStitcher,
-    VideoStitcherOptions, MAX_VIDEO_WIDTH, TAIL_LENGTH,
+    check_different_files, exif_segment, first_lens_of, gps_track, group_files, lens_streams,
+    merge_bracket, next_part_of, panorama_xmp, preview_rgb, read_preview, second_lens_of,
+    stitch_photo_band, trailer_length, write_spherical_mp4_file, Defringer, DenoiseSettings,
+    Denoiser, FrameOptions, GpuMode, Image, LensModel, LensStreams, PhotoSeam, RecordingOptions,
+    SeamModel, Stabilization, Stitcher, Trailer, VideoStitcher, VideoStitcherOptions,
+    MAX_VIDEO_WIDTH, TAIL_LENGTH,
 };
 use jpeg_encoder::{ColorType, Encoder, EncodingError};
 use rayon::prelude::*;
@@ -270,13 +270,13 @@ struct VideoOptions {
 }
 
 impl VideoOptions {
-    fn decoder(&self) -> DecoderOptions<'_> {
-        DecoderOptions {
-            ffmpeg: &self.ffmpeg,
-            hwaccel: self.hwaccel.as_deref(),
-            threads: self.decoder_threads,
-            args: &self.decoder_args,
-            ten_bit: self.ten_bit,
+    fn decoder(&self, lens_size: usize) -> DecoderArgs {
+        DecoderArgs {
+            scaled_lens_size: Some(lens_size),
+            ten_bits: self.ten_bit,
+            hwaccel: self.hwaccel.clone(),
+            threads: Some(self.decoder_threads),
+            args: self.decoder_args.clone(),
         }
     }
 }
@@ -1056,23 +1056,6 @@ fn joined_probe(parts: &[Part]) -> Probe {
     probe
 }
 
-/// Writes the list of the parts for the ffmpeg input `concat`, which gives their audio as one stream.
-fn write_audio_list(parts: &[Part], list: &Path) -> Result<()> {
-    let mut sounds = Vec::new();
-    for part in parts {
-        sounds.push(SoundFile {
-            input: &part.input,
-            start_s: part.probe.start_s,
-            fps: part.probe.fps,
-            frames: part.frames,
-            gap: part.gap,
-            sound: sound_span(&mut BufReader::new(open(&part.input)?))?,
-        });
-    }
-    let text = sound_list(&sounds)?;
-    std::fs::write(list, text).map_err(|e| format!("cannot write {}: {e}", list.display()).into())
-}
-
 fn parse_seconds(text: &str) -> std::result::Result<f64, String> {
     match text.parse::<f64>() {
         Ok(seconds) if seconds.is_finite() && seconds >= 0.0 => Ok(seconds),
@@ -1214,98 +1197,55 @@ fn read_frames(
     Ok(())
 }
 
-/// Filters the frames that go to `inner` with the block denoise. Each frame is `frame_bytes` bytes, and `write` can
-/// take any part of it. The frames come out later (see [`Denoiser`]); `flush` gives the last ones, thus call it
-/// one time, when the last frame is written (the pipeline does).
-struct DenoiseWriter<W: Write> {
+/// Removes the noise and the fringes of the frames that go to `inner`. Each `write` takes one whole frame. With a denoiser,
+/// the frames come out later: `flush` gives the last ones, thus call it one time, after the last frame.
+struct FilterWriter<W: Write> {
     inner: W,
-    denoiser: Denoiser,
-    pending: Vec<u8>,
-    filtered: Vec<u8>,
+    denoiser: Option<Denoiser>,
+    defringer: Option<Defringer>,
+    frame: Vec<u8>,
 }
 
-impl<W: Write> DenoiseWriter<W> {
-    fn new(inner: W, denoiser: Denoiser) -> Self {
-        DenoiseWriter {
-            inner,
-            denoiser,
-            pending: Vec::new(),
-            filtered: Vec::new(),
+impl<W: Write> FilterWriter<W> {
+    fn send(&mut self) -> std::io::Result<()> {
+        if let Some(defringer) = &mut self.defringer {
+            let done = defringer.apply(&mut self.frame);
+            done.map_err(std::io::Error::other)?;
         }
+        self.inner.write_all(&self.frame)
     }
 }
 
-impl<W: Write> DenoiseWriter<W> {
-    /// Pushes one frame and writes the filtered frame to `inner` when it is ready.
-    fn push(&mut self, frame: &[u8]) -> std::io::Result<()> {
-        if self
-            .denoiser
-            .push(frame, &mut self.filtered)
-            .map_err(std::io::Error::other)?
-        {
-            self.inner.write_all(&self.filtered)?;
+impl<W: Write> Write for FilterWriter<W> {
+    fn write(&mut self, frame: &[u8]) -> std::io::Result<usize> {
+        if self.denoiser.is_none() && self.defringer.is_none() {
+            return self.inner.write(frame);
         }
-        Ok(())
-    }
-}
-
-impl<W: Write> Write for DenoiseWriter<W> {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        let size = self.denoiser.frame_bytes();
-        let mut rest = bytes;
-        if self.pending.is_empty() {
-            // The usual case: whole frames. Push them from the write, without a copy into `pending`.
-            while rest.len() >= size {
-                self.push(&rest[..size])?;
-                rest = &rest[size..];
+        let ready = match &mut self.denoiser {
+            Some(denoiser) => {
+                let ready = denoiser.push(frame, &mut self.frame);
+                ready.map_err(std::io::Error::other)?
             }
+            None => {
+                self.frame.clear();
+                self.frame.extend_from_slice(frame);
+                true
+            }
+        };
+        if ready {
+            self.send()?;
         }
-        self.pending.extend_from_slice(rest);
-        let mut pending = std::mem::take(&mut self.pending);
-        let full = pending.len() / size * size;
-        for frame in pending[..full].chunks_exact(size) {
-            self.push(frame)?;
-        }
-        pending.drain(..full);
-        self.pending = pending;
-        Ok(bytes.len())
+        Ok(frame.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        while self
-            .denoiser
-            .finish(&mut self.filtered)
-            .map_err(std::io::Error::other)?
-        {
-            self.inner.write_all(&self.filtered)?;
+        while let Some(denoiser) = &mut self.denoiser {
+            let ready = denoiser.finish(&mut self.frame);
+            if !ready.map_err(std::io::Error::other)? {
+                break;
+            }
+            self.send()?;
         }
-        self.inner.flush()
-    }
-}
-
-/// Removes the fringes of the frames that go to `inner`. As for [`DenoiseWriter`], `write` can take any part of a frame.
-struct DefringeWriter<W: Write> {
-    inner: W,
-    defringer: Defringer,
-    pending: Vec<u8>,
-}
-
-impl<W: Write> Write for DefringeWriter<W> {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        let rest = self.defringer.frame_bytes() - self.pending.len();
-        let count = rest.min(bytes.len());
-        self.pending.extend_from_slice(&bytes[..count]);
-        if count == rest {
-            self.defringer
-                .apply(&mut self.pending)
-                .map_err(std::io::Error::other)?;
-            self.inner.write_all(&self.pending)?;
-            self.pending.clear();
-        }
-        Ok(count)
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
         self.inner.flush()
     }
 }
@@ -1690,7 +1630,7 @@ fn video(inputs: &[PathBuf], output: &Path, options: &VideoOptions, gpu: GpuMode
         },
     };
     probe.place = recording.gps_track(true).first().copied();
-    let (stitcher, rotations) = (recording.stitcher, recording.rotations);
+    let stitcher = &recording.stitcher;
     // For an output that is narrower than two lens streams, ffmpeg scales the lenses down first (area filter).
     // Thus, the stitch does not alias, and the pipe moves less data.
     // The flat Bullet Time view comes from a stitch at the size of the lenses; --width is then the flat width.
@@ -1712,7 +1652,6 @@ fn video(inputs: &[PathBuf], output: &Path, options: &VideoOptions, gpu: GpuMode
         seam_mix: options.seam_mix,
     };
     let frames = stitcher.frame_stitcher(probe.lens_size, &frame_options)?;
-    let band = band_offset(&stitcher.trailer, probe.lens_size, probe.lens_height)?;
     let denoise = denoise_settings_for(
         options.denoise_strength,
         &stitcher.trailer,
@@ -1774,7 +1713,7 @@ fn video(inputs: &[PathBuf], output: &Path, options: &VideoOptions, gpu: GpuMode
             color_fusion: !options.no_color_fusion,
             gpu,
         };
-        let mut stitch = VideoStitcher::new(frames, rotations, &stitch_options);
+        let mut stitch = VideoStitcher::new(frames, recording.rotations.clone(), &stitch_options);
         match stitch.gpu() {
             Some(name) => eprintln!("insta360-stitch: video stitch on the GPU ({name})"),
             None => eprintln!(
@@ -1785,7 +1724,8 @@ fn video(inputs: &[PathBuf], output: &Path, options: &VideoOptions, gpu: GpuMode
         let frames = stitch.frames();
         if parts.len() > 1 {
             let list = folder.join("audio.txt");
-            write_audio_list(&parts, &list)?;
+            std::fs::write(&list, recording.sound_list(&files_of(&parts))?)
+                .map_err(|e| format!("cannot write {}: {e}", list.display()))?;
             probe.audio_list = Some(list);
         }
         let audio = folder.join("audio.f32");
@@ -1802,21 +1742,19 @@ fn video(inputs: &[PathBuf], output: &Path, options: &VideoOptions, gpu: GpuMode
         if options.wind_filter && !filtered {
             eprintln!("insta360-stitch: the video has no audio in the range: no wind filter");
         }
-        let (mut decoders, mut before) = (Vec::new(), 0);
-        for part in &parts {
-            if let Some(range) = range_of_part(range, before, part.frames) {
-                let command = decoder_command(
-                    &options.decoder(),
-                    &part.probe,
-                    lens_size,
-                    band,
-                    &part.input,
-                    part.file_range(range),
-                );
-                decoders.push((command, range.count * frames.input_frame_bytes()));
-            }
-            before += part.frames;
-        }
+        let decoders = recording
+            .decoder_args(
+                &files_of(&parts),
+                0..range.count,
+                &options.decoder(lens_size),
+            )?
+            .into_iter()
+            .map(|run| {
+                let mut command = program(&options.ffmpeg);
+                command.args(run.args);
+                (command, run.frame_count * frames.input_frame_bytes())
+            })
+            .collect();
         let mut decoder = Decoders::start(decoders)
             .map_err(|e| format!("cannot start {}: {e}", options.ffmpeg))?;
         let mut encoder = encoder_command(
@@ -1833,17 +1771,11 @@ fn video(inputs: &[PathBuf], output: &Path, options: &VideoOptions, gpu: GpuMode
         .spawn()
         .map_err(|e| format!("cannot start {}: {e}", options.ffmpeg))?;
         let encoded = BufWriter::new(encoder.stdin.take().ok_or("no encoder input")?);
-        let encoded: Box<dyn Write + Send> = match defringer {
-            Some(defringer) => Box::new(DefringeWriter {
-                inner: encoded,
-                defringer,
-                pending: Vec::new(),
-            }),
-            None => Box::new(encoded),
-        };
-        let encoded: Box<dyn Write + Send> = match denoiser {
-            Some(denoiser) => Box::new(DenoiseWriter::new(encoded, denoiser)),
-            None => encoded,
+        let encoded = FilterWriter {
+            inner: encoded,
+            denoiser,
+            defringer,
+            frame: Vec::new(),
         };
 
         let started = std::time::Instant::now();
@@ -2018,6 +1950,42 @@ mod tests {
             blend: None,
         };
         (model, pixels)
+    }
+
+    /// The decoder of `range` in one file.
+    fn decoder_command(
+        options: &VideoOptions,
+        probe: &Probe,
+        lens_size: usize,
+        band: Option<usize>,
+        input: &Path,
+        range: FrameRange,
+    ) -> Command {
+        let streams = insta360_stitch::LensStreams {
+            size: probe.lens_size,
+            height: probe.lens_height,
+            side_by_side: probe.side_by_side,
+            rate: probe.rate,
+            frame_count: probe.frame_count,
+            full_range: probe.full_range,
+            ten_bits: false,
+            colour: [2; 3],
+            start_s: probe.start_s,
+        };
+        let file = insta360_stitch::ffmpeg::SourceFile {
+            input,
+            second_lens: None,
+            streams: &streams,
+            file_times: true,
+            band,
+        };
+        let mut command = Command::new(&options.ffmpeg);
+        command.args(insta360_stitch::ffmpeg::decoder_args(
+            &file,
+            &options.decoder(lens_size),
+            range,
+        ));
+        command
     }
 
     /// All frames of a video.
@@ -2714,7 +2682,7 @@ mod tests {
         let probe = parse_probe(&line(2880, 1440).repeat(2)).unwrap();
         assert_eq!((probe.lens_size, probe.lens_height), (2880, 1440));
         let args: Vec<String> = decoder_command(
-            &test_video_options().decoder(),
+            &test_video_options(),
             &probe,
             2880,
             Some(1440),
@@ -2958,7 +2926,6 @@ mod tests {
                 input,
                 probe,
                 frames,
-                gap: 0,
             }
         };
         let joined = joined_probe(&[part(100, 8000), part(300, 4000), part(100, 5000)]);
@@ -3316,7 +3283,7 @@ mod tests {
                 .collect()
         };
         let decoder = strings(decoder_command(
-            &test_video_options().decoder(),
+            &test_video_options(),
             &probe,
             64,
             None,
@@ -3432,7 +3399,7 @@ mod tests {
         }
         // The whole video gets no range options.
         let whole = strings(decoder_command(
-            &test_video_options().decoder(),
+            &test_video_options(),
             &probe,
             64,
             None,
@@ -3629,7 +3596,7 @@ mod tests {
     }
 
     #[test]
-    fn the_denoise_writer_gives_the_bytes_of_the_denoiser_for_all_write_sizes() {
+    fn the_filter_writer_gives_the_bytes_of_the_denoiser() {
         let (w, h) = (64usize, 64usize);
         let size = w * h * 3 / 2;
         let count = 9;
@@ -3650,42 +3617,20 @@ mod tests {
         }
         assert_eq!(expected.len(), count * size);
 
-        // Whole frames; 1000 bytes; odd sizes, where a write completes the pending frame and holds more full frames.
-        let odd = [
-            size / 2,
-            size * 5 / 2,
-            size + 1,
-            size - 1,
-            1,
-            size * 2,
-            0,
-            size * 2 - 1,
-        ];
-        let ways: [&[usize]; 3] = [&[size], &[1000], &odd];
-        for sizes in ways {
-            let mut sink = Vec::new();
-            let mut writer = DenoiseWriter::new(
-                &mut sink,
-                Denoiser::new(w, h, 1.0, None, GpuMode::Auto, false).unwrap(),
-            );
-            let mut rest = &stream[..];
-            for &n in sizes.iter().cycle() {
-                if rest.is_empty() {
-                    break;
-                }
-                let (part, next) = rest.split_at(n.min(rest.len()));
-                assert_eq!(writer.write(part).unwrap(), part.len());
-                assert!(writer.pending.len() < size);
-                if sizes == [size] {
-                    // Whole frames never go into `pending`.
-                    assert_eq!(writer.pending.capacity(), 0);
-                }
-                rest = next;
-            }
-            writer.flush().unwrap();
-            drop(writer);
-            assert!(sink == expected, "{sizes:?}");
+        let mut sink = Vec::new();
+        let mut writer = FilterWriter {
+            inner: &mut sink,
+            denoiser: Some(Denoiser::new(w, h, 1.0, None, GpuMode::Auto, false).unwrap()),
+            defringer: None,
+            frame: Vec::new(),
+        };
+        for frame in stream.chunks(size) {
+            writer.write_all(frame).unwrap();
         }
+        // A part of a frame is an error.
+        assert!(writer.write_all(&stream[..1000]).is_err());
+        writer.flush().unwrap();
+        assert!(sink == expected);
     }
 
     #[test]
@@ -3885,7 +3830,7 @@ mod tests {
         let args = |range: &str, lens_size: usize| -> Vec<String> {
             let probe = parse_probe(&line(range).repeat(2)).unwrap();
             decoder_command(
-                &test_video_options().decoder(),
+                &test_video_options(),
                 &probe,
                 lens_size,
                 None,
@@ -3911,7 +3856,7 @@ mod tests {
         options.decoder_args = ["-threads", "8"].map(String::from).to_vec();
         let probe = parse_probe(&line("pc").repeat(2)).unwrap();
         let tuned: Vec<_> = decoder_command(
-            &options.decoder(),
+            &options,
             &probe,
             64,
             None,
@@ -3964,7 +3909,7 @@ mod tests {
         let options = test_video_options();
         let range = whole(&probe);
         for size in [32, 48] {
-            let out = decoder_command(&options.decoder(), &probe, size, None, &input, range)
+            let out = decoder_command(&options, &probe, size, None, &input, range)
                 .output()
                 .unwrap();
             assert_eq!(out.stdout.len(), size * size * 3, "{size}");
@@ -4029,10 +3974,9 @@ mod tests {
                 for size in [64, 32] {
                     let range = whole(&probe);
                     options.ten_bit = true;
-                    let out =
-                        decoder_command(&options.decoder(), &probe, size, None, &input, range)
-                            .output()
-                            .unwrap();
+                    let out = decoder_command(&options, &probe, size, None, &input, range)
+                        .output()
+                        .unwrap();
                     let samples: Vec<i32> = (out.stdout.as_chunks::<2>().0.iter())
                         .map(|&b| u16::from_le_bytes(b).into())
                         .collect();
@@ -4047,10 +3991,9 @@ mod tests {
                         colour[0]
                     );
                     options.ten_bit = false;
-                    let out =
-                        decoder_command(&options.decoder(), &probe, size, None, &input, range)
-                            .output()
-                            .unwrap();
+                    let out = decoder_command(&options, &probe, size, None, &input, range)
+                        .output()
+                        .unwrap();
                     let (y, colour) = out.stdout.split_at(2 * size * size);
                     assert_eq!(colour.len(), size * size);
                     let near = |plane: &[u8], want: i32| {

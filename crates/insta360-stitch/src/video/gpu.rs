@@ -44,7 +44,7 @@ fn levels(g: vec4<u32>) -> vec4<f32> { return vec4<f32>(g); }
 ";
 
 /// The video stitch on a GPU, for the frames of one [`FrameStitcher`]. Make it with [`FrameStitcher::gpu_video`].
-pub struct GpuVideo {
+pub(crate) struct GpuVideo {
     device: wgpu::Device,
     queue: wgpu::Queue,
     name: String,
@@ -80,7 +80,7 @@ fn camera(model: &LensModel) -> Option<(Vec<f32>, crate::blend::Design)> {
 
 impl GpuVideo {
     /// The name of the GPU.
-    pub fn name(&self) -> &str {
+    pub(super) fn name(&self) -> &str {
         &self.name
     }
 }
@@ -89,7 +89,7 @@ impl FrameStitcher {
     /// The video stitch on the fastest GPU, for [`FrameStitcher::stitch_yuv420_gpu`]. The error is
     /// [`crate::Error::Unsupported`] with the reason when there is no GPU for it (also when the environment variable
     /// `INSTA360_STITCH_NO_GPU` is set): then use [`FrameStitcher::stitch_yuv420`].
-    pub fn gpu_video(&self) -> Result<GpuVideo> {
+    pub(super) fn gpu_video(&self) -> Result<GpuVideo> {
         if std::env::var_os("INSTA360_STITCH_NO_GPU").is_some() {
             return unsupported("INSTA360_STITCH_NO_GPU is set");
         }
@@ -310,7 +310,7 @@ impl FrameStitcher {
     /// After the last frame, [`FrameStitcher::finish_gpu`] gives the last output. A frame can have at most 64 row
     /// rotations for each lens. Use one `GpuVideo` for one video, from one thread at a time: a call gives the frame
     /// of the call before.
-    pub fn stitch_yuv420_gpu(
+    pub(super) fn stitch_yuv420_gpu(
         &self,
         gpu: &GpuVideo,
         rotation: &FrameRotation,
@@ -438,7 +438,7 @@ impl FrameStitcher {
     }
 
     /// The output of the last frame of [`FrameStitcher::stitch_yuv420_gpu`], or `None` if there is no frame on the GPU.
-    pub fn finish_gpu(&self, gpu: &GpuVideo) -> Result<Option<Vec<u8>>> {
+    pub(super) fn finish_gpu(&self, gpu: &GpuVideo) -> Result<Option<Vec<u8>>> {
         let pending = gpu
             .pending
             .lock()

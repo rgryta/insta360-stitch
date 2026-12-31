@@ -64,7 +64,6 @@ pub use error::{Error, Result};
 pub use files::{
     first_lens_of, group_files, next_part_of, second_lens_of, small_copies_of, CameraFile,
 };
-pub use fusion::FusionHistory;
 pub use gps::{gps_track, gpx};
 pub use hdr::{merge_bracket, Merged};
 pub use jpeg::{add_photo_metadata, exif_segment, panorama_xmp};
@@ -79,7 +78,7 @@ use orientation::{frame_orientations, orientation, rolling_rotations};
 #[cfg(feature = "gpu")]
 pub use photo_gpu::{GpuPhoto, GpuStitcher};
 pub use preview::preview_rgb;
-pub use recording::{frame_range, Recording, RecordingOptions, RecordingPart};
+pub use recording::{Recording, RecordingOptions, RecordingPart};
 #[cfg(feature = "seam-model")]
 pub use seam_model::SeamModel;
 pub use stitch::{
@@ -90,11 +89,9 @@ pub use trailer::{
     parse_trailer, read_preview, read_trailer, trailer_length, Attitude, Exposure, GpsFix, Imu,
     Preview, Trailer, TAIL_LENGTH,
 };
-#[cfg(feature = "gpu")]
-pub use video::GpuVideo;
 pub use video::{
-    view_directions, FrameFlow, FrameFusion, FrameOptions, FrameRotation, FrameStitcher, LiveView,
-    VideoStitcher, VideoStitcherOptions,
+    view_directions, FrameOptions, FrameRotation, FrameStitcher, LiveView, VideoStitcher,
+    VideoStitcherOptions,
 };
 #[cfg(feature = "seam-dump")]
 #[doc(hidden)]

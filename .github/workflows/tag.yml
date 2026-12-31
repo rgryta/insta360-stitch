@@ -7,8 +7,7 @@ name: Tag
 on:
   push:
     branches: [main]
-    # All the files that check-version.sh reads: a correction of one of them starts this workflow again.
-    paths: [Cargo.toml, Cargo.lock, bindings/python/pyproject.toml, 'bindings/node/**/package.json']
+    paths: [Cargo.toml, Cargo.lock]
 
 permissions:
   contents: write # Make the tag

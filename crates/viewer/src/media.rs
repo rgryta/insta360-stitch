@@ -6,13 +6,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use insta360_stitch::{
-    band_offset, next_part_of, video_key_samples, video_sample_times, FrameOptions, FrameRotation,
-    Image, LiveView, RecordingOptions, Stitcher, VideoStitcher, VideoStitcherOptions,
+    ffmpeg::{range_of_part, DecoderArgs},
+    next_part_of, video_key_samples, video_sample_times, FrameOptions, Image, LiveView, Recording,
+    RecordingOptions, Stitcher, VideoStitcher, VideoStitcherOptions,
 };
 
 use crate::input::*;
 use crate::sound::SoundPart;
-use crate::Result;
+use crate::{program, Result};
 
 /// The largest difference (s) between the ends of a recording and of its small copy.
 pub const LENGTH_TOLERANCE: f64 = 0.5;
@@ -131,19 +132,19 @@ impl Video {
             ));
         }
         let source = Rc::new(source);
-        let end = source.time_of(source.rotations.len() - 1);
+        let end = source.time_of(source.recording.rotations.len() - 1);
         // A small copy that is not of this recording, or that is damaged, is not necessary for the view.
         let small = small_copies_of(&parts)
             .and_then(|parts| Source::open(&parts).ok())
             .map(|(small, _)| small)
             .filter(|small| {
-                (small.time_of(small.rotations.len() - 1) - end).abs() < LENGTH_TOLERANCE
+                (small.time_of(small.recording.rotations.len() - 1) - end).abs() < LENGTH_TOLERANCE
             });
         // The GPU stitches a width that is a multiple of 8.
         let lenses = (2 * source.parts[0].probe.lens_size).min(limit / 8 * 8);
         Ok(Video {
             end,
-            fps: source.fps,
+            fps: source.recording.fps,
             notes,
             small: small.and_then(|small| {
                 let width = 2 * small.parts[0].probe.lens_size;
@@ -174,11 +175,7 @@ fn small_copies_of(parts: &[PathBuf]) -> Option<Vec<PathBuf>> {
 /// The files of a video, and the rotation of each frame.
 struct Source {
     parts: Vec<Part>,
-    stitcher: Stitcher,
-    /// Entry i is for output frame `first` + i.
-    rotations: Arc<[FrameRotation]>,
-    first: usize,
-    fps: f64,
+    recording: Recording,
     /// The output frames that are key frames, in order. Empty if they are not known.
     keys: Vec<usize>,
 }
@@ -188,22 +185,19 @@ impl Source {
     fn open(paths: &[PathBuf]) -> Result<(Source, Vec<String>)> {
         let path = &paths[0];
         check_supported(path, &Stitcher::new(trailer_of(path)?))?;
-        let (parts, recording) =
+        let (parts, mut recording) =
             open_recording("ffprobe", paths, None, &RecordingOptions::default())?;
-        let fps = parts[0].probe.fps;
+        let notes = std::mem::take(&mut recording.notes);
         let source = Source {
-            keys: keys_of(&parts, fps).unwrap_or_default(),
+            keys: keys_of(&parts, recording.fps).unwrap_or_default(),
             parts,
-            stitcher: recording.stitcher,
-            rotations: recording.rotations,
-            first: recording.first,
-            fps,
+            recording,
         };
-        Ok((source, recording.notes))
+        Ok((source, notes))
     }
 
     fn time_of(&self, n: usize) -> f64 {
-        n as f64 / self.fps
+        n as f64 / self.recording.fps
     }
 }
 
@@ -260,7 +254,10 @@ impl Track {
             false => Some("auto"),
         };
         let view = || {
-            let (stitcher, rotations) = (&source.stitcher, source.rotations.clone());
+            let (stitcher, rotations) = (
+                &source.recording.stitcher,
+                source.recording.rotations.clone(),
+            );
             LiveView::video(stitcher, rotations, probe.lens_size, probe.is_small_copy())
         };
         Ok(Track {
@@ -274,13 +271,13 @@ impl Track {
 
     /// The frame that shows at `time`.
     pub fn frame_at(&self, time: f64) -> usize {
-        let frame = (time * self.source.fps).round().max(0.0) as usize;
+        let frame = (time * self.source.recording.fps).round().max(0.0) as usize;
         frame.min(self.last())
     }
 
     /// The number of the last frame.
     pub fn last(&self) -> usize {
-        self.source.rotations.len() - 1
+        self.source.recording.rotations.len() - 1
     }
 
     pub fn time_of(&self, n: usize) -> f64 {
@@ -296,9 +293,9 @@ impl Track {
                 small_copy: probe.is_small_copy(),
                 ..Default::default()
             };
-            let stitcher = &self.source.stitcher;
+            let stitcher = &self.source.recording.stitcher;
             let frames = stitcher.frame_stitcher(probe.lens_size, &options)?;
-            let rotations = self.source.rotations.clone();
+            let rotations = self.source.recording.rotations.clone();
             let options = VideoStitcherOptions::default();
             self.stitcher = Some(VideoStitcher::new(frames, rotations, &options));
         }
@@ -322,10 +319,10 @@ impl Track {
     /// Decodes only the last key frame at or before frame `n`: this is much faster than frame `n` itself. Without known
     /// key frames, it decodes frame `n`.
     pub fn decode_key(&mut self, n: usize) -> Result<Decode> {
-        let at = self.source.first + n;
+        let at = self.source.recording.first + n;
         let keys = &self.source.keys;
         let key = keys[..keys.partition_point(|&key| key <= at)].last();
-        match key.and_then(|key| key.checked_sub(self.source.first)) {
+        match key.and_then(|key| key.checked_sub(self.source.recording.first)) {
             Some(key) => {
                 let options = ["-skip_frame", "nokey"].map(String::from);
                 self.decode_with(key, 1, None, &options)
@@ -350,8 +347,8 @@ impl Track {
     fn ranges(&self, first: usize, count: usize) -> Vec<(&Part, FrameRange)> {
         let source = &self.source;
         let range = FrameRange {
-            first: source.first + first,
-            count: count.min(source.rotations.len() - first),
+            first: source.recording.first + first,
+            count: count.min(source.recording.rotations.len() - first),
             repeat_last: 0,
         };
         let mut before = 0;
@@ -370,23 +367,21 @@ impl Track {
         hwaccel: Option<&str>,
         args: &[String],
     ) -> Result<Decode> {
-        let source = &self.source;
-        let options = DecoderOptions {
-            ffmpeg: "ffmpeg",
-            hwaccel,
-            threads: 4,
-            args,
-            ten_bit: false,
+        let (source, lens) = (&self.source, self.lens_size());
+        let options = DecoderArgs {
+            scaled_lens_size: Some(lens),
+            hwaccel: hwaccel.map(String::from),
+            threads: Some(4),
+            args: args.to_vec(),
+            ..Default::default()
         };
-        let (mut commands, lens) = (Vec::new(), self.lens_size());
-        let mut n = first;
-        for (part, range) in self.ranges(first, count) {
-            let probe = &part.probe;
-            let band = band_offset(&source.stitcher.trailer, probe.lens_size, probe.lens_height)?;
-            let shown = part.file_range(range);
-            let command = decoder_command(&options, probe, lens, band, &part.input, shown);
+        let frames = first..first + count.min(source.recording.rotations.len() - first);
+        let (mut commands, mut n) = (Vec::new(), first);
+        for run in (source.recording).decoder_args(&files_of(&source.parts), frames, &options)? {
+            let mut command = program("ffmpeg");
+            command.args(run.args);
             commands.push((command, n));
-            n += range.count;
+            n += run.frame_count;
         }
         Ok(Decode {
             commands,

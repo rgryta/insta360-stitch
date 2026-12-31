@@ -987,10 +987,13 @@ fn a_narrow_video_reads_the_scaled_lenses_at_the_correct_positions() {
         ..Default::default()
     };
     let frames = recording.stitcher.frame_stitcher(256, &options).unwrap();
-    let mut want = vec![0u8; frames.output_frame_bytes()];
-    frames
-        .stitch_yuv420(&recording.rotations[0], None, None, &lenses, &mut want)
-        .unwrap();
+    let options = insta360_stitch::VideoStitcherOptions {
+        seam_flow: false,
+        color_fusion: false,
+        gpu: insta360_stitch::GpuMode::Off,
+    };
+    let mut stitch = insta360_stitch::VideoStitcher::new(frames, recording.rotations, &options);
+    let want = stitch.frame(0, &lenses).unwrap();
     assert_eq!(got.len(), want.len());
     // The encoder is lossless. With the model of a lens of 128 pixels, the mean difference is 1.7 levels.
     let difference: u32 = got

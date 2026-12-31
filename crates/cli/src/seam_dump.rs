@@ -2,15 +2,14 @@
 //! that `--seam-model` gives a network, as NumPy files.
 
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use insta360_stitch::{read_trailer, FrameOptions, OffsetState, Stitcher};
+use insta360_stitch::{FrameOptions, OffsetState, RecordingOptions, Stabilization};
 
 use crate::{
-    check_lens_lengths, decoder_command, probe, recording_error, seam_model_of, FrameRange, Result,
-    VideoOptions,
+    check_lens_lengths, files_of, open_recording, program, seam_model_of, Result, VideoOptions,
 };
 
 #[derive(clap::Args)]
@@ -119,10 +118,22 @@ pub fn seam_dump(
         seam_mix: options.seam_mix,
         ..Default::default()
     };
-    let trailer = read_trailer(&mut BufReader::new(File::open(input)?))?;
-    let second_lens = options.second_lens.as_deref();
-    let probe = probe(&options.ffprobe, input, second_lens)?;
-    check_lens_lengths(input, &probe, 0.0, options.end)?;
+    let recording_options = RecordingOptions {
+        stabilization: Some(Stabilization::Off),
+        rolling_shutter: false,
+        start: options.start,
+        end: options.end,
+        camera_trim: false,
+        bullet_time_view: false,
+    };
+    let (parts, recording) = open_recording(
+        &options.ffprobe,
+        &[input.to_path_buf()],
+        options.second_lens.as_deref(),
+        &recording_options,
+    )?;
+    let probe = &parts[0].probe;
+    check_lens_lengths(input, probe, 0.0, options.end)?;
     if probe.lens_height != probe.lens_size || probe.side_by_side {
         return Err(format!(
             "the dump needs square lens streams, one for each lens, not {}x{}{}",
@@ -137,21 +148,18 @@ pub fn seam_dump(
         .into());
     }
     // The rule of the library for the lens guard (`LensModel::new`).
+    let trailer = &recording.stitcher.trailer;
     let guard = trailer.mei_calibration.is_some() && trailer.offset_state != OffsetState::Common;
-    let frames = Stitcher::new(trailer).frame_stitcher(probe.lens_size, &frame_options)?;
+    let frames = (recording.stitcher).frame_stitcher(probe.lens_size, &frame_options)?;
     let masks = frames
         .seam_dump_masks()
         .ok_or("the lens model of this file has no seam strips")?;
     let (every, limit) = (dump.every as usize, dump.limit as usize);
-    let (first, in_range) =
-        insta360_stitch::frame_range(probe.fps, probe.frame_count, options.start, options.end)
-            .map_err(|e| recording_error(&e))?;
     // The decoder stops after the last frame that the dump can use.
-    let range = FrameRange {
-        first,
-        count: in_range.min((limit - 1).saturating_mul(every).saturating_add(1)),
-        repeat_last: 0,
-    };
+    let count =
+        (recording.rotations.len()).min((limit - 1).saturating_mul(every).saturating_add(1));
+    let decoder = options.decoder(probe.lens_size);
+    let run = &recording.decoder_args(&files_of(&parts), 0..count, &decoder)?[0];
 
     std::fs::create_dir_all(&work)?;
     let result = (|| -> Result<()> {
@@ -175,23 +183,17 @@ pub fn seam_dump(
             true => Some(Npy::create(work.join("flows.npy"), "<f4", &[4, 1080, 60])?),
             false => None,
         };
-        let mut decoder = decoder_command(
-            &options.decoder(),
-            &probe,
-            probe.lens_size,
-            None,
-            input,
-            range,
-        )
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("cannot start {}: {e}", options.ffmpeg))?;
+        let mut decoder = program(&options.ffmpeg)
+            .args(&run.args)
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("cannot start {}: {e}", options.ffmpeg))?;
         let mut decoded = decoder.stdout.take().expect("the pipe of the decoder");
         let mut frame = vec![0u8; frames.input_frame_bytes()];
         let (mut dumped, mut belt_frames, mut flow_seconds) = (Vec::new(), Vec::new(), 0.0);
         let mut decoded_frames = 0;
         let read = (|| -> Result<()> {
-            for index in 0..range.count {
+            for index in 0..count {
                 match decoded.read_exact(&mut frame) {
                     Ok(()) => {}
                     // The file has fewer frames than its header tells.
@@ -211,7 +213,7 @@ pub fn seam_dump(
                     .filter(|_| dumped.len() % dump.belts_every as usize == 0)
                 {
                     belts.push(&[&data.belts[0], &data.belts[1]])?;
-                    belt_frames.push(first + index);
+                    belt_frames.push(recording.first + index);
                 }
                 if let (Some(flows), Some(planes)) = (flows.as_mut(), &data.flows) {
                     let bytes = |plane: &Vec<f32>| -> Vec<u8> {
@@ -221,7 +223,7 @@ pub fn seam_dump(
                     flows.push(&planes.each_ref().map(|p| &p[..]))?;
                     flow_seconds += data.flow_seconds.unwrap_or(0.0);
                 }
-                dumped.push(first + index);
+                dumped.push(recording.first + index);
             }
             Ok(())
         })();
@@ -240,10 +242,10 @@ pub fn seam_dump(
         if dumped.is_empty() {
             return Err(format!("{} gave no frame ({status})", options.ffmpeg).into());
         }
-        if decoded_frames < range.count {
+        if decoded_frames < count {
             eprintln!(
                 "insta360-stitch: the decoder gave {decoded_frames} of {} frames",
-                range.count
+                count
             );
         }
         inputs.finish()?;

@@ -7,13 +7,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use image::{ImageFormat, ImageReader};
-use insta360_stitch::ffmpeg::{
-    decoder_args, file_arg as ffmpeg_file, sound_range, DecoderArgs, SourceFile,
-};
-pub use insta360_stitch::ffmpeg::{range_of_part, FrameRange};
+pub use insta360_stitch::ffmpeg::FrameRange;
+use insta360_stitch::ffmpeg::{file_arg as ffmpeg_file, sound_range};
 use insta360_stitch::{
     check_different_files, check_photo_layout, first_lens_of, read_trailer, second_lens_of, Error,
-    GpsFix, LensStreams, Recording, RecordingOptions, RecordingPart, Stitcher, Trailer,
+    GpsFix, Recording, RecordingOptions, RecordingPart, Stitcher, Trailer,
 };
 use zune_jpeg::zune_core::{bytestream::ZCursor, options::DecoderOptions as JpegOptions};
 
@@ -113,6 +111,13 @@ pub fn recording_error(error: &insta360_stitch::Error) -> String {
     }
 }
 
+/// The files as `Recording::decoder_args` needs them.
+pub fn files_of(parts: &[Part]) -> Vec<(&Path, Option<&Path>)> {
+    (parts.iter())
+        .map(|part| (part.input.as_path(), part.probe.second_lens.as_deref()))
+        .collect()
+}
+
 /// Opens the files of one recording: the pictures of each file, and the time and the rotation of each frame.
 pub fn open_recording(
     ffprobe: &str,
@@ -132,16 +137,13 @@ pub fn open_recording(
         parts.push(Part {
             input: input.clone(),
             frames: probe.frame_count,
-            gap: 0,
             probe,
         });
     }
-    same_pictures(&parts)?;
     let recording = Recording::open(&mut files, parts[0].probe.fps, options)
         .map_err(|error| recording_error(&error))?;
-    let frames = recording.part_frames.iter().zip(&recording.part_gaps);
-    for (part, (&frames, &gap)) in parts.iter_mut().zip(frames) {
-        (part.frames, part.gap) = (frames, gap);
+    for (part, &frames) in parts.iter_mut().zip(&recording.part_frames) {
+        part.frames = frames;
         part.probe.wrong_times = !recording.file_times;
     }
     Ok((parts, recording))
@@ -178,7 +180,7 @@ pub struct Probe {
     /// The frame times of the file are not usable (see `Recording::file_times`): each frame of the file is one output
     /// frame. `video` sets it.
     pub wrong_times: bool,
-    /// The list of the files with the audio, when the recording has more than one part (see `write_audio_list`). `video`
+    /// The list of the files with the audio, when the recording has more than one part (see `Recording::sound_list`). `video`
     /// sets it.
     pub audio_list: Option<PathBuf>,
     /// The first GPS position of the recording. `video` sets it.
@@ -186,20 +188,6 @@ pub struct Probe {
 }
 
 impl Probe {
-    pub fn streams(&self) -> LensStreams {
-        LensStreams {
-            size: self.lens_size,
-            height: self.lens_height,
-            side_by_side: self.side_by_side,
-            rate: self.rate,
-            frame_count: self.frame_count,
-            full_range: self.full_range,
-            ten_bits: false,
-            colour: [2; 3],
-            start_s: self.start_s,
-        }
-    }
-
     /// Tells if the lens pictures are those of a small copy (.lrv). The ONE X also writes recordings of full size with
     /// the lenses side by side. The lenses of a small copy are 832 pixels, those of the recordings are 1504 or more.
     pub fn is_small_copy(&self) -> bool {
@@ -213,32 +201,6 @@ pub struct Part {
     pub probe: Probe,
     /// The number of output frames.
     pub frames: usize,
-    /// How many of them are after the last frame of the file (see `Recording::part_gaps`).
-    pub gap: usize,
-}
-
-impl Part {
-    /// The frames of the file for the output frames `range` of this part. In the gap, the last frame of the file repeats.
-    pub fn file_range(&self, range: FrameRange) -> FrameRange {
-        range.of_file(self.frames - self.gap)
-    }
-}
-
-/// Refuses parts that do not have the pictures of the first part.
-pub fn same_pictures(parts: &[Part]) -> Result<()> {
-    let pictures = |p: &Probe| {
-        let size = (p.lens_size, p.lens_height, p.side_by_side);
-        (size, p.second_lens.is_some(), p.rate, p.full_range)
-    };
-    let first = pictures(&parts[0].probe);
-    match parts.iter().find(|part| pictures(&part.probe) != first) {
-        Some(part) => Err(format!(
-            "{} is not the next part of the recording: it has a different picture size or frame rate",
-            part.input.display()
-        )
-        .into()),
-        None => Ok(()),
-    }
 }
 
 /// Reads the size, the frame rate, the frame count and the colour tags of the lens streams.
@@ -411,7 +373,7 @@ pub fn parse_probe(text: &str) -> Result<Probe> {
             colour_args.extend([option.to_string(), value.to_string()]);
         }
     }
-    // The decoder gives full range (see `decoder_command`).
+    // The decoder gives full range (see `insta360_stitch::ffmpeg::decoder_args`).
     colour_args.extend(["-color_range", "pc"].map(String::from));
     Ok(Probe {
         lens_size: width,
@@ -431,47 +393,6 @@ pub fn parse_probe(text: &str) -> Result<Probe> {
         audio_list: None,
         place: None,
     })
-}
-
-/// The ffmpeg options of the decoder.
-pub struct DecoderOptions<'a> {
-    pub ffmpeg: &'a str,
-    /// The value of `-hwaccel`.
-    pub hwaccel: Option<&'a str>,
-    /// The threads for each lens stream.
-    pub threads: u16,
-    /// More input options.
-    pub args: &'a [String],
-    /// The frames have 10 bits, not 8.
-    pub ten_bit: bool,
-}
-
-/// The decoder of `range` in a file of the recording (see `insta360_stitch::ffmpeg::decoder_args`).
-pub fn decoder_command(
-    options: &DecoderOptions,
-    probe: &Probe,
-    lens_size: usize,
-    band: Option<usize>,
-    input: &Path,
-    range: FrameRange,
-) -> Command {
-    let file = SourceFile {
-        input,
-        second_lens: probe.second_lens.as_deref(),
-        streams: &probe.streams(),
-        file_times: !probe.wrong_times,
-        band,
-    };
-    let decoder = DecoderArgs {
-        scaled_lens_size: Some(lens_size),
-        ten_bits: options.ten_bit,
-        hwaccel: options.hwaccel.map(String::from),
-        threads: Some(options.threads),
-        args: options.args.to_vec(),
-    };
-    let mut command = program(options.ffmpeg);
-    command.args(decoder_args(&file, &decoder, range));
-    command
 }
 
 /// The `-ss` and `-t` input options that cut the audio to the frames of `range`.

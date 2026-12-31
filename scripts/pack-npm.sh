@@ -14,7 +14,9 @@ cd bindings/node
 # Each npm/<platform> folder is one package with one .node file. napi copies each .node file into its folder.
 # napi adds the folder to its working directory, thus it must be a relative path.
 npx napi artifacts -d "$(node -p 'require("path").relative(process.cwd(), process.argv[1])' "$artifacts")"
-version=$(node -p "require('./package.json').version")
+# The files of the repository have the version 0.0.0.
+version=$(grep -m1 '^version' ../../Cargo.toml | cut -d'"' -f2)
+npm pkg set "version=$version"
 # Each package has the licenses and the third-party notices (the OpenCV license asks for them).
 notices=(LICENSE-MIT LICENSE-APACHE LICENSE-THIRD-PARTY.txt NOTICE)
 add_notices() {
@@ -26,6 +28,7 @@ add_notices() {
 for dir in npm/*/; do
   [ -n "$(find "$dir" -name '*.node')" ] || { echo "no Node.js module for $dir"; exit 1; }
   add_notices "$dir"
+  (cd "$dir" && npm pkg set "version=$version")
   name=$(node -p "require('./${dir}package.json').name")
   # The main package finds its platform package through optionalDependencies. npm installs only the one that agrees
   # with the os and cpu of the computer. The packages are not in the registry yet, thus package.json does not list them.

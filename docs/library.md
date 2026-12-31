@@ -24,7 +24,7 @@ cargo add insta360-stitch --features gpu   # Also the GPU
 ```
 
 The core needs Rust 1.91 or later. The default feature `parallel` uses all processor cores (rayon). The feature `gpu`
-adds the GPU path (wgpu with Vulkan, DirectX 12 or Metal). Without it, `GpuStitcher`, `GpuPhoto` and `GpuVideo` do
+adds the GPU path (wgpu with Vulkan, DirectX 12 or Metal). Without it, `GpuStitcher` and `GpuPhoto` do
 not exist, and the GPU option has no effect.
 
 The feature `wind-filter` is off by default. It adds the module `wind_filter`: `filter_audio(read, write)` filters
@@ -40,9 +40,7 @@ filter of Insta360 Studio.
 The feature `seam-model` is off by default. It adds `SeamModel`: a neural network for the seam flow of a video (see
 [Seam model](seam-model.md)). `SeamModel::builtin()` gives the network of this project, which is in the library.
 `SeamModel::open(path)` reads and checks an ONNX file of your own. A clone is cheap and shares the network.
-With `seam_model` of the `FrameOptions`, the function `frame_flow` of a `FrameStitcher` uses the network in place of the
-DIS flow; an error of the network is an error of `frame_flow`. As for the DIS flow, give the mean of the flows of the
-frames t - 2 to t + 2 (`FrameFlow::mean`) to the stitch of frame t. With `seam_mix`, it mixes the network flow with the
+With `seam_model` of the `FrameOptions`, `VideoStitcher` uses the network in place of the DIS flow. With `seam_mix`, it mixes the network flow with the
 DIS flow (see [Seam model](seam-model.md#mix-with-the-dis-flow)). The feature uses tract, as `wind-filter`, and
 has the same limits: Windows on ARM needs clang. The CLI uses it for `--seam-model`. The packages for Node.js, Python,
 Kotlin and Java have it. `SeamModel::named(name)` takes `builtin` or a path, as the CLI.
@@ -1068,17 +1066,8 @@ phone) takes this memory from the main memory.
 
 ## Video stitch on the GPU
 
-In Rust with the feature `gpu`, `FrameStitcher::gpu_video()` makes a `GpuVideo` for the frames of one
-`FrameStitcher`. `FrameStitcher::stitch_yuv420_gpu` is `stitch_yuv420` on the GPU, with two differences:
-
-- It takes the output buffer by value and gives the output of the frame before (`None` at the first frame). Thus the
-  processor sends frame n and copies out frame n - 1 while the GPU stitches. After the last frame,
-  `FrameStitcher::finish_gpu` gives the last output.
-- A frame can have at most 64 row rotations for each lens (the CLI uses 5).
-
-`gpu_video()` gives `Error::Unsupported` with the reason when the GPU cannot do it: no GPU, a software adapter,
-`INSTA360_STITCH_NO_GPU`, a model without the seam blend, or an output width that is not a multiple of 8. Then use
-`stitch_yuv420`. The seam flow (`frame_flow`) and the colour fusion (`frame_fusion`) stay on the processor.
+`VideoStitcher` stitches on the GPU when it can, else on the processor: `gpu_reason` gives the reason. The GPU
+needs an output width that is a multiple of 8. The seam flow and the colour fusion stay on the processor.
 
 The GPU calculates in 32-bit floating point numbers. On two test clips, 99.96 % of the bytes were the same as the
 processor stitch, and almost all other bytes were different by 1. An 8K frame takes approximately 3 to 6 ms on an RTX 4070

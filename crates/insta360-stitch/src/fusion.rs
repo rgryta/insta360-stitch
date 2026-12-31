@@ -89,7 +89,7 @@ fn seam_direction(row: f64, col: f64) -> Vec3 {
 /// before (the start of the next solve, which then does 5 to 25 steps) and the threshold of the robust range, which
 /// changes slowly (0.98 of the old value and 0.02 of the new value). A new history is the state of the first frame.
 #[derive(Debug, Clone, Default)]
-pub struct FusionHistory {
+pub(crate) struct FusionHistory {
     solution: Option<[Vec<f64>; 3]>,
     threshold: Option<f64>,
 }
