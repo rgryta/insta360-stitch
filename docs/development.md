@@ -8,8 +8,12 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test -p insta360-stitch -p insta360-stitch-cli -p insta360-stitch-viewer -p insta360-stitch-jni --locked
 (cd bindings/node && npm ci && npm run build && npm test)
+(cd bindings/web && npm run build && npm test)
 (cd bindings/python && uv run pytest)
 ```
+
+The package for browsers (`bindings/web`) needs Node.js 20.11 or later and the Rust target `wasm32-unknown-unknown`
+(`rustup target add wasm32-unknown-unknown`).
 
 CI runs the same commands. It runs the Node.js tests on Node.js 26 (the active LTS) and 18 (the lowest version that the
 package supports). It runs the Python tests on Python 3.12 and on the free-threaded Python 3.14t
@@ -39,6 +43,17 @@ cd bindings/kotlin && ./gradlew connectedAndroidDeviceTest
 The iOS tests run only on macOS: `./gradlew iosSimulatorArm64Test`. To use iOS libraries that you built before, give
 `-Pinsta360.iosNativeDir=<folder>` (it holds `<rust target>/libinsta360_stitch_jni.a`).
 
+## Web page
+
+`site/` is a page that opens a photo in the browser, with the package of `bindings/web`. To see it on your computer, build the
+package, copy `index.js` and `insta360-stitch.wasm` from `bindings/web` to `site/pkg/`, and start a web server:
+`python -m http.server --directory site`. A file of the page does not work without a server.
+
+The `Pages` workflow puts the page on GitHub Pages with the package from npm. The `Release` workflow starts it. After a
+change to `site/` only, start it manually: `gh workflow run pages.yml --ref main`.
+
+## Camera files for the tests
+
 Some tests of the Node.js, Python and Kotlin packages need real camera files. These tests read the files from the
 folder in `INSTA360_FIXTURES`. If you do not set `INSTA360_FIXTURES`, the tests do not run. The Rust tests use only
 the small files in the repository.
@@ -62,7 +77,12 @@ the small files in the repository.
 4. The `Release` workflow puts the licences of all the Rust crates into the binary packages
    (`scripts/third-party-licenses.py`, which stops for a licence that it does not know). When all the builds and tests are
    good, it waits for the approval of the maintainer: "Review deployments" on the page of the run, for `release`.
-5. After the approval, it publishes to PyPI, npm, crates.io and Maven Central, and makes a GitHub release.
+5. After the approval, it publishes to PyPI, npm, crates.io and Maven Central, and makes a GitHub release. Then it starts
+   the `Pages` workflow.
+
+npm accepts a new package name from the workflow only after a first version is there. Publish that version manually, then set
+the trusted publisher of the package on npmjs.com (`release.yml`, environment `release`). Set it less than 2 days before the
+release: npm removes a new trusted publisher that did not publish in that time.
 
 The documentation and the code comments use Simplified Technical English (ASD-STE100).
 

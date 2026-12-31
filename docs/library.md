@@ -253,6 +253,38 @@ const settings = file.denoiseSettings(3840, 29.97); // file is an Insta360File
 const denoiser = await Denoiser.create(7680, 3840, 1, settings);
 ```
 
+## Browser
+
+After version 0.0.6, `@cradgear/insta360-stitch-web` is the library for web pages. It is WebAssembly: the photo stays on the
+computer of the user, and you do not need a server for the stitch. It is for photos only, and it has no GPU path. The page in
+[`site/`](https://github.com/rgryta/insta360-stitch/tree/main/site) of this repository uses it.
+
+```js
+import { init, Insta360File, addPhotoMetadata } from '@cradgear/insta360-stitch-web';
+
+await init(); // Loads insta360-stitch.wasm from the folder of index.js
+const file = await Insta360File.open(blob); // The File of an <input type="file">
+if (file.unsupportedReason) throw new Error(file.unsupportedReason);
+
+const picture = await createImageBitmap(blob);
+const { width, height } = picture;
+const context = new OffscreenCanvas(width, height).getContext('2d');
+context.drawImage(picture, 0, 0);
+const raw = context.getImageData(0, 0, width, height);
+raw.data.set(file.stitchPhoto(raw.data, width, height, 4));
+context.putImageData(raw, 0, 0);
+
+const jpeg = await context.canvas.convertToBlob({ type: 'image/jpeg', quality: 0.95 });
+const done = await addPhotoMetadata(new Uint8Array(await jpeg.arrayBuffer()), blob);
+```
+
+- **Use a Worker.** A stitch uses one thread and stops the page until it is complete: approximately 30 seconds for a photo of
+  the X5 in full size. To use more processor cores, start some Workers and give each one a part of the rows (`firstRow` and
+  `endRow` of `stitchPhotoBands`). With 4 Workers, the same photo needs approximately 7 seconds.
+- **Memory.** Each Worker has its own copy of the photo: approximately 600 MB for a photo of the X5 in full size. On a phone,
+  use fewer Workers or make the photo smaller first.
+- **At once.** `liveView` shows the photo without a stitch (see [Live view](#live-view)).
+
 ## Python
 
 ```python
@@ -924,6 +956,7 @@ an app then plays the 8K file of an X5 with 30 frames/s. All packages have it, a
 |---|---|---|
 | Rust | `LiveView::video(&stitcher, rotations, lens_size, small_copy)` | `LiveView::photo(&stitcher, lens_size)` |
 | Node.js | `recording.liveView(lensSize, smallCopy)` | `file.liveView(lensSize)` |
+| Browser | - | `file.liveView(lensSize)` |
 | Python | `recording.live_view(lens_size, *, small_copy=False)` | `file.live_view(lens_size)` |
 | Kotlin, Java | `recording.liveView(lensSize, smallCopy)` | `file.liveView(lensSize)` |
 
@@ -1121,6 +1154,8 @@ Then the library gives "unsupported", because it cannot find the trailer.
 | macOS Intel and Apple silicon | Yes | Yes | Yes (universal2) | Yes (JVM) |
 | Windows x64 and arm64 | Yes | Yes | Yes | Yes (JVM) |
 | iOS (arm64 devices, Apple silicon simulator) | - | - | - | Yes (Kotlin/Native only) |
+
+The browser package (`@cradgear/insta360-stitch-web`) is WebAssembly and runs on all systems.
 
 Before each release, the release workflow tests the CLI, the Node.js package, the Python package and the
 Kotlin and Java library on each desktop platform in the table. It tests the Android library in an Android 16 emulator

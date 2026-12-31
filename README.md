@@ -61,8 +61,9 @@ There is one Rust core. You can use it in these ways:
 | Package | Installation | Use |
 |---|---|---|
 | CLI | Release binaries, `cargo install --locked insta360-stitch-cli` | Stitch files manually or in scripts |
-| Viewer | Release binaries (after version 0.0.5) | Look at photos and videos in 360 degrees, without an export |
+| Viewer | Release binaries | Look at photos and videos in 360 degrees, without an export |
 | Node.js | `npm i @cradgear/insta360-stitch` | Applications, for example [Immich](https://immich.app) |
+| Browser | `npm i @cradgear/insta360-stitch-web` (after version 0.0.6) | Web pages that show and stitch photos, without a server |
 | Python | `pip install insta360-stitch` or `uv add insta360-stitch` | Scripts and photo tools |
 | Kotlin / Java | Gradle: `eu.gryta:insta360-stitch`, Maven: `eu.gryta:insta360-stitch-jvm` | Android, JVM and iOS (Kotlin) applications |
 | Rust | `cargo add insta360-stitch` | All other applications |

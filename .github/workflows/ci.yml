@@ -6,8 +6,8 @@ on:
   # Actions > General > "Require approval for all external contributors").
   pull_request:
     branches: [main]
-    # training.yml has the tests of training/.
-    paths-ignore: ["**/*.md", "docs/**", "training/**"]
+    # training.yml has the tests of training/. site/ has no tests.
+    paths-ignore: ["**/*.md", "docs/**", "site/**", "training/**"]
   # A manual start runs the full matrix, for example on main after a change to Cargo.lock or the toolchain. Thus,
   # main has caches that all pull requests can restore.
   workflow_dispatch:
@@ -111,6 +111,25 @@ jobs:
           node-version: 18
       - run: npm test
         if: matrix.os != 'windows-11-arm'
+
+  # The package for browsers. WebAssembly is the same on each system.
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - run: cargo clippy -p insta360-stitch-web --target wasm32-unknown-unknown --locked -- -D warnings
+      - run: npm run build && npm test
+        working-directory: bindings/web
 
   python:
     strategy:
