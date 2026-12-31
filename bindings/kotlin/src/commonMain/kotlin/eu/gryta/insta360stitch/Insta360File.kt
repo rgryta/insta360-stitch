@@ -122,16 +122,6 @@ expect class Insta360File : AutoCloseable {
     suspend fun stitchBracket(exposures: List<ByteArray>, width: Int, height: Int): ByteArray
 
     /**
-     * Makes the remap planes for a .insv file with lens streams of [lensWidth] x [lensHeight].
-     * The output is `width` x `width / 2`. The default width is `2 * lensWidth`, which keeps the resolution of the lenses.
-     * [width] must be a multiple of 4 and at most 16384. Give the planes to ffmpeg with [FFMPEG_FILTER].
-     */
-    suspend fun videoMaps(lensWidth: Int, lensHeight: Int, width: Int?): VideoMaps
-
-    /** [videoMaps] with the default width, `2 * lensWidth`. */
-    suspend fun videoMaps(lensWidth: Int, lensHeight: Int): VideoMaps
-
-    /**
      * Makes a live view of a photo, with one frame (0). [lensSize] is the height of the photo in the file. For a video,
      * use [Recording.liveView].
      * @throws Insta360UnsupportedException if the library cannot stitch the photo.

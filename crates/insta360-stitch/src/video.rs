@@ -145,21 +145,26 @@ pub struct SeamDumpMasks {
 #[derive(Debug, Clone)]
 pub struct FrameFusion(FusionMaps);
 
-/// The frames that the caller has and the frames that it wants, for [`crate::Stitcher::frame_stitcher_with`].
+/// The frames that the caller has and the frames that it wants, for [`crate::Stitcher::frame_stitcher`].
 #[derive(Clone, Debug, Default)]
 pub struct FrameOptions {
     /// The width of the output. `None`: two times the size of the lens streams.
     pub width: Option<usize>,
-    /// The size of the lens pictures, when the caller scales them ([`FrameStitcher::with_scaled_lenses`]).
+    /// The size of the input frames, when the caller scales the lens streams before the stitch: for example for an output
+    /// that is narrower than two lens streams.
     pub scaled_lens_size: Option<usize>,
-    /// The file is a small copy, `.lrv` ([`FrameStitcher::with_small_copy_lenses`]).
+    /// The file is a small copy (`.lrv`): its lens pictures are 0.39 pixel to the right of and below those of the recording.
     pub small_copy: bool,
-    /// The frames have 10 bits for each sample ([`FrameStitcher::with_ten_bits`]).
+    /// The input and the output frames have 10 bits for each sample: yuv420p10le in place of yuv420p (each sample is two
+    /// bytes, the low byte first), full range. The seam flow uses the upper 8 bits.
     pub ten_bits: bool,
-    /// The network of the seam flow ([`FrameStitcher::with_seam_model`]). `None`: the DIS flow.
+    /// The network that makes the seam flow ([`FrameStitcher::frame_flow`]). `None`: the DIS flow. Give the stitch only
+    /// flows from the same stitcher: a flow without a model has a different band.
     #[cfg(feature = "seam-model")]
     pub seam_model: Option<crate::SeamModel>,
-    /// Mixes the flow of the network with the DIS flow ([`FrameStitcher::with_seam_mix`]).
+    /// Mixes the flow of the network with the DIS flow of the same frame. Where DIS moves less than 3 strip pixels across
+    /// the seam (an object farther than approximately 1.2 m), the flow is the network flow. Where DIS moves more than 5
+    /// strip pixels (nearer than approximately 0.75 m), the flow is the DIS flow. An error without a `seam_model`.
     #[cfg(feature = "seam-model")]
     pub seam_mix: bool,
 }
@@ -191,7 +196,7 @@ pub struct FrameStitcher {
 impl FrameStitcher {
     /// Makes a stitcher for lens streams of `lens_size` x `lens_size` and an output of `width` x `width / 2`.
     /// Make `model` for this lens size and with the identity as level rotation: each frame gives its rotation.
-    pub fn new(model: &LensModel, lens_size: usize, width: usize) -> Result<Self> {
+    pub(crate) fn new(model: &LensModel, lens_size: usize, width: usize) -> Result<Self> {
         if model.level != crate::math::IDENTITY {
             // A level rotation in the model and the frame rotation would turn the image two times.
             return invalid(
@@ -227,7 +232,7 @@ impl FrameStitcher {
     /// For the lens pictures of a small copy (`.lrv`): they are 0.39 pixel to the right of and below the pictures of
     /// the recording. The camera takes the first pixel of each block, not the mean: (1 - 832 / 3840) / 2. In 4
     /// recordings of 3 sizes we measured 0.29 to 0.45 pixel, on both lenses. Call it before `with_scaled_lenses`.
-    pub fn with_small_copy_lenses(mut self) -> Self {
+    pub(crate) fn with_small_copy_lenses(mut self) -> Self {
         self.model.shift(0.39);
         self
     }
@@ -236,7 +241,7 @@ impl FrameStitcher {
     /// the stitch, for example for an output that is narrower than two lens streams. Make the stitcher for the size of
     /// the streams in the file, then call this. A stitcher that is made for the smaller size reads each lens up to
     /// 0.5 pixel from the correct position.
-    pub fn with_scaled_lenses(mut self, lens_size: usize) -> Result<Self> {
+    pub(crate) fn with_scaled_lenses(mut self, lens_size: usize) -> Result<Self> {
         check_lens_size(lens_size)?;
         if lens_size != self.lens_size {
             self.model.resize(self.lens_size, lens_size);
@@ -251,7 +256,7 @@ impl FrameStitcher {
     /// The input and the output frames have 10 bits for each sample: yuv420p10le in place of yuv420p (each sample is
     /// two bytes, the low byte first), full range. The frames have two times the bytes. The seam flow uses the upper
     /// 8 bits. Call it before [`FrameStitcher::gpu_video`].
-    pub fn with_ten_bits(mut self) -> Self {
+    pub(crate) fn with_ten_bits(mut self) -> Self {
         self.ten_bits = true;
         self
     }
@@ -273,12 +278,12 @@ impl FrameStitcher {
     }
 
     /// The size of one input frame: yuv420p, the two lens streams stacked (lens 0 on top), `size` x `2 * size`. With
-    /// [`FrameStitcher::with_ten_bits`]: yuv420p10le.
+    /// 10 bits: yuv420p10le.
     pub fn input_frame_bytes(&self) -> usize {
         self.lens_size * self.lens_size * 3 * self.sample_bytes()
     }
 
-    /// The size of one output frame: yuv420p, `width` x `width / 2`. With [`FrameStitcher::with_ten_bits`]:
+    /// The size of one output frame: yuv420p, `width` x `width / 2`. With 10 bits:
     /// yuv420p10le.
     pub fn output_frame_bytes(&self) -> usize {
         self.width * self.width / 2 * 3 / 2 * self.sample_bytes()
@@ -372,19 +377,12 @@ impl FrameStitcher {
         directions.iter().map(view).collect()
     }
 
-    /// Stitches one frame. `rotation` is the output direction -> camera rotation of the frame
-    /// (see [`crate::frame_orientations`]). `src` has `input_frame_bytes`, `out` has `output_frame_bytes`.
-    /// For the rolling shutter correction and the seam flow, use [`FrameStitcher::stitch_yuv420_flow`].
-    pub fn stitch_yuv420(&self, rotation: &Mat3, src: &[u8], out: &mut [u8]) -> Result<()> {
-        self.stitch_yuv420_flow(&FrameRotation::fixed(*rotation), None, src, out)
-    }
-
     /// Makes the seam flow of each frame ([`FrameStitcher::frame_flow`]) with the network `model` in place of the
     /// DIS flow. The map update then has the wider band of a Studio video with the neural flow. An error for a
     /// lens model without the Studio blend: it has no seam flow. Give the stitch only flows from this stitcher: a
     /// flow of a stitcher without a model has a different band.
     #[cfg(feature = "seam-model")]
-    pub fn with_seam_model(mut self, model: crate::SeamModel) -> Result<Self> {
+    pub(crate) fn with_seam_model(mut self, model: crate::SeamModel) -> Result<Self> {
         if self.model.blend.is_none() {
             return unsupported("a seam model needs a lens model with the Studio blend");
         }
@@ -401,7 +399,7 @@ impl FrameStitcher {
     /// feature `parallel`. Call it after
     /// [`FrameStitcher::with_seam_model`]: an error for a stitcher without a seam model.
     #[cfg(feature = "seam-model")]
-    pub fn with_seam_mix(mut self) -> Result<Self> {
+    pub(crate) fn with_seam_mix(mut self) -> Result<Self> {
         if self.seam_model.is_none() {
             return invalid("the seam mix needs a seam model");
         }
@@ -427,10 +425,10 @@ impl FrameStitcher {
             .as_ref()
     }
 
-    /// The seam flow of one input frame (`input_frame_bytes`, see [`FrameStitcher::stitch_yuv420_flow`]).
+    /// The seam flow of one input frame (`input_frame_bytes`, see [`FrameStitcher::stitch_yuv420`]).
     /// `None` for a model without the Studio blend. The DIS flow takes approximately 0.1 s, independent of the size.
-    /// With a seam model ([`FrameStitcher::with_seam_model`]), the network makes the flow, and an error of the
-    /// network is an error of the frame. With the seam mix ([`FrameStitcher::with_seam_mix`]), the flow is a mix of
+    /// With a seam model ([`FrameOptions`]), the network makes the flow, and an error of the
+    /// network is an error of the frame. With the seam mix, the flow is a mix of
     /// the network flow and the DIS flow. Studio uses the mean of the flows of 5 frames ([`FrameFlow::mean`]).
     pub fn frame_flow(&self, src: &[u8]) -> Result<Option<FrameFlow>> {
         self.check_input(src)?;
@@ -489,20 +487,11 @@ impl FrameStitcher {
         Some(SeamDumpMasks { network, belt })
     }
 
-    /// The colour fusion of one input frame (`input_frame_bytes`, full range, BT.709, as the X5 records). As the
-    /// Studio export ("Chromatic Calibration"), it matches the colours of the two lenses at the seam. Studio
-    /// calculates it for each frame. See [`FrameStitcher::stitch_yuv420_full`].
-    pub fn frame_fusion(&self, src: &[u8]) -> Result<FrameFusion> {
-        self.frame_fusion_after(src, &mut FusionHistory::default())
-    }
-
-    /// As [`FrameStitcher::frame_fusion`], for the next frame of a video: as Insta360 Studio, the solve starts from
-    /// the frame before (`history`, see [`crate::FusionHistory`]). Call it for the frames in order.
-    pub fn frame_fusion_after(
-        &self,
-        src: &[u8],
-        history: &mut FusionHistory,
-    ) -> Result<FrameFusion> {
+    /// The colour fusion of one input frame (`input_frame_bytes`, full range, BT.709, as the X5 records), for
+    /// [`FrameStitcher::stitch_yuv420`]. As the Studio export ("Chromatic Calibration"), it matches the colours of the two
+    /// lenses at the seam. As Studio, the solve starts from the frame before (`history`): call it for the frames in
+    /// order, or give a new [`FusionHistory`] for one frame.
+    pub fn frame_fusion(&self, src: &[u8], history: &mut FusionHistory) -> Result<FrameFusion> {
         self.check_input(src)?;
         Ok(match self.ten_bits {
             true => self.fusion_of::<TenBits>(src, history),
@@ -525,18 +514,6 @@ impl FrameStitcher {
             },
             history,
         ))
-    }
-
-    /// Stitches one frame with a rotation for each sensor row and the seam `flow` (for example the mean of
-    /// [`FrameStitcher::frame_flow`] of the frames t - 2 to t + 2). `None`: no seam flow.
-    pub fn stitch_yuv420_flow(
-        &self,
-        rotation: &FrameRotation,
-        flow: Option<&FrameFlow>,
-        src: &[u8],
-        out: &mut [u8],
-    ) -> Result<()> {
-        self.stitch_yuv420_full(rotation, flow, None, src, out)
     }
 
     /// Checks the size of an input frame.
@@ -564,10 +541,12 @@ impl FrameStitcher {
         check_rotation(rotation)
     }
 
-    /// As [`FrameStitcher::stitch_yuv420_flow`], with the colour `fusion` of the frame (from
-    /// [`FrameStitcher::frame_fusion`]). `None`: no colour fusion. Near the seam, the stitch changes the colour of
-    /// each lens before the blend, as the Studio shader does.
-    pub fn stitch_yuv420_full(
+    /// Stitches one frame. `rotation` is the output direction -> camera rotation of each sensor row (see
+    /// [`crate::Recording::rotations`]). `src` has `input_frame_bytes`, `out` has `output_frame_bytes`. `flow` is the seam
+    /// flow, for example the mean of [`FrameStitcher::frame_flow`] of the frames t - 2 to t + 2. `fusion` is the colour
+    /// fusion of the frame ([`FrameStitcher::frame_fusion`]): near the seam, the stitch changes the colour of each lens
+    /// before the blend, as the Studio shader does. `None`: no seam flow, no colour fusion.
+    pub fn stitch_yuv420(
         &self,
         rotation: &FrameRotation,
         flow: Option<&FrameFlow>,
@@ -1035,8 +1014,14 @@ mod tests {
         let rotation = FrameRotation::fixed(rotate_matrix(2.0, 4.0, -3.0));
         let flow = frames.frame_flow(&src).unwrap();
         let ten_flow = ten.frame_flow(&ten_src).unwrap();
-        let solved = frames.frame_fusion(&src).unwrap().0;
-        let ten_solved = ten.frame_fusion(&ten_src).unwrap().0;
+        let solved = frames
+            .frame_fusion(&src, &mut FusionHistory::default())
+            .unwrap()
+            .0;
+        let ten_solved = ten
+            .frame_fusion(&ten_src, &mut FusionHistory::default())
+            .unwrap()
+            .0;
         let (mut worst, mut total) = (0f32, 0f32);
         for (a, b) in solved
             .gain
@@ -1059,10 +1044,10 @@ mod tests {
         ] {
             let mut out = vec![0u8; frames.output_frame_bytes()];
             frames
-                .stitch_yuv420_full(&rotation, flow, fusion, &src, &mut out)
+                .stitch_yuv420(&rotation, flow, fusion, &src, &mut out)
                 .unwrap();
             let mut ten_out = vec![0u8; ten.output_frame_bytes()];
-            ten.stitch_yuv420_full(&rotation, ten_flow, fusion, &ten_src, &mut ten_out)
+            ten.stitch_yuv420(&rotation, ten_flow, fusion, &ten_src, &mut ten_out)
                 .unwrap();
             let out_luma = frames.width() * frames.height();
             for (i, (&a, b)) in out.iter().zip(ten_bit_samples(&ten_out)).enumerate() {
@@ -1092,7 +1077,7 @@ mod tests {
         for fusion in [None, Some(&gains)] {
             let mut out = vec![0u8; ten.output_frame_bytes()];
             let rotation = FrameRotation::fixed(IDENTITY);
-            ten.stitch_yuv420_full(&rotation, None, fusion, &src, &mut out)
+            ten.stitch_yuv420(&rotation, None, fusion, &src, &mut out)
                 .unwrap();
             let luma = &ten_bit_samples(&out)[..ten.width() * ten.height()];
             let levels: std::collections::BTreeSet<_> = luma.iter().collect();
@@ -1105,7 +1090,11 @@ mod tests {
     fn a_small_copy_has_its_lens_centres_to_the_right_and_down_before_the_scale() {
         let photo = include_bytes!("../../../tests/fixtures/synthetic_x5.insp");
         let stitcher = crate::Stitcher::new(crate::parse_trailer(photo).unwrap());
-        let frames = || stitcher.frame_stitcher(832, None).unwrap();
+        let frames = || {
+            stitcher
+                .frame_stitcher(832, &FrameOptions::default())
+                .unwrap()
+        };
         let centres = |frames: FrameStitcher| frames.model.lenses.map(|lens| [lens.cx, lens.cy]);
         let recording = centres(frames());
         let small = centres(frames().with_small_copy_lenses());
@@ -1134,7 +1123,7 @@ mod tests {
             let mut out = vec![0u8; frames.output_frame_bytes()];
             let rotation = FrameRotation::fixed(IDENTITY);
             frames
-                .stitch_yuv420_flow(&rotation, Some(&flow), &src, &mut out)
+                .stitch_yuv420(&rotation, Some(&flow), None, &src, &mut out)
                 .unwrap();
             (flow, out)
         };
@@ -1197,7 +1186,7 @@ mod tests {
         let difference = |flow| {
             let mut out = vec![0u8; frames.output_frame_bytes()];
             frames
-                .stitch_yuv420_flow(&FrameRotation::fixed(rotation), flow, &src, &mut out)
+                .stitch_yuv420(&FrameRotation::fixed(rotation), flow, None, &src, &mut out)
                 .unwrap();
             let mut diffs: Vec<u8> = out.iter().zip(&want).map(|(a, b)| a.abs_diff(*b)).collect();
             diffs.sort_unstable();
@@ -1611,14 +1600,14 @@ mod tests {
         let mut plain = vec![0u8; frames.output_frame_bytes()];
         let rotation = FrameRotation::fixed(crate::math::IDENTITY);
         frames
-            .stitch_yuv420_full(&rotation, None, None, &frame, &mut plain)
+            .stitch_yuv420(&rotation, None, None, &frame, &mut plain)
             .unwrap();
         // Lens 0 gets a gain of 1.1 (red), 1.0 (green) and 0.9 (blue). Lens 1 does not change.
         let mut maps = FusionMaps::identity();
         maps.gain[0].iter_mut().for_each(|g| *g = [1.1, 1.0, 0.9]);
         let mut fused = vec![0u8; frames.output_frame_bytes()];
         frames
-            .stitch_yuv420_full(
+            .stitch_yuv420(
                 &rotation,
                 None,
                 Some(&FrameFusion(maps)),
@@ -1727,7 +1716,7 @@ mod tests {
         let stitch = |fusion: Option<&FrameFusion>| {
             let mut out = vec![0u8; frames.output_frame_bytes()];
             frames
-                .stitch_yuv420_full(&rotation, None, fusion, &frame, &mut out)
+                .stitch_yuv420(&rotation, None, fusion, &frame, &mut out)
                 .unwrap();
             out.truncate(width * width / 2);
             out
@@ -1757,11 +1746,11 @@ mod tests {
             vec![0u8; frames.output_frame_bytes()],
         );
         frames
-            .stitch_yuv420_full(&rotation, None, None, &frame, &mut plain)
+            .stitch_yuv420(&rotation, None, None, &frame, &mut plain)
             .unwrap();
         let fusion = FrameFusion(FusionMaps::identity());
         frames
-            .stitch_yuv420_full(&rotation, None, Some(&fusion), &frame, &mut fused)
+            .stitch_yuv420(&rotation, None, Some(&fusion), &frame, &mut fused)
             .unwrap();
         assert_eq!(plain, fused);
     }

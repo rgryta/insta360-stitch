@@ -28,12 +28,12 @@ const SPHERE_OUT: Mat3 = [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]];
 
 /// A second-order Butterworth low-pass filter (bilinear transform with prewarp).
 #[derive(Debug, Clone, Copy)]
-pub struct Biquad {
+pub(crate) struct Biquad {
     pub b: [f64; 3],
     pub a: [f64; 3],
 }
 
-pub fn butter2_lowpass(fc: f64, fs: f64) -> Biquad {
+pub(crate) fn butter2_lowpass(fc: f64, fs: f64) -> Biquad {
     let k = (std::f64::consts::PI * fc / fs).tan();
     let n = 1.0 / (1.0 + std::f64::consts::SQRT_2 * k + k * k);
     let b0 = k * k * n;
@@ -60,7 +60,7 @@ fn lfilter2(f: &Biquad, x: &[f64], mut z0: f64, mut z1: f64) -> Vec<f64> {
 /// A zero-phase filter, the same as MATLAB filtfilt.
 /// It extends the signal by 3 * (order) samples with odd symmetry and starts in the steady state.
 /// A signal with 6 samples or fewer is too short for the extension. The function gives it back without a change.
-pub fn filtfilt2(f: &Biquad, x: &[f64]) -> Vec<f64> {
+pub(crate) fn filtfilt2(f: &Biquad, x: &[f64]) -> Vec<f64> {
     let nf = 6;
     if x.len() <= nf {
         return x.to_vec();
@@ -84,7 +84,7 @@ pub fn filtfilt2(f: &Biquad, x: &[f64]) -> Vec<f64> {
 }
 
 /// Level orientation quaternions (frame 0 -> body) at `times`.
-pub struct GravityQuats {
+pub(crate) struct GravityQuats {
     pub times: Vec<f64>,
     pub quats: Vec<Quat>,
 }
@@ -93,7 +93,7 @@ pub struct GravityQuats {
 /// window gets one mean gravity. The function gives `None` for fewer than 2 samples, for inputs of different lengths, for
 /// a last time that is not after the first, for fewer than 7 samples that are longer than the window, and for a gravity
 /// that is not usable.
-pub fn box_gravity_quats(ts: &[f64], acc: &[Vec3], gyr: &[Vec3]) -> Option<GravityQuats> {
+pub(crate) fn box_gravity_quats(ts: &[f64], acc: &[Vec3], gyr: &[Vec3]) -> Option<GravityQuats> {
     let window_s = GRAVITY_BOX_WINDOW_S;
     let n = ts.len();
     if n < 2 || acc.len() != n || gyr.len() != n {
@@ -463,7 +463,7 @@ fn level_at(sequence: &GravityQuats, t_us: f64) -> Result<Mat3> {
 }
 
 /// Gives the output direction -> camera rotation that levels the photo, or the first frame of a video.
-pub fn orientation(trailer: &Trailer) -> Result<Mat3> {
+pub(crate) fn orientation(trailer: &Trailer) -> Result<Mat3> {
     let empty = Imu::default();
     let imu = trailer.imu.as_ref().unwrap_or(&empty);
     let levelled = levelled(trailer, imu, trailer.first_frame_us.is_some())?;
@@ -505,13 +505,13 @@ impl std::str::FromStr for Stabilization {
 const VERTICAL_COS: f64 = 0.866_025_403_784_438_7;
 
 /// Gives the output direction -> camera rotation for each frame time (µs, IMU clock), see [`Stabilization`].
-/// Use the full IMU stream from [`crate::read_imu`] for `Lock` and `Follow`.
+/// Use the full IMU stream from `read_imu` for `Lock` and `Follow`.
 /// A stream shorter than the 10 s gravity window uses the mean gravity of all its samples. `Lock` and `Follow`
 /// give [`crate::Error::Unsupported`] when the stream gives no orientations: it has fewer than 2 usable samples,
 /// or its gravity is not finite. Then use `Off`.
 /// A frame time before the first or after the last sample gets the rotation of that sample, with no error: compare the
 /// times with `imu.ts` to find these frames.
-pub fn frame_orientations(
+pub(crate) fn frame_orientations(
     trailer: &Trailer,
     imu: &Imu,
     times_us: &[f64],
@@ -544,7 +544,7 @@ pub fn frame_orientations(
 /// As Insta360 (`R = qB * q(t_row) * qA`), the view correction of the frame stays and the camera attitude
 /// changes: `R(t_row) = L(t_row) * L(t)^T * frame`, with `L` the levelled attitude. `frames` are the rotations of
 /// [`frame_orientations`] at the lens 0 times. Gives empty rows if the IMU stream gives no attitude.
-pub fn rolling_rotations(
+pub(crate) fn rolling_rotations(
     trailer: &Trailer,
     imu: &Imu,
     frames: &[Mat3],
@@ -842,7 +842,7 @@ mod attitude_tests {
         Trailer {
             camera: None,
             offset: [0.0; 16],
-            offset_v6: None,
+            mei_calibration: None,
             window_crop: None,
             offset_state: crate::OffsetState::Common,
             sub_media_type: Some(crate::SubMediaType::VideoTimelapse),
@@ -931,7 +931,7 @@ mod attitude_tests {
         let trailer = Trailer {
             camera: None,
             offset: [0.0; 16],
-            offset_v6: None,
+            mei_calibration: None,
             window_crop: None,
             offset_state: crate::OffsetState::Common,
             sub_media_type: Some(crate::SubMediaType::VideoTimelapse),

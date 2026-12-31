@@ -6,7 +6,6 @@ import eu.gryta.insta360stitch.cinterop.i360_add_photo_metadata
 import eu.gryta.insta360stitch.cinterop.i360_add_spherical_metadata
 import eu.gryta.insta360stitch.cinterop.i360_buffer_free
 import eu.gryta.insta360stitch.cinterop.i360_camera_utc_offset_minutes
-import eu.gryta.insta360stitch.cinterop.i360_ffmpeg_filter
 import eu.gryta.insta360stitch.cinterop.i360_group_files
 import eu.gryta.insta360stitch.cinterop.i360_lens_streams
 import eu.gryta.insta360stitch.cinterop.i360_view_directions
@@ -27,7 +26,6 @@ import kotlinx.cinterop.ptr
 import kotlinx.cinterop.readValue
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.set
-import kotlinx.cinterop.toKString
 import kotlinx.cinterop.value
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
@@ -93,6 +91,3 @@ actual fun cameraUtcOffsetMinutes(localTime: String, utcUnixSeconds: Long): Int?
     val minutes = alloc<IntVar>()
     if (i360_camera_utc_offset_minutes(localTime, utcUnixSeconds, minutes.ptr)) minutes.value else null
 }
-
-@OptIn(ExperimentalForeignApi::class)
-actual val FFMPEG_FILTER: String = i360_ffmpeg_filter()!!.toKString()

@@ -6,14 +6,6 @@ from typing import Literal, TypeAlias
 
 from typing_extensions import Buffer
 
-FFMPEG_FILTER: str
-"""The ffmpeg ``-filter_complex`` for ``video_maps``.
-
-Input 0 is the .insv file. Inputs 1 to 4 are x0, y0, x1 and y1 (``gray16le``). Input 5 is the mask (``gray``).
-The X3, the ONE X2 and the ONE X write one file for each lens. Give the ``_00_`` file as input 0 and the ``_10_`` file
-as input 6, and replace ``[0:v:0]`` with ``[6:v:0]`` and then ``[0:v:1]`` with ``[0:v:0]``.
-"""
-
 class UnsupportedError(ValueError):
     """The library cannot stitch this file. A retry will not help."""
 
@@ -163,22 +155,6 @@ class Insta360File:
         """Makes a live view of a photo, with one frame (0). ``lens_size`` is the height of the photo in the file.
 
         For a video, use ``Recording.live_view``. Releases the GIL.
-        """
-    def video_maps(self, lens_width: int, lens_height: int, width: int | None = None) -> dict[str, int | bytes]:
-        """Makes the remap planes for a .insv file with lens streams of ``lens_width`` x ``lens_height``.
-
-        The output is ``width`` x ``width / 2``. The default width is ``2 * lens_width``, which keeps the
-        resolution of the lenses. ``width`` must be a multiple of 4 and at most 16384.
-        At a width of 7680, the planes use approximately 265 MB.
-
-        The dictionary contains ``width``, ``height``, ``x0``, ``y0``, ``x1``, ``y1`` and ``mask``.
-        Give the planes to ffmpeg with ``FFMPEG_FILTER``.
-        """
-    async def video_maps_async(
-        self, lens_width: int, lens_height: int, width: int | None = None
-    ) -> dict[str, int | bytes]:
-        """The async form of ``video_maps``. At the end, the copy of the planes into Python stops the event loop
-        (approximately 0.1 s for a width of 7680).
         """
 
 async def add_spherical_metadata_async(input: str | PathLike[str], output: str | PathLike[str]) -> None:

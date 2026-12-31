@@ -529,33 +529,6 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_stitchBands<'local>(
     .resolve::<ThrowJava>()
 }
 
-/// Gives the planes x0, y0, x1, y1 and the mask, and writes `[width, height]` into `size`.
-/// `width` is -1 for the default width (`2 * lensWidth`).
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_eu_gryta_insta360stitch_Native_videoMaps<'local>(
-    mut env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    file: jlong,
-    lens_width: jint,
-    lens_height: jint,
-    width: jint,
-    size: JIntArray<'local>,
-) -> JObjectArray<'local> {
-    env.with_env(|env| -> JniResult<_> {
-        let width = (width != -1).then_some(width);
-        let maps = guarded(|| handle(file).video_maps(lens_width, lens_height, width))?;
-        size.set_region(env, 0, &[maps.width as jint, maps.height as jint])?;
-        let planes = env.new_object_array(5, jni_str!("[B"), JObject::null())?;
-        // Each plane is released after its copy into Java, thus only one is held two times.
-        for (i, plane) in maps.planes.into_iter().chain([maps.mask]).enumerate() {
-            let array = env.byte_array_from_slice(&plane)?;
-            planes.set_element(env, i, &array)?;
-        }
-        Ok(planes)
-    })
-    .resolve::<ThrowJava>()
-}
-
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_eu_gryta_insta360stitch_Native_addSphericalMetadata<'local>(
     mut env: EnvUnowned<'local>,
@@ -649,15 +622,6 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_cameraUtcOffsetMinute
         Ok(core::camera_utc_offset_minutes(&local_time, utc_unix_seconds).unwrap_or(jint::MIN))
     })
     .resolve::<ThrowJava>()
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_eu_gryta_insta360stitch_Native_ffmpegFilter<'local>(
-    mut env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-) -> JString<'local> {
-    env.with_env(|env| -> JniResult<_> { Ok(env.new_string(core::FFMPEG_FILTER)?) })
-        .resolve::<ThrowJava>()
 }
 
 /// With `has_settings`, the filter uses `knee` and `limit` (from `denoiseSettings`), times `strength`.

@@ -15,7 +15,6 @@ from threading import Barrier
 import pytest
 
 from insta360_stitch import (
-    FFMPEG_FILTER,
     Defringer,
     Denoiser,
     Insta360File,
@@ -34,8 +33,7 @@ from insta360_stitch import (
 FIXTURES = os.environ.get("INSTA360_FIXTURES")
 
 
-def test_exposes_the_ffmpeg_filter_and_the_camera_clock_helper():
-    assert "maskedmerge" in FFMPEG_FILTER
+def test_exposes_the_camera_clock_helper():
     utc = int(datetime(2026, 8, 21, 2, 53, 7, tzinfo=timezone.utc).timestamp())
     assert camera_utc_offset_minutes("20260821105307", utc) == 480
     assert camera_utc_offset_minutes("20260821050207", utc) is None
@@ -416,17 +414,6 @@ def minimal_mp4():
     return ftyp + mdat + make_box(b"moov", full_box(b"mvhd", bytes(8)), trak)
 
 
-def test_makes_video_maps_twice_as_wide_as_one_lens_by_default(synthetic_x5):
-    file = Insta360File(synthetic_x5)
-    maps = file.video_maps(64, 64)
-    assert (maps["width"], maps["height"], len(maps["mask"]), len(maps["x0"])) == (128, 64, 128 * 64, 128 * 64 * 2)
-    narrow = file.video_maps(64, 64, 64)
-    assert (narrow["width"], narrow["height"]) == (64, 32)
-    for width in (126, 127):
-        with pytest.raises(ValueError):
-            file.video_maps(64, 64, width)
-
-
 def test_adds_360_video_metadata_to_an_mp4_file(tmp_path):
     source, target = tmp_path / "in.mp4", tmp_path / "out.mp4"
     source.write_bytes(minimal_mp4())
@@ -454,8 +441,6 @@ def test_async_forms_give_the_same_results_without_stopping_the_event_loop(synth
         assert whole == file.stitch_photo(pattern, 64, 32)
         band = await file.stitch_photo_band_async(memoryview(pattern), 64, 32, 10, 7)
         assert near(band, whole[10 * 64 * 3 : 17 * 64 * 3], file.photo_gpu)
-        maps = await file.video_maps_async(64, 64)
-        assert maps == file.video_maps(64, 64)
 
         # The errors keep their types.
         with pytest.raises(UnsupportedError):

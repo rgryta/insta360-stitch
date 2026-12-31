@@ -105,7 +105,7 @@ const MAX_PREVIEW_SIDE: u32 = 8192;
 pub struct Imu {
     pub ts: Vec<f64>,
     pub raw: Vec<u16>,
-    /// `true` if the gyroscope values have no still bias (see [`read_imu`]). Else the levelling removes it.
+    /// `true` if the gyroscope values have no still bias (see `read_imu`). Else the levelling removes it.
     pub gyro_bias_removed: bool,
 }
 
@@ -155,7 +155,7 @@ pub struct Trailer {
     /// older calibrations. For each lens: xi fx fy cx cy rx ry rz tx ty tz d0..d12 width height lens-type.
     /// For a file without v6, this is the v3 calibration (field 54, Insta360 X3 and ONE X2) in the same form: it is the
     /// same projection with fewer distortion terms.
-    pub offset_v6: Option<[[f64; V6_LENS_VALUES]; 2]>,
+    pub mei_calibration: Option<[[f64; V6_LENS_VALUES]; 2]>,
     /// The part of the calibration frame that the image shows (ExtraMetadata field 27 `window_crop_info`):
     /// source width and height, image width and height, x and y offset. A video shows 5312 of 5376 pixels.
     pub window_crop: Option<[f64; 6]>,
@@ -344,14 +344,19 @@ impl Trailer {
     /// Adds the camera data of the next file of the same recording: the camera starts a new file when a long recording
     /// gets too large. Then the frame times and the rotations of the two files come from one table and one attitude.
     /// `frame_count` and `fps`: the frames before the next file, and their rate. Also count the missing frames that the
-    /// exposure table has. For the motion data, use [`read_imu_of_parts`]. The two files have some of the same exposures:
+    /// exposure table has. For the motion data, use [`read_imu`]. The two files have some of the same exposures:
     /// only one of each stays. The trim at the end is that of the next file. The GPS positions, the flicker flags and the
     /// highlight marks are those of the two files. All other fields stay those of the first file.
     ///
     /// Gives an error, and changes nothing, if `next` is from an other camera, or if its first frame is not at the end of
     /// this recording (within 1 s, or later if the exposure tables show the frames up to it). A TimeShift, a
     /// timelapse and a Bullet Time clip are not supported.
-    pub fn join_next_part(&mut self, next: &Trailer, frame_count: usize, fps: f64) -> Result<()> {
+    pub(crate) fn join_next_part(
+        &mut self,
+        next: &Trailer,
+        frame_count: usize,
+        fps: f64,
+    ) -> Result<()> {
         let other_clock = |t: &Trailer| {
             t.frame_times.is_some()
                 || t.attitude.is_some()
@@ -456,7 +461,7 @@ impl Trailer {
 
     /// Gives the lens type of the calibration: for example 113 for the Insta360 X5.
     pub fn lens_type(&self) -> u32 {
-        match (&self.offset_v6, self.offset[15] as u32 & 0xff) {
+        match (&self.mei_calibration, self.offset[15] as u32 & 0xff) {
             (Some(v6), 0) => v6[0][26] as u32,
             (_, lens_type) => lens_type,
         }
@@ -464,7 +469,7 @@ impl Trailer {
 
     /// Gives the width and the height of the calibration frame: the two lenses side by side.
     pub fn calibration_frame(&self) -> [f64; 2] {
-        match &self.offset_v6 {
+        match &self.mei_calibration {
             Some(v6) if self.offset[13] == 0.0 => [v6[0][24], v6[0][25]],
             _ => [self.offset[13], self.offset[14]],
         }
@@ -472,8 +477,8 @@ impl Trailer {
 
     /// Gives the rotation angles (rx, ry, rz, degrees) of lens `lens` (0 or 1) in the calibration that Insta360
     /// uses (`RenderModelType::GetOffsetInUsed`): v6 or v3 if the file has it, else the first calibration.
-    pub fn lens_angles(&self, lens: usize) -> [f64; 3] {
-        match &self.offset_v6 {
+    pub(crate) fn lens_angles(&self, lens: usize) -> [f64; 3] {
+        match &self.mei_calibration {
             Some(v6) => [v6[lens][5], v6[lens][6], v6[lens][7]],
             None => {
                 let o = &self.offset[1 + 6 * lens..];
@@ -662,19 +667,14 @@ fn index_records<R: Read + Seek>(
     Ok(records)
 }
 
-/// Reads the full IMU stream of a video, not only the first two minutes that `read_trailer` reads.
+/// Reads the full IMU stream of a recording, not only the first two minutes that `read_trailer` reads. `parts`: each file
+/// and its own trailer, in the order of the recording.
 /// It averages consecutive samples down to at most 250 Hz. Thus, one hour needs approximately 18 MB.
 /// The time of an average is the time of its last sample.
-/// Use the same source that you used to read `trailer`.
 /// For a file that has the attitude of the camera and no IMU record (a timelapse), it gives an empty stream.
-pub fn read_imu<R: Read + Seek>(reader: &mut R, trailer: &Trailer) -> Result<Imu> {
-    read_imu_of_parts(&mut [(reader, trailer)])
-}
-
-/// Reads the full IMU stream of a recording of more than one file, as [`read_imu`] does for one file. `parts`: each file
-/// and its own trailer, in the order of the recording. The motion data of a file continues after its last frame, and that
-/// of the next file starts before its first frame: a sample with a time that is already there is not used.
-pub fn read_imu_of_parts<R: Read + Seek>(parts: &mut [(R, &Trailer)]) -> Result<Imu> {
+/// The motion data of a file continues after its last frame, and that of the next file starts before its first frame: a
+/// sample with a time that is already there is not used.
+pub(crate) fn read_imu<R: Read + Seek>(parts: &mut [(R, &Trailer)]) -> Result<Imu> {
     let mut records = Vec::with_capacity(parts.len());
     for (_, trailer) in parts.iter() {
         let Some((at, len)) = trailer.imu_location else {
@@ -899,7 +899,7 @@ fn first_exposure(
 }
 
 /// Tells if [`frame_times_us`] gets the frame times from the exposure table, not from the frame rate.
-pub fn uses_exposure_table(trailer: &Trailer, frame_count: usize) -> bool {
+pub(crate) fn uses_exposure_table(trailer: &Trailer, frame_count: usize) -> bool {
     trailer
         .exposures
         .as_ref()
@@ -909,7 +909,7 @@ pub fn uses_exposure_table(trailer: &Trailer, frame_count: usize) -> bool {
 
 /// Tells if [`frame_times_us`] gets the frame times from a recorded table (the exposure table, or the capture times of
 /// a TimeShift or timelapse), and not from the frame rate.
-pub fn uses_recorded_frame_times(trailer: &Trailer, frame_count: usize) -> bool {
+pub(crate) fn uses_recorded_frame_times(trailer: &Trailer, frame_count: usize) -> bool {
     uses_exposure_table(trailer, frame_count) || frame_times_of(trailer, frame_count).is_some()
 }
 
@@ -926,13 +926,17 @@ fn frame_times_of(trailer: &Trailer, frame_count: usize) -> Option<&[f64]> {
 /// As Insta360 (`GyroTimeConverter::ConvertToGyroTimeMs`): the middle of the exposure, `end - duration / 2`,
 /// plus the gyro delay of the metadata. Frame 0 is the exposure that ends at the first-frame time. Without a long
 /// enough exposure table, the first-frame time and the frame rate give the times.
-pub fn frame_times_us(trailer: &Trailer, frame_count: usize, fps: f64) -> Vec<f64> {
+pub(crate) fn frame_times_us(trailer: &Trailer, frame_count: usize, fps: f64) -> Vec<f64> {
     lens_frame_times(trailer, trailer.exposures.as_deref(), frame_count, fps)
 }
 
 /// Gives the frame times of each lens, see [`frame_times_us`]. Lens 1 uses its own exposure table
 /// (`EXPOTIME_VIN1`) if the file has one, else the times of lens 0.
-pub fn lens_frame_times_us(trailer: &Trailer, frame_count: usize, fps: f64) -> [Vec<f64>; 2] {
+pub(crate) fn lens_frame_times_us(
+    trailer: &Trailer,
+    frame_count: usize,
+    fps: f64,
+) -> [Vec<f64>; 2] {
     let lens0 = frame_times_us(trailer, frame_count, fps);
     let lens1 = match trailer.exposures_lens1.as_deref() {
         Some(table) if first_exposure(table, trailer.first_frame_us, frame_count).is_some() => {
@@ -1235,7 +1239,7 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
     let mut trailer = Trailer {
         camera: None,
         offset: [0.0; 16],
-        offset_v6: None,
+        mei_calibration: None,
         window_crop: None,
         offset_state: OffsetState::Common,
         sub_media_type: None,
@@ -1317,7 +1321,7 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
                     }
                 }
             }
-            (111, Value::Bytes(bytes)) => trailer.offset_v6 = parse_offset_v6(bytes),
+            (111, Value::Bytes(bytes)) => trailer.mei_calibration = parse_offset_v6(bytes),
             (54, Value::Bytes(bytes)) => offset_v3 = parse_offset_v3(bytes),
             (27, Value::Bytes(bytes)) => {
                 // As Insta360: a missing size is 1 and a missing offset is 0. Without a source width, no crop.
@@ -1346,7 +1350,7 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
             _ => {}
         }
     }
-    trailer.offset_v6 = trailer.offset_v6.or(offset_v3);
+    trailer.mei_calibration = trailer.mei_calibration.or(offset_v3);
     // As Studio: the guard that the camera found replaces the guard of the settings. A diving housing or a filter stays.
     if let (Some(guard), OffsetState::Common | OffsetState::ProtectA | OffsetState::ProtectS) =
         (found_guard, trailer.offset_state)
@@ -1358,7 +1362,7 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
             trailer.offset.copy_from_slice(&values);
             Ok(trailer)
         }
-        None if trailer.offset_v6.is_some() => Ok(trailer),
+        None if trailer.mei_calibration.is_some() => Ok(trailer),
         _ => unsupported("no ExtraMetadata calibration offset"),
     }
 }

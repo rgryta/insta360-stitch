@@ -76,7 +76,7 @@ fn camera(trailer: &Trailer) -> Result<Camera> {
     let guard = match (lens_type, trailer.offset_state) {
         (_, Common) => None,
         (113, ProtectS) => Some(X5_GUARD),
-        (113, ProtectA) if trailer.offset_v6.is_some() => Some(X5_GUARD),
+        (113, ProtectA) if trailer.mei_calibration.is_some() => Some(X5_GUARD),
         (71, ProtectA) if design == Design::X4 => Some(X4_STANDARD_GUARD),
         (71, ProtectS) if design == Design::X4 => Some(X4_PREMIUM_GUARD),
         (131, ProtectA | ProtectS) => Some(X4_AIR_GUARD),
@@ -89,7 +89,7 @@ fn camera(trailer: &Trailer) -> Result<Camera> {
         }
     };
     // All the files that we have from these cameras have it: we did not compare their first calibration with Studio.
-    if trailer.offset_v6.is_none() && matches!(design, Design::X4 | Design::X6) {
+    if trailer.mei_calibration.is_none() && matches!(design, Design::X4 | Design::X6) {
         return unsupported(
             "no v6 lens calibration (necessary for the Insta360 X4, X4 Air and X6)",
         );
@@ -98,7 +98,7 @@ fn camera(trailer: &Trailer) -> Result<Camera> {
         curve,
         half_fov: if guard.is_some() { 97.5 } else { 100.0 },
         // Studio converts only the v6 calibration to the lens-guard design (lens type 115).
-        design: if guard.is_some() && trailer.offset_v6.is_some() {
+        design: if guard.is_some() && trailer.mei_calibration.is_some() {
             design.with_guard()
         } else {
             design
@@ -215,7 +215,7 @@ pub struct Lens {
 
 /// The v6 projection of one lens, scaled to the lens crop. For a lens ray P (the axis is +z):
 /// x = X / (Z + xi |P|), y = Y / (Z + xi |P|), and u = cx + fx xd, v = cy + fy yd, with (xd, yd) from
-/// [`Mei::distort`].
+/// `Mei::distort`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Mei {
     pub xi: f64,
@@ -229,7 +229,7 @@ pub struct Mei {
 impl Mei {
     /// Gives (xd, yd) for the projected point (x, y), as Insta360: radial terms d0..d4, tangential terms
     /// A = d5 + d7 r^2 and B = d6 + d8 r^2, and thin-prism terms d9..d12.
-    pub fn distort(&self, x: f64, y: f64) -> (f64, f64) {
+    pub(crate) fn distort(&self, x: f64, y: f64) -> (f64, f64) {
         let d = &self.distortion;
         let r2 = x * x + y * y;
         let radial = 1.0 + r2 * (d[0] + r2 * (d[1] + r2 * (d[2] + r2 * (d[3] + r2 * d[4]))));
@@ -289,32 +289,13 @@ pub struct LensModel {
     pub blend: Option<std::sync::Arc<Blend>>,
 }
 
-/// The sample position in each lens for one output row, and the blend weight of lens 0.
-/// A position outside a lens is NaN.
-#[derive(Debug, Clone)]
-pub struct RowMaps {
-    pub u: [Vec<f32>; 2],
-    pub v: [Vec<f32>; 2],
-    pub weight0: Vec<f32>,
-}
-
-impl RowMaps {
-    pub fn new(width: usize) -> Self {
-        RowMaps {
-            u: [vec![0.0; width], vec![0.0; width]],
-            v: [vec![0.0; width], vec![0.0; width]],
-            weight0: vec![0.0; width],
-        }
-    }
-}
-
 impl LensModel {
     /// Refuses the cameras, lens guards and calibrations that `new` cannot stitch, in the same order, but does not
     /// make the blend masks. It gives the constants of the camera, which `new` uses.
     pub(crate) fn check(trailer: &Trailer) -> Result<Camera> {
         let camera = camera(trailer)?;
         let o = &trailer.offset;
-        match trailer.offset_v6 {
+        match trailer.mei_calibration {
             Some(_) => Ok(camera),
             None if o[13] > 0.0 && o[1] > 0.0 && o[7] > 0.0 => Ok(camera),
             None => unsupported("invalid lens calibration"),
@@ -351,7 +332,7 @@ impl LensModel {
             };
             mul(&mul(&lens, &p), &level)
         };
-        if let Some(v6) = &trailer.offset_v6 {
+        if let Some(v6) = &trailer.mei_calibration {
             let lenses = std::array::from_fn(|l| {
                 let c = &v6[l];
                 // The calibration frame has the two lenses side by side.
@@ -535,7 +516,7 @@ impl LensModel {
 
     /// Gives the position of the ray `pos` in each lens, and the seam weight of lens 0.
     /// `pos` is a unit direction in the output frame; the model applies its `level` rotation.
-    pub fn ray(&self, pos: &Vec3) -> RaySample {
+    pub(crate) fn ray(&self, pos: &Vec3) -> RaySample {
         let mut sample = RaySample {
             u: [0.0; 2],
             v: [0.0; 2],
@@ -563,29 +544,6 @@ impl LensModel {
         let phi = ray[0].hypot(ray[1]).atan2(ray[2]).to_degrees();
         let (du, dv) = self.offset(l, &ray);
         (du + lens.cx, dv + lens.cy, phi)
-    }
-
-    /// Fills `maps` for row `y` of an equirectangular output of `width` x `height`.
-    pub fn row(&self, y: usize, width: usize, height: usize, maps: &mut RowMaps) {
-        self.row_with(y, &column_angles(width), height, maps);
-    }
-
-    /// As [`LensModel::row`], with the [`column_angles`] of the output width.
-    pub(crate) fn row_with(
-        &self,
-        y: usize,
-        columns: &[(f64, f64)],
-        height: usize,
-        maps: &mut RowMaps,
-    ) {
-        let row = row_angle(y, height);
-        for (x, &column) in columns.iter().enumerate() {
-            let (uv, alpha) = self.pixel(&direction(row, column));
-            for l in 0..2 {
-                (maps.u[l][x], maps.v[l][x]) = uv[l];
-            }
-            maps.weight0[x] = alpha;
-        }
     }
 
     /// As [`LensModel::ray`], with NaN for a position outside a lens.
@@ -638,7 +596,7 @@ pub(crate) fn direction((sp, cp): (f64, f64), (st, ct): (f64, f64)) -> Vec3 {
 
 /// The position of one ray in the two lenses. See [`LensModel::ray`].
 #[derive(Debug, Clone, Copy)]
-pub struct RaySample {
+pub(crate) struct RaySample {
     /// The position in each lens crop (pixels). Outside the field of view, the polynomial continues.
     pub u: [f64; 2],
     pub v: [f64; 2],
@@ -650,7 +608,7 @@ pub struct RaySample {
 
 /// Gives the weight of lens 0 for a pixel.
 /// If the two lenses see the pixel, the weight is the seam weight. If only one lens sees it, that lens gets the pixel.
-pub fn blend_weight(valid0: bool, valid1: bool, alpha: f32) -> f32 {
+pub(crate) fn blend_weight(valid0: bool, valid1: bool, alpha: f32) -> f32 {
     let w0 = if valid0 { alpha } else { 0.0 };
     let w1 = if valid1 { 1.0 - alpha } else { 0.0 };
     if w0 + w1 > 0.0 {

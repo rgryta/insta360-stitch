@@ -136,20 +136,6 @@ pub struct PreviewImage {
     pub rgb: Buffer,
 }
 
-/// The remap planes for ffmpeg. The output is `width` x `height`.
-#[napi(object)]
-pub struct VideoMaps {
-    pub width: u32,
-    pub height: u32,
-    /// Little-endian `u16` planes (`gray16le`). The value 65535 is outside that lens.
-    pub x0: Buffer,
-    pub y0: Buffer,
-    pub x1: Buffer,
-    pub y1: Buffer,
-    /// The blend weight of lens 0 (`gray`).
-    pub mask: Buffer,
-}
-
 /// An Insta360 .insp or .insv file. The open operation reads its trailer and calculates the level rotation one time.
 /// The async tasks share the stitcher, thus a task does not copy the IMU data or calculate the rotation again.
 #[napi(custom_finalize)]
@@ -443,25 +429,6 @@ impl Insta360File {
             size: (width as usize, height as usize),
         }))
     }
-
-    /// Makes the remap planes for a .insv file with lens streams of `lensWidth` x `lensHeight`.
-    /// The output is `width` x `width / 2`. The default width is `2 * lensWidth`, which keeps the resolution of the lenses.
-    /// `width` must be a multiple of 4 and at most 16384.
-    /// Give the planes to ffmpeg with `FFMPEG_FILTER`. At a width of 7680, the planes use approximately 265 MB.
-    #[napi(ts_return_type = "Promise<VideoMaps>")]
-    pub fn video_maps(
-        &self,
-        lens_width: u32,
-        lens_height: u32,
-        width: Option<u32>,
-    ) -> AsyncTask<BuildVideoMaps> {
-        AsyncTask::new(BuildVideoMaps {
-            stitcher: self.stitcher.clone(),
-            width,
-            lens_width,
-            lens_height,
-        })
-    }
 }
 
 pub struct OpenFile {
@@ -540,11 +507,9 @@ impl Task for CreateDenoiser {
         let (width, height) = self.size;
         guarded(|| {
             let gpu = gpu_mode(self.gpu.as_deref())?;
-            let make = match self.ten_bits {
-                true => core::Denoiser::with_ten_bits,
-                false => core::Denoiser::with_gpu,
-            };
-            make(width, height, self.strength, self.settings, gpu).map_err(to_js)
+            let (strength, settings) = (self.strength, self.settings);
+            core::Denoiser::new(width, height, strength, settings, gpu, self.ten_bits)
+                .map_err(to_js)
         })
     }
 
@@ -941,50 +906,6 @@ impl Task for StitchBracket {
     }
 }
 
-pub struct BuildVideoMaps {
-    stitcher: Arc<core::Stitcher>,
-    width: Option<u32>,
-    lens_width: u32,
-    lens_height: u32,
-}
-
-impl Task for BuildVideoMaps {
-    /// The width, the height, the x0, y0, x1 and y1 planes as bytes, and the mask.
-    /// `compute` converts the planes, thus `resolve` on the event loop does not copy data.
-    type Output = (usize, usize, [Vec<u8>; 4], Vec<u8>);
-    type JsValue = VideoMaps;
-
-    fn compute(&mut self) -> Result<Self::Output> {
-        guarded(|| {
-            let maps = self
-                .stitcher
-                .video_maps(
-                    self.lens_width as usize,
-                    self.lens_height as usize,
-                    self.width.map(|width| width as usize),
-                )
-                .map_err(to_js)?;
-            let (width, height) = (maps.width, maps.height);
-            let (planes, mask) = maps.into_le_bytes();
-            Ok((width, height, planes, mask))
-        })
-    }
-
-    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
-        let (width, height, planes, mask) = output;
-        let [x0, y0, x1, y1] = planes.map(Buffer::from);
-        Ok(VideoMaps {
-            width: width as u32,
-            height: height as u32,
-            x0,
-            y0,
-            x1,
-            y1,
-            mask: mask.into(),
-        })
-    }
-}
-
 /// Marks a filter as busy until the task is dropped (after `resolve` or an error).
 struct Busy(Arc<AtomicBool>);
 
@@ -1225,12 +1146,9 @@ impl Defringer {
     #[napi(constructor)]
     pub fn new(env: Env, width: u32, height: u32, ten_bits: Option<bool>) -> Result<Defringer> {
         guarded(|| {
-            let filter = core::Defringer::new(width as usize, height as usize).map_err(to_js)?;
-            let filter = if ten_bits == Some(true) {
-                filter.with_ten_bits()
-            } else {
-                filter
-            };
+            let filter =
+                core::Defringer::new(width as usize, height as usize, ten_bits.unwrap_or(false))
+                    .map_err(to_js)?;
             Ok(Defringer {
                 frame_bytes: filter.frame_bytes() as u32,
                 native: Native::new(env, "fringe filter", filter)?,
@@ -1782,7 +1700,7 @@ impl Task for CreateVideoStitcher {
             let frames = self
                 .recording
                 .stitcher
-                .frame_stitcher_with(self.lens_size as usize, &frames)
+                .frame_stitcher(self.lens_size as usize, &frames)
                 .map_err(to_js)?;
             let rotations = self.recording.rotations.clone();
             Ok(core::VideoStitcher::new(frames, rotations, &options))
@@ -2097,13 +2015,6 @@ impl Task for ReadLensStreams {
 pub fn lens_streams(path: String, second_lens: Option<String>) -> AsyncTask<ReadLensStreams> {
     AsyncTask::new(ReadLensStreams { path, second_lens })
 }
-
-/// The ffmpeg `-filter_complex` for `videoMaps`. Input 0 is the .insv file.
-/// Inputs 1 to 4 are x0, y0, x1 and y1 (`gray16le`). Input 5 is the mask (`gray`).
-/// The X3, the ONE X2 and the ONE X write one file for each lens. Give the `_00_` file as input 0 and the `_10_` file as
-/// input 6, and replace `[0:v:0]` with `[6:v:0]` and then `[0:v:1]` with `[0:v:0]`.
-#[napi]
-pub const FFMPEG_FILTER: &str = core::FFMPEG_FILTER;
 
 /// Gives the UTC offset of the camera in minutes, from the camera clock and the same time in UTC.
 /// It gives null if the difference is not a real time zone. In that condition, the camera clock is wrong.

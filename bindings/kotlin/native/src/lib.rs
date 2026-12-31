@@ -148,14 +148,6 @@ fn photo_band(
     Ok((source, (size(first_row, "firstRow")?, size(rows, "rows")?)))
 }
 
-/// The remap planes for ffmpeg: x0, y0, x1 and y1 as little-endian `u16`, then the mask.
-pub struct Maps {
-    pub width: usize,
-    pub height: usize,
-    pub planes: [Vec<u8>; 4],
-    pub mask: Vec<u8>,
-}
-
 impl Handle {
     /// Reads the trailer of the file at `path`. `gpu` is for the full photos.
     fn open(path: String, gpu: core::GpuMode) -> Result<Handle, Failure> {
@@ -287,29 +279,6 @@ impl Handle {
         }
         Ok(self.stitcher.photo_into(source, band.0, out)?)
     }
-
-    /// Makes the remap planes. `width` is `None` for the default width.
-    fn video_maps(
-        &self,
-        lens_width: i32,
-        lens_height: i32,
-        width: Option<i32>,
-    ) -> Result<Maps, Failure> {
-        let width = width.map(|width| size(width, "width")).transpose()?;
-        let maps = self.stitcher.video_maps(
-            size(lens_width, "lensWidth")?,
-            size(lens_height, "lensHeight")?,
-            width,
-        )?;
-        let (width, height) = (maps.width, maps.height);
-        let (planes, mask) = maps.into_le_bytes();
-        Ok(Maps {
-            width,
-            height,
-            planes,
-            mask,
-        })
-    }
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -325,11 +294,7 @@ impl DenoiseHandle {
     ) -> Result<DenoiseHandle, Failure> {
         let (width, height) = (size(width, "width")?, size(height, "height")?);
         let settings = settings.map(|(knee, limit)| core::DenoiseSettings { knee, limit });
-        let make = match ten_bits {
-            true => core::Denoiser::with_ten_bits,
-            false => core::Denoiser::with_gpu,
-        };
-        let denoiser = make(width, height, strength, settings, gpu)?;
+        let denoiser = core::Denoiser::new(width, height, strength, settings, gpu, ten_bits)?;
         Ok(DenoiseHandle {
             gpu: denoiser.gpu().map(str::to_string),
             gpu_reason: denoiser.gpu_reason().map(str::to_string),
@@ -346,12 +311,9 @@ impl DenoiseHandle {
 
 impl DefringeHandle {
     fn new(width: i32, height: i32, ten_bits: bool) -> Result<DefringeHandle, Failure> {
-        let filter = core::Defringer::new(size(width, "width")?, size(height, "height")?)?;
-        Ok(DefringeHandle(Mutex::new(if ten_bits {
-            filter.with_ten_bits()
-        } else {
-            filter
-        })))
+        let (width, height) = (size(width, "width")?, size(height, "height")?);
+        let filter = core::Defringer::new(width, height, ten_bits)?;
+        Ok(DefringeHandle(Mutex::new(filter)))
     }
 
     /// Filters the next frame in its buffer.

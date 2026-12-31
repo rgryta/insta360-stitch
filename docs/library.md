@@ -2,10 +2,7 @@
 
 The core does not decode images, encode images or run ffmpeg. It reads the trailer from a
 seekable source and stitches decoded pixels. For a stabilized video, `Recording` and `VideoStitcher` stitch
-each decoded frame with its own rotation (see [Video](#video)). The core also makes
-remap planes that you give to your own ffmpeg, for a video without stabilization. The planes have no seam flow, no
-colour fusion and no rolling shutter correction, thus an object near the camera can show two times at the seam. They are
-only for square lens streams: a Bullet Time file gives "unsupported", also when it is stitchable.
+each decoded frame with its own rotation (see [Video](#video)).
 The `Denoiser` filters the noise of stitched video frames. It is in all packages, but not in the iOS library. Thus, the core stays small, and your
 application keeps its image pipeline and its transcode settings. The `Denoiser` runs on the GPU when there is
 one, with the same bytes as on the processor. In Rust, this needs the feature `gpu` (see [Rust](#rust)). The packages
@@ -17,8 +14,7 @@ see [Photo stitch on the GPU](#photo-stitch-on-the-gpu).
 
 The X3, the ONE X2 and the ONE X write a video as one file for each lens. Open the `_00_` file: it has the metadata and
 the stream of lens 0. The `_10_` file has the stream of lens 1. In the files of the other cameras, the first video stream
-is lens 1 and the second is lens 0, and `FFMPEG_FILTER` uses this order. For two files, give the `_10_` file to ffmpeg as
-the last input (number 6), and replace `[0:v:0]` with `[6:v:0]` and then `[0:v:1]` with `[0:v:0]` in the filter.
+is lens 1 and the second is lens 0.
 
 ## Rust
 
@@ -44,25 +40,22 @@ filter of Insta360 Studio.
 The feature `seam-model` is off by default. It adds `SeamModel`: a neural network for the seam flow of a video (see
 [Seam model](seam-model.md)). `SeamModel::builtin()` gives the network of this project, which is in the library.
 `SeamModel::open(path)` reads and checks an ONNX file of your own. A clone is cheap and shares the network.
-`FrameStitcher::with_seam_model(model)` gives a stitcher whose `frame_flow` uses the network in place of the DIS
-flow; an error of the network is an error of `frame_flow`. As for the DIS flow, give the mean of the flows of the
-frames t - 2 to t + 2 (`FrameFlow::mean`) to the stitch of frame t. `with_seam_mix()`, after `with_seam_model`,
-mixes the network flow with the DIS flow (see [Seam model](seam-model.md#mix-with-the-dis-flow)). The feature uses tract, as `wind-filter`, and
+With `seam_model` of the `FrameOptions`, the function `frame_flow` of a `FrameStitcher` uses the network in place of the
+DIS flow; an error of the network is an error of `frame_flow`. As for the DIS flow, give the mean of the flows of the
+frames t - 2 to t + 2 (`FrameFlow::mean`) to the stitch of frame t. With `seam_mix`, it mixes the network flow with the
+DIS flow (see [Seam model](seam-model.md#mix-with-the-dis-flow)). The feature uses tract, as `wind-filter`, and
 has the same limits: Windows on ARM needs clang. The CLI uses it for `--seam-model`. The packages for Node.js, Python,
 Kotlin and Java have it. `SeamModel::named(name)` takes `builtin` or a path, as the CLI.
 
-`Defringer` removes the purple fringes from the frames of a stitched video, in place: `Defringer::new(width, height)`,
-then `apply(frame)` for each frame in order, after the denoise. `Trailer::studio_defringes` tells whether the camera asks
-for it. For frames with 10 bits, call `with_ten_bits`. All packages have it, also the iOS library.
+`Defringer` removes the purple fringes from the frames of a stitched video, in place:
+`Defringer::new(width, height, ten_bits)`, then `apply(frame)` for each frame in order, after the denoise. `Trailer::studio_defringes` tells whether the camera asks
+for it. All packages have it, also the iOS library.
 
 The main entry points: `read_trailer` reads the trailer from a seekable source, and `Stitcher::new` makes the stitcher.
-Then use `Stitcher::photo`, `photo_into` or `photo_bands` for a photo, `Stitcher::frame_stitcher` for a stabilized
-video, and `Stitcher::video_maps` for the remap planes. `Stitcher::frame_stitcher_with` takes all the options of a
-`FrameStitcher` at one time (`FrameOptions`). For these functions, give the size of the lens streams in the file. If
-you scale the streams down before a stabilized stitch, also call `FrameStitcher::with_scaled_lenses` with the new size.
-For the lenses of a small copy (`.lrv`), first call `FrameStitcher::with_small_copy_lenses`.
-For frames with 10 bits, call `FrameStitcher::with_ten_bits` (before `gpu_video`) and make the denoise with
-`Denoiser::with_ten_bits`. A frame then has 2 bytes for each sample, the low byte first (`yuv420p10le` of ffmpeg), with
+Then use `Stitcher::photo`, `photo_into` or `photo_bands` for a photo, `Stitcher::frame_stitcher` for a
+video. Give it the size of the lens streams in the file and the `FrameOptions`: the output width, the new size if you
+scale the streams down before the stitch (`scaled_lens_size`), the lenses of a small copy (`.lrv`), and 10 bits. For
+frames with 10 bits, also give `ten_bits` to `Denoiser::new`. A frame then has 2 bytes for each sample, the low byte first (`yuv420p10le` of ffmpeg), with
 full range. The packages for Node.js, Python, Kotlin and Java have it too.
 
 `Recording::open` prepares the camera data of a full video recording, as the CLI does. Give it the files of the
@@ -93,7 +86,7 @@ stitches on the processor.
 other frames: use it for a fast picture while a user moves along the timeline.
 
 `read_preview` and `preview_rgb` give the camera preview. `Stitcher::photo_of_bracket` merges the photos of an HDR
-bracket and stitches the result (`merge_bracket` and `merge_bracket_owned` only merge them). `Trailer::gps_track` and
+bracket and stitches the result (`merge_bracket` only merges them). `Trailer::gps_track` and
 `Trailer::gpx` give the GPS track, and `Trailer::highlights_ms` gives the highlight marks. The marks of a TimeShift are in
 the time of the recording, not in that of its shorter video: `Recording::highlights_ms` gives the time of the video.
 All packages have these functions. For the functions that group the files and read the header of a video, see
@@ -119,18 +112,14 @@ if (file.stitchable) {
 
 `await file.preview()` gives the small equirectangular preview that the camera stitched, as
 `{ width, height, rgb }`. Use it as a poster or a thumbnail, or when `file.stitchable` is false.
-`file.previewSize` is `null` if the file has no preview. Since version 0.0.2, `preview()` gives a
-Promise, as the other functions that read the file. In version 0.0.1, it gave the image directly.
+`file.previewSize` is `null` if the file has no preview.
 
 ```js
 const { width, height, rgb } = await file.preview();
 await sharp(rgb, { raw: { width, height, channels: 3 } }).jpeg().toFile('poster.jpg');
 ```
 
-For a video, `await file.videoMaps(lensWidth, lensHeight)` gives five planes. Give the size of the lens
-streams in the file, and do not scale the streams before the filter. The default output
-width is `2 * lensWidth`. Give the planes to ffmpeg as raw inputs with `FFMPEG_FILTER`. Then use
-`await addSphericalMetadata(ffmpegOutput, finalOutput)` to add the 360 video metadata. Do not use
+`await addSphericalMetadata(ffmpegOutput, finalOutput)` adds the 360 video metadata to a stitched video. Do not use
 `-movflags +faststart` in ffmpeg, because `addSphericalMetadata` also moves the `moov` box to the
 start. `addSphericalMetadata` refuses a fragmented MP4 file (`-movflags frag_keyframe`), and a file a little smaller than
 4 GB with 32-bit data offsets. It writes a
@@ -143,8 +132,7 @@ Each stitch uses one thread of the libuv thread pool until it is complete. The p
 To make it larger, set `UV_THREADPOOL_SIZE`.
 
 The package needs Node.js 18 or later. Other members of `Insta360File`: `localTime`, `offsetState`, `isPureVideo` and
-`iso`. `videoMaps` has an optional third argument, the output width (a multiple of 4, at most 16384). The module also
-has `cameraUtcOffsetMinutes(localTime, utcUnixSeconds)`. A `Denoiser` has `frameBytes`, the size of one frame.
+`iso`. The module also has `cameraUtcOffsetMinutes(localTime, utcUnixSeconds)`. A `Denoiser` has `frameBytes`, the size of one frame.
 
 ### Stabilized video
 
@@ -281,7 +269,7 @@ Image.frombytes("RGB", source.size, stitched).save("out.jpg", quality=95)
 ```
 
 These operations also have an async form: `Insta360File.open_async`, `stitch_photo_async`,
-`stitch_photo_band_async`, `preview_async`, `video_maps_async` and `add_spherical_metadata_async`. These are native
+`stitch_photo_band_async`, `preview_async` and `add_spherical_metadata_async`. These are native
 coroutines. They do the work on a different thread, thus the event loop does not wait:
 
 ```python
@@ -309,9 +297,7 @@ The stitch functions of the Python package accept `bytes`, `bytearray`, `memoryv
 while the function runs.
 
 Other members of `Insta360File`: `preview()` and `preview_size` (the small preview of the camera), `local_time`,
-`offset_state`, `is_pure_video` and `iso`. `video_maps` gives a dict with the keys `width`, `height`, `x0`, `y0`,
-`x1`, `y1` and `mask`; give the planes to ffmpeg with `FFMPEG_FILTER`. Its arguments are the size of the lens
-streams in the file: do not scale the streams before the filter. The module also has
+`offset_state`, `is_pure_video` and `iso`. The module also has
 `camera_utc_offset_minutes(local_time, utc_unix_seconds)`. A `Denoiser` has `frame_bytes`, the size of one frame.
 
 ### Stabilized video
@@ -473,19 +459,7 @@ val recording = contentResolver.openFileDescriptor(uri, "r")!!.use {
 `addSphericalMetadata`, `addPhotoMetadata` and `lensStreams` need file paths, also on Android. Give them files in
 the cache folder of the app.
 
-For a stabilized video, see [Stabilized video](#stabilized-video-2). For a player, see [Live view](#live-view). For a full
-stitched picture without stabilization, decode the two lens streams with `MediaCodec` and stitch them in a GLES or Vulkan shader of the app. `file.videoMaps(lensWidth, lensHeight)` gives the
-planes that `FFMPEG_FILTER` uses: for each output pixel, the pixel position in the stream of lens 0 (`x0`, `y0`) and of
-lens 1 (`x1`, `y1`), as 16-bit little-endian values (65535: outside that lens), and the blend weight of lens 0 (`mask`,
-0 to 255). Load the planes as textures once, then mix the two samples with the weight for each frame. Give `videoMaps`
-the size of the lens streams in the file. The texture coordinate of a position is `(x0 + 0.5) / lensWidth`: it is
-correct also for a texture that is smaller than the stream. A stabilized
-video needs a different rotation for each frame, thus the planes do not apply to it: use `liveView`.
-
-The planes are on the Java heap: 265 MB for an output of 7680 x 3840 (the default for an 8K video), 149 MB for
-5760 x 2880. The heap limit of an app is 256 MiB on many phones, and the other data of the app needs a part of it. For an
-8K video, set `android:largeHeap="true"` in the manifest, or give a smaller output width as the third argument:
-`file.videoMaps(3840, 3840, 3840)` needs 66 MB.
+For a stabilized video, see [Stabilized video](#stabilized-video-2). For a player, see [Live view](#live-view).
 
 To stitch a full-resolution photo, use the `Bitmap` form. It reads and writes the pixels of the bitmaps directly, thus
 no pixel buffer is on the Java heap:
@@ -708,11 +682,11 @@ try (Insta360File file = Insta360File.open("IMG_20260101_100000_00_002.insp")) {
 Insta360Stitch.addSphericalMetadata("ffmpeg-output.mp4", "final.mp4");
 ```
 
-`Size`, `PreviewImage` and `VideoMaps` are Java records (`maps.width()`). Their `equals` compares the byte arrays by
+`Size` and `PreviewImage` are Java records (`size.width()`). The `equals` of `PreviewImage` compares the byte array by
 identity.
 
 `Denoiser` (see "Denoise" in the Kotlin section) has the same forms: `push` and `finish` block and can throw
-`IOException` (a checked exception, since version 0.0.5), and `pushAsync` and
+`IOException` (a checked exception), and `pushAsync` and
 `finishAsync` give a `CompletableFuture<byte[]>` (the value is `null` when no frame is ready).
 `stitchPhotoBand` and `stitchPhotoBands` also declare `IOException`.
 `Denoiser.createAsync(7680, 3840)` starts the GPU on another thread and gives a `CompletableFuture<Denoiser>`.
@@ -980,8 +954,7 @@ To keep less of the output in memory, stitch a photo in bands of rows: `stitch_p
 gives them directly to the JPEG encoder.
 
 The colour fusion and the seam flow use the full photo, thus they are calculated one time for each
-photo. In Rust, make a `PhotoSeam` one time and give it to `stitch_photo_band_with` for each band
-(`stitch_photo_band` calculates it again in each call). In Node.js, Python and Kotlin, the file object
+photo. In Rust, make a `PhotoSeam` one time and give it to `stitch_photo_band` for each band. In Node.js, Python and Kotlin, the file object
 keeps the seam of the last photo that it stitched in bands, for the next band of the same photo. A call for the
 full photo calculates its own seam and does not keep it.
 
@@ -1039,7 +1012,7 @@ on the file (for the full photos), on the `Denoiser` and on the `VideoStitcher`:
 
 | Language | File | Denoiser | VideoStitcher |
 | --- | --- | --- | --- |
-| Rust | `Stitcher::new(trailer).with_gpu(GpuMode::Off)` | `Denoiser::with_gpu(width, height, strength, settings, GpuMode::Off)` | `VideoStitcherOptions { gpu: GpuMode::Off, ..Default::default() }` |
+| Rust | `Stitcher::new(trailer).with_gpu(GpuMode::Off)` | `Denoiser::new(width, height, strength, settings, GpuMode::Off, ten_bits)` | `VideoStitcherOptions { gpu: GpuMode::Off, ..Default::default() }` |
 | Node.js | `Insta360File.open(path, 'off')` | `new Denoiser(width, height, strength, settings, 'off')`, `Denoiser.create(...)` | `recording.videoStitcher(lensSize, { gpu: 'off' })` |
 | Python | `Insta360File(path, gpu="off")`, `open_async(path, gpu="off")` | `Denoiser(width, height, gpu="off")` | `VideoStitcher(recording, lens_size, gpu="off")` |
 | Kotlin | `Insta360File.open(path, GpuMode.OFF)` (also the `ParcelFileDescriptor` and async forms) | `Denoiser(width, height, gpu = GpuMode.OFF)`, `Denoiser.create(...)` | `VideoStitcherOptions(gpu = GpuMode.OFF)` |
@@ -1055,10 +1028,10 @@ photo again, thus you can release it.
 
 `GpuStitcher::new()` and `upload` give `Error::Unsupported` with the reason when the GPU cannot do it: no GPU, a
 software adapter, `INSTA360_STITCH_NO_GPU`, a lens model without the seam blend, a photo that is not RGB or opaque RGBA (an RGBA photo with all alpha values 255), a photo with an odd height, or a lens larger than
-the buffers of the GPU. Then use `stitch_photo_band_with`.
+the buffers of the GPU. Then use `stitch_photo_band`.
 
 If the GPU stops (for example, its driver starts again), `stitch_band` gives `Error::Io`, and each later photo on the same
-`GpuStitcher` fails too. After an error of the GPU, stitch the photo with `stitch_photo_band_with`. If `is_lost()` is
+`GpuStitcher` fails too. After an error of the GPU, stitch the photo with `stitch_photo_band`. If `is_lost()` is
 `true`, make a new `GpuStitcher` for the next photo.
 
 The GPU calculates in 32-bit floating point numbers, thus a pixel can be different from the processor stitch by 1 or
@@ -1070,7 +1043,7 @@ phone) takes this memory from the main memory.
 ## Video stitch on the GPU
 
 In Rust with the feature `gpu`, `FrameStitcher::gpu_video()` makes a `GpuVideo` for the frames of one
-`FrameStitcher`. `FrameStitcher::stitch_yuv420_gpu` is `stitch_yuv420_full` on the GPU, with two differences:
+`FrameStitcher`. `FrameStitcher::stitch_yuv420_gpu` is `stitch_yuv420` on the GPU, with two differences:
 
 - It takes the output buffer by value and gives the output of the frame before (`None` at the first frame). Thus the
   processor sends frame n and copies out frame n - 1 while the GPU stitches. After the last frame,
@@ -1079,7 +1052,7 @@ In Rust with the feature `gpu`, `FrameStitcher::gpu_video()` makes a `GpuVideo` 
 
 `gpu_video()` gives `Error::Unsupported` with the reason when the GPU cannot do it: no GPU, a software adapter,
 `INSTA360_STITCH_NO_GPU`, a model without the seam blend, or an output width that is not a multiple of 8. Then use
-`stitch_yuv420_full`. The seam flow (`frame_flow`) and the colour fusion (`frame_fusion_after`) stay on the processor.
+`stitch_yuv420`. The seam flow (`frame_flow`) and the colour fusion (`frame_fusion`) stay on the processor.
 
 The GPU calculates in 32-bit floating point numbers. On two test clips, 99.96 % of the bytes were the same as the
 processor stitch, and almost all other bytes were different by 1. An 8K frame takes approximately 3 to 6 ms on an RTX 4070

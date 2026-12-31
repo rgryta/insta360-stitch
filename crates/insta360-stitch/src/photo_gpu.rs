@@ -274,7 +274,7 @@ impl GpuPhoto<'_> {
         self.stitcher.device.destroy();
     }
 
-    /// Stitches the rows `first_row..first_row + n` into `out`, as [`crate::stitch_photo_band_with`]. `out` must
+    /// Stitches the rows `first_row..first_row + n` into `out`, as [`crate::stitch_photo_band`]. `out` must
     /// contain exactly n full rows, with the channels of the source. The calls share the buffers of the photo, thus
     /// only one can run (`&mut self`).
     pub fn stitch_band(&mut self, first_row: usize, out: &mut [u8]) -> Result<()> {
@@ -435,18 +435,13 @@ fn table(source: &Image, model: &LensModel, seam: &PhotoSeam) -> Option<Vec<f32>
     Some(t)
 }
 
-/// The trailers of the tests (tests/common), for the tests of this module.
-#[cfg(test)]
-#[path = "../tests/common/mod.rs"]
-pub(crate) mod common;
-
 #[cfg(test)]
 mod tests {
-    use super::common::{self, *};
     use super::*;
     use crate::gpu::for_test;
     use crate::math::{axis_rotation, mul};
-    use crate::stitch::stitch_photo_band_with;
+    use crate::stitch::stitch_photo_band;
+    use crate::tests::common::{self, *};
 
     #[test]
     fn the_gpu_stitch_is_near_the_stitch_on_the_processor() {
@@ -498,7 +493,7 @@ mod tests {
             let fusion = seam.fusion.as_ref().expect("a colour fusion");
             assert!(fusion.gain.iter().flatten().flatten().any(|&g| g != 1.0));
             let mut cpu = vec![0u8; data.len()];
-            stitch_photo_band_with(&source, &model, &seam, 0, &mut cpu).unwrap();
+            stitch_photo_band(&source, &model, &seam, 0, &mut cpu).unwrap();
             let mut photo = gpu.upload(&source, &model, &seam).unwrap();
             let mut on_gpu = vec![0u8; data.len()];
             photo.stitch_band(0, &mut on_gpu).unwrap();
@@ -579,7 +574,7 @@ mod tests {
         .unwrap();
         let seam = PhotoSeam::new(&source, &model).unwrap();
         let (mut cpu, mut on_gpu) = (vec![0u8; data.len()], vec![0u8; data.len()]);
-        stitch_photo_band_with(&source, &model, &seam, 0, &mut cpu).unwrap();
+        stitch_photo_band(&source, &model, &seam, 0, &mut cpu).unwrap();
         let mut photo = gpu.upload(&source, &model, &seam).unwrap();
         photo.stitch_band(0, &mut on_gpu).unwrap();
         let max = cpu.iter().zip(&on_gpu).map(|(a, b)| a.abs_diff(*b)).max();

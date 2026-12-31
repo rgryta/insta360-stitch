@@ -4,7 +4,6 @@
 //! Free the message with `i360_string_free`. A null pointer or a string that is not UTF-8 is `I360_INVALID_ARGUMENT`.
 
 use std::ffi::{c_char, CStr, CString};
-use std::sync::LazyLock;
 
 use crate::{
     add_spherical_metadata, core, gps_values, guarded, invalid, photo_band, size,
@@ -25,18 +24,6 @@ pub struct I360Buffer {
     pub len: usize,
     pub width: u32,
     pub height: u32,
-}
-
-/// The remap planes. Free them with `i360_video_maps_free`.
-#[repr(C)]
-pub struct I360VideoMaps {
-    pub width: u32,
-    pub height: u32,
-    pub x0: I360Buffer,
-    pub y0: I360Buffer,
-    pub x1: I360Buffer,
-    pub y1: I360Buffer,
-    pub mask: I360Buffer,
 }
 
 fn buffer(bytes: Vec<u8>, width: u32, height: u32) -> I360Buffer {
@@ -1238,51 +1225,6 @@ pub unsafe extern "C" fn i360_video_seek(
     status(guarded(|| unsafe { video_arg(video) }?.seek(n)), error)
 }
 
-/// Makes the remap planes into `*out`. `width` -1 is the default width (`2 * lens_width`). Free them with
-/// `i360_video_maps_free`.
-///
-/// # Safety
-/// `file` is a pointer from `i360_open` that is not freed. `out` is valid. `error` is null or valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn i360_video_maps(
-    file: *const Handle,
-    lens_width: i32,
-    lens_height: i32,
-    width: i32,
-    out: *mut I360VideoMaps,
-    error: *mut *mut c_char,
-) -> i32 {
-    status(
-        guarded(|| {
-            if out.is_null() {
-                return Err(invalid("out is null"));
-            }
-            // SAFETY: as the function contract says.
-            let maps = unsafe { file_arg(file) }?.video_maps(
-                lens_width,
-                lens_height,
-                (width != -1).then_some(width),
-            )?;
-            let (w, h) = (maps.width as u32, maps.height as u32);
-            let [x0, y0, x1, y1] = maps.planes.map(|plane| buffer(plane, w, h));
-            // SAFETY: `out` is not null and valid.
-            unsafe {
-                *out = I360VideoMaps {
-                    width: w,
-                    height: h,
-                    x0,
-                    y0,
-                    x1,
-                    y1,
-                    mask: buffer(maps.mask, w, h),
-                }
-            };
-            Ok(())
-        }),
-        error,
-    )
-}
-
 /// # Safety
 /// `input` and `output` are NUL-terminated UTF-8 strings. `error` is null or valid.
 #[unsafe(no_mangle)]
@@ -1326,15 +1268,6 @@ pub unsafe extern "C" fn i360_camera_utc_offset_minutes(
     }
 }
 
-static FFMPEG_FILTER: LazyLock<CString> =
-    LazyLock::new(|| CString::new(core::FFMPEG_FILTER).unwrap_or_default());
-
-/// The ffmpeg `-filter_complex` for the video maps. Do not free it.
-#[unsafe(no_mangle)]
-pub extern "C" fn i360_ffmpeg_filter() -> *const c_char {
-    FFMPEG_FILTER.as_ptr()
-}
-
 /// # Safety
 /// `value` is null or a string from this library that is not freed.
 #[unsafe(no_mangle)]
@@ -1352,18 +1285,6 @@ pub unsafe extern "C" fn i360_buffer_free(buffer: I360Buffer) {
     if !buffer.data.is_null() {
         // SAFETY: `buffer` comes from `buffer()`, a boxed slice of `len` bytes.
         drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(buffer.data, buffer.len)) });
-    }
-}
-
-/// # Safety
-/// `maps` comes from `i360_video_maps` and is not freed.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn i360_video_maps_free(maps: I360VideoMaps) {
-    // SAFETY: as the function contract says.
-    unsafe {
-        for plane in [maps.x0, maps.y0, maps.x1, maps.y1, maps.mask] {
-            i360_buffer_free(plane);
-        }
     }
 }
 
@@ -1702,7 +1623,7 @@ mod tests {
         assert_eq!(new(64, 64, &mut filter, &mut error), I360_OK);
         let mut frame: Vec<u8> = (0..64 * 64 * 3 / 2).map(|i| (i * 31 % 256) as u8).collect();
         let mut expected = frame.clone();
-        let mut own = core::Defringer::new(64, 64).unwrap();
+        let mut own = core::Defringer::new(64, 64, false).unwrap();
         own.apply(&mut expected).unwrap();
         let data = frame.as_mut_ptr();
         assert_eq!(
@@ -1924,17 +1845,6 @@ mod tests {
         };
         assert_eq!(code, I360_OK);
         assert_eq!(band, expected[10 * 64 * 3..17 * 64 * 3]);
-        let mut maps = std::mem::MaybeUninit::<I360VideoMaps>::uninit();
-        assert_eq!(
-            unsafe { i360_video_maps(file, 64, 64, -1, maps.as_mut_ptr(), &mut error) },
-            I360_OK
-        );
-        let maps = unsafe { maps.assume_init() };
-        assert_eq!(
-            (maps.width, maps.height, maps.x0.len, maps.mask.len),
-            (128, 64, 128 * 64 * 2, 128 * 64)
-        );
-        unsafe { i360_video_maps_free(maps) };
         let mut preview = std::mem::MaybeUninit::<I360Buffer>::uninit();
         assert_eq!(
             unsafe { i360_preview(file, preview.as_mut_ptr(), &mut error) },
@@ -2176,10 +2086,6 @@ mod tests {
 
     #[test]
     fn module_functions() {
-        let filter = unsafe { CStr::from_ptr(i360_ffmpeg_filter()) }
-            .to_str()
-            .unwrap();
-        assert!(filter.contains("maskedmerge"));
         let mut minutes = 0;
         assert!(unsafe {
             i360_camera_utc_offset_minutes(

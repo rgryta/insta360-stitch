@@ -137,8 +137,8 @@ pub fn seam_dump(
         .into());
     }
     // The rule of the library for the lens guard (`LensModel::new`).
-    let guard = trailer.offset_v6.is_some() && trailer.offset_state == OffsetState::ProtectS;
-    let frames = Stitcher::new(trailer).frame_stitcher_with(probe.lens_size, &frame_options)?;
+    let guard = trailer.mei_calibration.is_some() && trailer.offset_state == OffsetState::ProtectS;
+    let frames = Stitcher::new(trailer).frame_stitcher(probe.lens_size, &frame_options)?;
     let masks = frames
         .seam_dump_masks()
         .ok_or("the lens model of this file has no seam strips")?;

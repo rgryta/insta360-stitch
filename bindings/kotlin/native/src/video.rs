@@ -322,10 +322,7 @@ impl RecordingHandle {
             ..frames
         };
         let lens_size = size(lens_size, "lensSize")?;
-        let frames = self
-            .recording
-            .stitcher
-            .frame_stitcher_with(lens_size, &frames)?;
+        let frames = self.recording.stitcher.frame_stitcher(lens_size, &frames)?;
         let sizes = [
             int(frames.width())?,
             int(frames.height())?,

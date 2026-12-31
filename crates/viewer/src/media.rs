@@ -298,7 +298,7 @@ impl Track {
                 ..Default::default()
             };
             let stitcher = &self.source.stitcher;
-            let frames = stitcher.frame_stitcher_with(probe.lens_size, &options)?;
+            let frames = stitcher.frame_stitcher(probe.lens_size, &options)?;
             let rotations = self.source.rotations.clone();
             let options = VideoStitcherOptions::default();
             self.stitcher = Some(VideoStitcher::new(frames, rotations, &options));

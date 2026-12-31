@@ -62,7 +62,7 @@ fn both<A, B>(a: impl FnOnce() -> A, b: impl FnOnce() -> B) -> (A, B) {
 /// The seam flow of a frame is the mean of the flows of 5 frames, and the stitch of a frame runs at the same time as the
 /// seam flow of a later one. Thus, a stitched frame is ready 3 frames later, and one more on the GPU. Without the seam
 /// flow, it is ready at once, or one frame later on the GPU. The input and output frames are those of
-/// [`FrameStitcher::stitch_yuv420_full`].
+/// [`FrameStitcher::stitch_yuv420`].
 ///
 /// On the processor, the result is the same to the byte as that of the CLI without denoise. For the denoise, push the
 /// stitched frames into a [`crate::Denoiser`].
@@ -70,7 +70,7 @@ fn both<A, B>(a: impl FnOnce() -> A, b: impl FnOnce() -> B) -> (A, B) {
 /// ```no_run
 /// # use insta360_stitch::{Recording, Result, VideoStitcher, VideoStitcherOptions};
 /// # fn stitch(recording: Recording, decoded: Vec<Vec<u8>>, show: impl Fn(Vec<u8>)) -> Result<()> {
-/// let frames = recording.stitcher.frame_stitcher(3840, None)?;
+/// let frames = recording.stitcher.frame_stitcher(3840, &Default::default())?;
 /// let options = VideoStitcherOptions::default();
 /// let mut video = VideoStitcher::new(frames, recording.rotations, &options);
 /// for frame in decoded {
@@ -258,7 +258,7 @@ impl VideoStitcher {
                 false => None,
             },
             fusion: match self.color_fusion {
-                true => Some(self.frames.frame_fusion_after(frame, history)?),
+                true => Some(self.frames.frame_fusion(frame, history)?),
                 false => None,
             },
         })
@@ -302,7 +302,7 @@ impl VideoStitcher {
                 .stitch_yuv420_gpu(gpu, rotation, flow, fusion, frame, out);
         }
         self.frames
-            .stitch_yuv420_full(rotation, flow, fusion, frame, &mut out)?;
+            .stitch_yuv420(rotation, flow, fusion, frame, &mut out)?;
         Ok(Some(out))
     }
 
@@ -339,7 +339,7 @@ mod tests {
     fn small_video(gpu: GpuMode) -> (VideoStitcher, Vec<u8>) {
         let photo = include_bytes!("../../../../tests/fixtures/synthetic_x5.insp");
         let stitcher = crate::Stitcher::new(crate::parse_trailer(photo).unwrap());
-        let frames = stitcher.frame_stitcher(64, None).unwrap();
+        let frames = stitcher.frame_stitcher(64, &Default::default()).unwrap();
         let frame = (0..frames.input_frame_bytes()).map(|k| (40 + k * 7 % 150) as u8);
         let frame = frame.collect();
         let turn = |n: usize| crate::math::axis_rotation('z', 9.0 * n as f64);

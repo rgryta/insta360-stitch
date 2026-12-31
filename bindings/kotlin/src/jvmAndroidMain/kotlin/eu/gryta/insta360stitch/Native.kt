@@ -79,9 +79,6 @@ internal object Native {
 
     @JvmStatic external fun stitchBracket(handle: Long, raws: Array<ByteArray>, width: Int, height: Int): ByteArray
 
-    /** Writes `[width, height]` into [size] and gives x0, y0, x1, y1 and the mask. [width] -1 is the default. */
-    @JvmStatic external fun videoMaps(handle: Long, lensWidth: Int, lensHeight: Int, width: Int, size: IntArray): Array<ByteArray>
-
     /** A pointer to a new denoiser. [strength] multiplies the [knee] and the [limit], which it uses only if [hasSettings]. */
     @JvmStatic external fun denoiserNew(
         width: Int,
@@ -234,8 +231,6 @@ internal object Native {
 
     /** `Int.MIN_VALUE` for null. */
     @JvmStatic external fun cameraUtcOffsetMinutes(localTime: String, utcUnixSeconds: Long): Int
-
-    @JvmStatic external fun ffmpegFilter(): String
 
     /** Android only: reads the trailer from a file descriptor. The bridge keeps its own duplicate. */
     @JvmStatic external fun openFd(fd: Int, gpuOff: Boolean): Long

@@ -3,11 +3,11 @@
 pub type Vec3 = [f64; 3];
 pub type Mat3 = [[f64; 3]; 3];
 /// The order is x, y, z, w.
-pub type Quat = [f64; 4];
+pub(crate) type Quat = [f64; 4];
 
 pub const IDENTITY: Mat3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
-pub fn mul(a: &Mat3, b: &Mat3) -> Mat3 {
+pub(crate) fn mul(a: &Mat3, b: &Mat3) -> Mat3 {
     let mut out = [[0.0; 3]; 3];
     for (i, row) in a.iter().enumerate() {
         for j in 0..3 {
@@ -17,7 +17,7 @@ pub fn mul(a: &Mat3, b: &Mat3) -> Mat3 {
     out
 }
 
-pub fn transpose(m: &Mat3) -> Mat3 {
+pub(crate) fn transpose(m: &Mat3) -> Mat3 {
     [
         [m[0][0], m[1][0], m[2][0]],
         [m[0][1], m[1][1], m[2][1]],
@@ -25,7 +25,7 @@ pub fn transpose(m: &Mat3) -> Mat3 {
     ]
 }
 
-pub fn apply(m: &Mat3, v: &Vec3) -> Vec3 {
+pub(crate) fn apply(m: &Mat3, v: &Vec3) -> Vec3 {
     [
         m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
         m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
@@ -33,7 +33,7 @@ pub fn apply(m: &Mat3, v: &Vec3) -> Vec3 {
     ]
 }
 
-pub fn cross(a: &Vec3, b: &Vec3) -> Vec3 {
+pub(crate) fn cross(a: &Vec3, b: &Vec3) -> Vec3 {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
@@ -41,20 +41,20 @@ pub fn cross(a: &Vec3, b: &Vec3) -> Vec3 {
     ]
 }
 
-pub fn dot(a: &Vec3, b: &Vec3) -> f64 {
+pub(crate) fn dot(a: &Vec3, b: &Vec3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-pub fn norm(v: &Vec3) -> f64 {
+pub(crate) fn norm(v: &Vec3) -> f64 {
     dot(v, v).sqrt()
 }
 
-pub fn normalize(v: &Vec3) -> Vec3 {
+pub(crate) fn normalize(v: &Vec3) -> Vec3 {
     let n = norm(v);
     [v[0] / n, v[1] / n, v[2] / n]
 }
 
-pub fn axis_rotation(axis: char, degrees: f64) -> Mat3 {
+pub(crate) fn axis_rotation(axis: char, degrees: f64) -> Mat3 {
     let (s, c) = degrees.to_radians().sin_cos();
     match axis {
         'x' => [[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]],
@@ -64,7 +64,7 @@ pub fn axis_rotation(axis: char, degrees: f64) -> Mat3 {
 }
 
 /// Gives the calibration rotation of a lens: Ry(ry + 90) * Rz(rx) * Rx(rz).
-pub fn rotate_matrix(rx: f64, ry: f64, rz: f64) -> Mat3 {
+pub(crate) fn rotate_matrix(rx: f64, ry: f64, rz: f64) -> Mat3 {
     mul(
         &mul(&axis_rotation('y', ry + 90.0), &axis_rotation('z', rx)),
         &axis_rotation('x', rz),
@@ -72,7 +72,7 @@ pub fn rotate_matrix(rx: f64, ry: f64, rz: f64) -> Mat3 {
 }
 
 /// Gives the smallest rotation that turns direction a to direction b.
-pub fn rotation_between(a: &Vec3, b: &Vec3) -> Mat3 {
+pub(crate) fn rotation_between(a: &Vec3, b: &Vec3) -> Mat3 {
     let (na, nb) = (normalize(a), normalize(b));
     let v = cross(&na, &nb);
     let c = dot(&na, &nb);
@@ -104,7 +104,7 @@ pub fn rotation_between(a: &Vec3, b: &Vec3) -> Mat3 {
     out
 }
 
-pub fn qmul(a: &Quat, b: &Quat) -> Quat {
+pub(crate) fn qmul(a: &Quat, b: &Quat) -> Quat {
     let [ax, ay, az, aw] = *a;
     let [bx, by, bz, bw] = *b;
     [
@@ -115,16 +115,16 @@ pub fn qmul(a: &Quat, b: &Quat) -> Quat {
     ]
 }
 
-pub fn qconj(q: &Quat) -> Quat {
+pub(crate) fn qconj(q: &Quat) -> Quat {
     [-q[0], -q[1], -q[2], q[3]]
 }
 
-pub fn qnormalize(q: &Quat) -> Quat {
+pub(crate) fn qnormalize(q: &Quat) -> Quat {
     let n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
     [q[0] / n, q[1] / n, q[2] / n, q[3] / n]
 }
 
-pub fn qrotate(q: &Quat, v: &Vec3) -> Vec3 {
+pub(crate) fn qrotate(q: &Quat, v: &Vec3) -> Vec3 {
     let u = [q[0], q[1], q[2]];
     let c = cross(&u, v);
     let t = [c[0] * 2.0, c[1] * 2.0, c[2] * 2.0];
@@ -136,7 +136,7 @@ pub fn qrotate(q: &Quat, v: &Vec3) -> Vec3 {
     ]
 }
 
-pub fn qmatrix(q: &Quat) -> Mat3 {
+pub(crate) fn qmatrix(q: &Quat) -> Mat3 {
     let [x, y, z, w] = *q;
     [
         [

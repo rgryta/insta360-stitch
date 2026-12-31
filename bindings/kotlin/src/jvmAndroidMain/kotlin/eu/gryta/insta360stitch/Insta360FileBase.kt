@@ -191,35 +191,6 @@ abstract class Insta360FileBase internal constructor(value: Long) : AutoCloseabl
     ): CompletableFuture<ByteArray> =
         CompletableFuture.supplyAsync({ stitchBracketBlocking(exposures, width, height) }, executor)
 
-    @JvmSynthetic
-    suspend fun videoMaps(lensWidth: Int, lensHeight: Int): VideoMaps = videoMaps(lensWidth, lensHeight, null)
-
-    @JvmSynthetic
-    suspend fun videoMaps(lensWidth: Int, lensHeight: Int, width: Int?): VideoMaps =
-        withContext(Dispatchers.IO) { videoMapsBlocking(lensWidth, lensHeight, width) }
-
-    /** See the `suspend` form. Java: `videoMaps(lensWidth, lensHeight)` uses the default width. */
-    @JvmName("videoMaps")
-    @JvmOverloads
-    fun videoMapsBlocking(lensWidth: Int, lensHeight: Int, width: Int? = null): VideoMaps {
-        // -1 is the default width in the bridge. A negative width from the caller is an error there.
-        require(width != -1) { "invalid argument: width must not be negative, it is -1" }
-        return handle.use {
-            val size = IntArray(2)
-            val (x0, y0, x1, y1, mask) = Native.videoMaps(it, lensWidth, lensHeight, width ?: -1, size)
-            VideoMaps(size[0], size[1], x0, y0, x1, y1, mask)
-        }
-    }
-
-    @JvmOverloads
-    fun videoMapsAsync(
-        lensWidth: Int,
-        lensHeight: Int,
-        width: Int? = null,
-        executor: Executor = defaultExecutor,
-    ): CompletableFuture<VideoMaps> =
-        CompletableFuture.supplyAsync({ videoMapsBlocking(lensWidth, lensHeight, width) }, executor)
-
     /**
      * Makes a live view of a photo, with one frame (0). [lensSize] is the height of the photo in the file. For a video,
      * use [Recording.liveView].

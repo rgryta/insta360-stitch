@@ -14,7 +14,7 @@ use pyo3::buffer::PyBuffer;
 use pyo3::create_exception;
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict};
+use pyo3::types::PyBytes;
 
 create_exception!(
     insta360_stitch,
@@ -147,35 +147,6 @@ fn preview_of(path: &PathBuf, stitcher: &core::Stitcher) -> core::Result<(u32, u
     let mut reader = BufReader::new(core::open_file(path)?);
     let preview = core::read_preview(&mut reader, &stitcher.trailer)?;
     Ok((preview.width, preview.height, core::preview_rgb(&preview)))
-}
-
-/// The width, the height, the x0, y0, x1 and y1 planes as little-endian bytes, and the mask.
-type MapBytes = (usize, usize, [Vec<u8>; 4], Vec<u8>);
-
-/// Makes the remap planes and converts them to bytes. Thus, only the copy into ``bytes`` needs the GIL.
-fn map_bytes(
-    stitcher: &core::Stitcher,
-    lens_width: usize,
-    lens_height: usize,
-    width: Option<usize>,
-) -> core::Result<MapBytes> {
-    let maps = stitcher.video_maps(lens_width, lens_height, width)?;
-    let (width, height) = (maps.width, maps.height);
-    let (planes, mask) = maps.into_le_bytes();
-    Ok((width, height, planes, mask))
-}
-
-/// Takes the planes by value: each plane is released after its copy into Python, thus only one is held two times.
-fn maps_dict<'py>(py: Python<'py>, maps: MapBytes) -> PyResult<Bound<'py, PyDict>> {
-    let (width, height, planes, mask) = maps;
-    let dict = PyDict::new(py);
-    dict.set_item("width", width)?;
-    dict.set_item("height", height)?;
-    for (name, plane) in ["x0", "y0", "x1", "y1"].into_iter().zip(planes) {
-        dict.set_item(name, PyBytes::new(py, &plane))?;
-    }
-    dict.set_item("mask", PyBytes::new(py, &mask))?;
-    Ok(dict)
 }
 
 /// Runs `work` and turns a panic into ``RuntimeError``, as the async forms do. Without it, pyo3 raises
@@ -593,37 +564,6 @@ impl Insta360File {
         py.detach(|| guarded(|| core::LiveView::photo(&self.stitcher, lens_size)))
             .map(LiveView)
     }
-
-    /// Makes the remap planes for a .insv file with lens streams of ``lens_width`` x ``lens_height``.
-    /// The output is ``width`` x ``width / 2``. The default width is ``2 * lens_width``, which keeps the resolution of the lenses.
-    /// ``width`` must be a multiple of 4 and at most 16384.
-    /// Give the planes to ffmpeg with ``FFMPEG_FILTER``.
-    #[pyo3(signature = (lens_width, lens_height, width = None))]
-    fn video_maps<'py>(
-        &self,
-        py: Python<'py>,
-        lens_width: usize,
-        lens_height: usize,
-        width: Option<usize>,
-    ) -> PyResult<Bound<'py, PyDict>> {
-        let maps =
-            py.detach(|| guarded(|| map_bytes(&self.stitcher, lens_width, lens_height, width)))?;
-        maps_dict(py, maps)
-    }
-
-    /// The async form of ``video_maps``. At the end, the copy of the planes into Python stops the event loop
-    /// (approximately 0.1 s for a width of 7680).
-    #[pyo3(signature = (lens_width, lens_height, width = None))]
-    async fn video_maps_async(
-        &self,
-        lens_width: usize,
-        lens_height: usize,
-        width: Option<usize>,
-    ) -> PyResult<Py<PyDict>> {
-        let stitcher = Arc::clone(&self.stitcher);
-        let maps = on_worker(move || map_bytes(&stitcher, lens_width, lens_height, width)).await?;
-        Python::attach(|py| Ok(maps_dict(py, maps)?.unbind()))
-    }
 }
 
 /// Marks a filter as busy until the guard is dropped. The frames have an order, thus the calls must be one
@@ -734,12 +674,10 @@ impl Denoiser {
     ) -> PyResult<Self> {
         let settings = settings.map(|(knee, limit)| core::DenoiseSettings { knee, limit });
         let gpu = gpu_mode(gpu)?;
-        let make = match ten_bits {
-            true => core::Denoiser::with_ten_bits,
-            false => core::Denoiser::with_gpu,
-        };
         // The start of the GPU can take seconds: other threads run meanwhile.
-        let denoiser = py.detach(|| guarded(|| make(width, height, strength, settings, gpu)))?;
+        let denoiser = py.detach(|| {
+            guarded(|| core::Denoiser::new(width, height, strength, settings, gpu, ten_bits))
+        })?;
         Ok(Denoiser {
             frame_bytes: denoiser.frame_bytes(),
             gpu: denoiser.gpu().map(str::to_string),
@@ -824,12 +762,7 @@ impl Defringer {
     #[new]
     #[pyo3(signature = (width, height, *, ten_bits = false))]
     fn new(width: usize, height: usize, ten_bits: bool) -> PyResult<Self> {
-        let filter = guarded(|| core::Defringer::new(width, height))?;
-        let filter = if ten_bits {
-            filter.with_ten_bits()
-        } else {
-            filter
-        };
+        let filter = guarded(|| core::Defringer::new(width, height, ten_bits))?;
         Ok(Defringer {
             frame_bytes: filter.frame_bytes(),
             native: Native::new("fringe filter", filter),
@@ -1314,7 +1247,7 @@ impl VideoStitcher {
                 let frames = recording
                     .inner
                     .stitcher
-                    .frame_stitcher_with(lens_size, &frames)?;
+                    .frame_stitcher(lens_size, &frames)?;
                 let rotations = Arc::clone(&recording.inner.rotations);
                 Ok(core::VideoStitcher::new(frames, rotations, &options))
             })
@@ -1509,7 +1442,6 @@ fn python_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(camera_utc_offset_minutes, m)?)?;
     m.add_function(wrap_pyfunction!(add_spherical_metadata, m)?)?;
     m.add_function(wrap_pyfunction!(add_spherical_metadata_async, m)?)?;
-    m.add("FFMPEG_FILTER", core::FFMPEG_FILTER)?;
     m.add("UnsupportedError", m.py().get_type::<UnsupportedError>())?;
     Ok(())
 }

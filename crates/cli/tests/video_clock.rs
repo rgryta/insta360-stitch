@@ -1450,7 +1450,10 @@ fn the_video_stitcher_of_the_library_gives_the_frames_of_the_program() {
         gpu: GpuMode::Off,
         ..Default::default()
     };
-    let frames = recording.stitcher.frame_stitcher(SIZE, None).unwrap();
+    let frames = recording
+        .stitcher
+        .frame_stitcher(SIZE, &Default::default())
+        .unwrap();
     let mut video = VideoStitcher::new(frames, recording.rotations, &options);
     let lenses = "[0:v:1][0:v:0]vstack,format=yuvj420p";
     let pictures = raw(

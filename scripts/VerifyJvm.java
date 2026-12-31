@@ -1,7 +1,6 @@
 // Checks the Kotlin/Java library jar on the platform where it runs. The native library must come from the jar.
 // Usage: java -cp "<folder with the jar and its dependencies>/*" scripts/VerifyJvm.java <synthetic_x5.insp>
 import eu.gryta.insta360stitch.Insta360File;
-import eu.gryta.insta360stitch.Insta360Stitch;
 import java.io.IOException;
 
 public class VerifyJvm {
@@ -20,7 +19,6 @@ public class VerifyJvm {
         check(
             Insta360File.class.getResource("/META-INF/insta360-stitch/LICENSE-THIRD-PARTY-VIEWER.txt") == null,
             "the jar has the licences of the viewer");
-        check(Insta360Stitch.FFMPEG_FILTER.contains("maskedmerge"), "FFMPEG_FILTER");
         try {
             Insta360File.open(args[0] + ".missing");
             throw new AssertionError("no IOException for a missing file");

@@ -551,7 +551,7 @@ mod tests {
         let Some(gpu) = crate::gpu::for_test(gpu) else {
             return;
         };
-        let mut denoiser = Denoiser::with_gpu(64, 64, 1.0, None, crate::GpuMode::Off).unwrap();
+        let mut denoiser = Denoiser::new(64, 64, 1.0, None, crate::GpuMode::Off, false).unwrap();
         denoiser.gpu = Some(gpu);
         let frame = vec![100u8; denoiser.frame_bytes()];
         let mut out = Vec::new();

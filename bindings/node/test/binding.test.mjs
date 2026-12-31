@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const {
-  Insta360File, Defringer, Denoiser, FFMPEG_FILTER, Recording, addPhotoMetadata, addSphericalMetadata, cameraUtcOffsetMinutes,
+  Insta360File, Defringer, Denoiser, Recording, addPhotoMetadata, addSphericalMetadata, cameraUtcOffsetMinutes,
   groupFiles, lensStreams, viewDirections,
 } = require(
   // The release check sets this to an installed package. Then the tests check what a user gets from npm.
@@ -18,8 +18,7 @@ const {
 );
 const fixtures = process.env.INSTA360_FIXTURES;
 
-test('exposes the ffmpeg filter and the camera clock helper', () => {
-  assert.match(FFMPEG_FILTER, /maskedmerge/);
+test('exposes the camera clock helper', () => {
   const utc = Date.UTC(2026, 7, 21, 2, 53, 7) / 1000;
   assert.equal(cameraUtcOffsetMinutes('20260821105307', utc), 480);
   assert.equal(cameraUtcOffsetMinutes('20260821050207', utc), null);
@@ -633,17 +632,6 @@ const minimalMp4 = () => {
   const trak = box('trak', fullBox('tkhd', Buffer.alloc(8)), box('mdia', hdlr, box('minf', stbl)));
   return Buffer.concat([ftyp, mdat, box('moov', fullBox('mvhd', Buffer.alloc(8)), trak)]);
 };
-
-test('makes video maps twice as wide as one lens by default', async () => {
-  const file = await Insta360File.open(syntheticX5());
-  const maps = await file.videoMaps(64, 64);
-  assert.deepEqual([maps.width, maps.height, maps.mask.length, maps.x0.length], [128, 64, 128 * 64, 128 * 64 * 2]);
-  const narrow = await file.videoMaps(64, 64, 64);
-  assert.deepEqual([narrow.width, narrow.height], [64, 32]);
-  for (const width of [126, 127]) {
-    await assert.rejects(file.videoMaps(64, 64, width), /^Error: invalid argument/);
-  }
-});
 
 test('adds 360 video metadata to an MP4 file', async () => {
   const folder = mkdtempSync(join(tmpdir(), 'insta360-'));
