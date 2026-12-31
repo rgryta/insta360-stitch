@@ -279,7 +279,15 @@ impl Insta360File {
         self.stitcher.trailer.recording_mode()
     }
 
-    /// The state of the lens guard or accessory: 0 = none, 4 = standard guard, 5 = premium guard.
+    /// The name of the lens guard or accessory, as Insta360 Studio has it: for example ``Protect_A`` (the standard lens
+    /// guard), ``Protect_S`` (the premium lens guard), ``DivingWater`` or ``Filter_ND16``. ``None`` without an
+    /// accessory, and for one that this library does not know: ``offset_state`` has its number.
+    #[getter]
+    fn accessory(&self) -> Option<&'static str> {
+        self.stitcher.trailer.accessory()
+    }
+
+    /// The number of the lens guard or accessory: 0 = none, 4 = standard guard, 5 = premium guard. See ``accessory``.
     #[getter]
     fn offset_state(&self) -> u64 {
         self.stitcher.trailer.offset_state.into()

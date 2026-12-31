@@ -252,6 +252,16 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_recordingMode<'local>
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_eu_gryta_insta360stitch_Native_accessory<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    file: jlong,
+) -> JString<'local> {
+    env.with_env(|env| optional_string(env, handle(file).accessory()))
+        .resolve::<ThrowJava>()
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_eu_gryta_insta360stitch_Native_offsetState<'local>(
     _env: EnvUnowned<'local>,
     _class: JClass<'local>,

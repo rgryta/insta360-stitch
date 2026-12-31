@@ -232,7 +232,13 @@ export declare class Insta360File {
   get recordingMode(): string | null
   /** The time on the camera clock when the camera made the file, as `YYYYMMDDhhmmss`. */
   get localTime(): string | null
-  /** The state of the lens guard or accessory: 0 = none, 4 = standard guard, 5 = premium guard. */
+  /**
+   * The name of the lens guard or accessory, as Insta360 Studio has it: for example `Protect_A` (the standard lens
+   * guard), `Protect_S` (the premium lens guard), `DivingWater` or `Filter_ND16`. Null without an accessory, and for
+   * one that this library does not know: `offsetState` has its number.
+   */
+  get accessory(): string | null
+  /** The number of the lens guard or accessory: 0 = none, 4 = standard guard, 5 = premium guard. See `accessory`. */
   get offsetState(): number
   /** Is `true` for a `PUREVIDEO` (night) recording: the camera already filters its noise in time. */
   get isPureVideo(): boolean

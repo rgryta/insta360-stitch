@@ -1581,6 +1581,22 @@ fn the_guard_that_the_camera_found_replaces_the_guard_of_the_settings() {
 }
 
 #[test]
+fn gives_the_name_of_the_accessory() {
+    for (state, want) in [
+        (0, None),
+        (4, Some("Protect_A")),
+        (5, Some("Protect_S")),
+        (2, Some("DivingWater")),
+        (8, Some("Filter_ND32")),
+        (99, None),
+    ] {
+        let fields = [field_bytes(5, OFFSET.as_bytes()), field_varint(68, state)];
+        let t = parse_trailer(&trailer(&[metadata(&fields)])).unwrap();
+        assert_eq!(t.accessory(), want, "{state}");
+    }
+}
+
+#[test]
 fn a_damaged_trailer_gives_an_error_and_not_a_panic() {
     let crop: Vec<u8> = (1..=6)
         .zip([5376, 5376, 5312, 5312, 0, 0])

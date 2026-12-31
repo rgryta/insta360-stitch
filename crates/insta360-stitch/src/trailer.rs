@@ -299,6 +299,16 @@ impl Trailer {
         self.sub_media_type?.name()
     }
 
+    /// The name of the lens guard or accessory, as Insta360 Studio has it: for example `Protect_A` (the standard lens
+    /// guard), `Protect_S` (the premium lens guard), `DivingWater` or `Filter_ND16`. `None` without an accessory, and
+    /// for one that this library does not know: `offset_state` has its number.
+    pub fn accessory(&self) -> Option<&'static str> {
+        match self.offset_state {
+            OffsetState::Common => None,
+            state => state.name(),
+        }
+    }
+
     /// Whether the file is a `PUREVIDEO` (night video) recording.
     pub fn is_pure_video(&self) -> bool {
         self.sub_media_type == Some(SubMediaType::VideoPure)

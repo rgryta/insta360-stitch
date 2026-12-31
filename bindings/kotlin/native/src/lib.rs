@@ -191,6 +191,10 @@ impl Handle {
         self.stitcher.trailer.recording_mode()
     }
 
+    fn accessory(&self) -> Option<&str> {
+        self.stitcher.trailer.accessory()
+    }
+
     fn offset_state(&self) -> i32 {
         u64::from(self.stitcher.trailer.offset_state) as i32
     }

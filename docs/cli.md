@@ -37,8 +37,9 @@ The `info` command writes the data of the trailer as JSON:
 |---|---|
 | `stitchable`, `reason` | If the library can stitch the file. If not, the reason. |
 | `camera` | The name of the camera, for example `Insta360 X5`. `null` if the file does not have it. |
-| `lensType`, `offsetState` | The lens type of the camera (113 for the X5) and the accessory state (0: none, 4: standard guard, 5: premium guard). |
-| `subMediaType` | The recording mode of the camera, or `null`. |
+| `lensType` | The lens type of the camera (113 for the X5). |
+| `accessory`, `offsetState` | The name and the number of the lens guard or accessory: for example `Protect_A` (4, the standard guard), `Protect_S` (5, the premium guard), `DivingWater` (2) or `Filter_ND16` (7). Without one, `null` and 0. |
+| `recordingMode`, `subMediaType` | The name and the number of the recording mode, for example `VIDEO_TIMESHIFT` (9). `null` if the file has none. |
 | `iso` | The ISO of the recording, or `null` with automatic exposure. |
 | `calibration` | The size of the calibration frame (`width`, `height`). |
 | `localTime` | The local time of the camera at the recording. |

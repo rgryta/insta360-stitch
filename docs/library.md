@@ -742,7 +742,7 @@ These functions are in all packages, also in the iOS library:
 |---|---|---|---|
 | Groups the files of a folder into recordings and shots | `group_files` | `groupFiles` | `group_files` |
 | The size, the frame rate and the number of frames of the lens streams | `lens_streams` | `lensStreams` | `lens_streams` |
-| The name of the camera and the recording mode | `Trailer`: `camera`, `recording_mode` | `file.camera`, `file.recordingMode` | `file.camera`, `file.recording_mode` |
+| The name of the camera, the recording mode and the lens guard or accessory. The library reads only the end of the file for this | `Trailer`: `camera`, `recording_mode`, `accessory` | `file.camera`, `file.recordingMode`, `file.accessory` | `file.camera`, `file.recording_mode`, `file.accessory` |
 | The highlight marks and the GPS track of a recording of more than one file | `Recording`: `highlights_ms`, `gps_track`, `gpx` | `recording.highlightsMs`, `gpsTrack`, `gpx` | `recording.highlights_ms`, `gps_track`, `gpx` |
 
 The camera writes more than one file for a long video, for each lens of an older camera (X3, ONE X2, ONE X), for the small copy

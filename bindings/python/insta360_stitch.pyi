@@ -43,8 +43,13 @@ class Insta360File:
         """The name of the recording mode, as Insta360 Studio has it: for example ``VIDEO_NORMAL``, ``VIDEO_TIMESHIFT``,
         ``PHOTO_NORMAL`` or ``PHOTO_HDR``. ``None`` if the file has no mode, or one that this library does not know."""
     @property
+    def accessory(self) -> str | None:
+        """The name of the lens guard or accessory, as Insta360 Studio has it: for example ``Protect_A`` (the standard
+        lens guard), ``Protect_S`` (the premium lens guard), ``DivingWater`` or ``Filter_ND16``. ``None`` without an
+        accessory, and for one that this library does not know: ``offset_state`` has its number."""
+    @property
     def offset_state(self) -> int:
-        """The state of the lens guard or accessory: 0 = none, 4 = standard guard, 5 = premium guard."""
+        """The number of the lens guard or accessory: 0 = none, 4 = standard guard, 5 = premium guard. See ``accessory``."""
     @property
     def is_pure_video(self) -> bool:
         """Is ``True`` for a ``PUREVIDEO`` (night) recording: the camera already filters its noise in time."""

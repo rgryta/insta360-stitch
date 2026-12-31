@@ -31,6 +31,7 @@ abstract class Insta360FileBase internal constructor(value: Long) : AutoCloseabl
     val localTime: String? get() = handle.use { Native.localTime(it) }
     val camera: String? get() = handle.use { Native.camera(it) }
     val recordingMode: String? get() = handle.use { Native.recordingMode(it) }
+    val accessory: String? get() = handle.use { Native.accessory(it) }
     val offsetState: Int get() = handle.use { Native.offsetState(it) }
     val isPureVideo: Boolean get() = handle.use { Native.isPureVideo(it) }
     val studioDenoises: Boolean get() = handle.use { Native.studioDenoises(it) }

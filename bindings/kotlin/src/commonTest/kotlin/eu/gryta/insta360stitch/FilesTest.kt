@@ -93,6 +93,16 @@ class FilesTest {
     }
 
     @Test
+    fun givesTheNameOfTheAccessory() = runTest {
+        for ((state, name) in listOf(0L to null, 5L to "Protect_S", 2L to "DivingWater", 99L to null)) {
+            Insta360File.open(tempFile("IMG_$state.insp", syntheticFile(field(68, state)))).use {
+                assertEquals(name, it.accessory)
+                assertEquals(state.toInt(), it.offsetState)
+            }
+        }
+    }
+
+    @Test
     fun aRecordingReadsItsFrameCountAndItsFrameRateFromItsFiles() = runTest {
         val (first, second) = listOf(1_000_000L, 1_100_100).map { tempFile("VID_$it.insv", syntheticVideo(it)) }
         Recording.open(listOf(RecordingPart(first), RecordingPart(second))).use {

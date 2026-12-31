@@ -898,6 +898,13 @@ test('gives the camera and the recording mode', async () => {
   assert.deepEqual([plain.camera, plain.recordingMode], [null, null]);
 });
 
+test('gives the name of the accessory', async () => {
+  const open = (state) => Insta360File.open(syntheticX5(field(68, state), `IMG_${state}.insp`));
+  const files = await Promise.all([0, 5, 2, 99].map(open));
+  assert.deepEqual(files.map((file) => file.accessory), [null, 'Protect_S', 'DivingWater', null]);
+  assert.deepEqual(files.map((file) => file.offsetState), [0, 5, 2, 99]);
+});
+
 test('gives the highlight marks and the GPS track of a recording', async () => {
   const path = syntheticMarks();
   const file = await Insta360File.open(path);

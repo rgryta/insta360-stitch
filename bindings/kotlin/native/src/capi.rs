@@ -197,6 +197,19 @@ pub unsafe extern "C" fn i360_recording_mode(file: *const Handle) -> *mut c_char
         .map_or(std::ptr::null_mut(), string)
 }
 
+/// Gives a string to free with `i360_string_free`, or null.
+///
+/// # Safety
+/// `file` is a pointer from `i360_open` that is not freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn i360_accessory(file: *const Handle) -> *mut c_char {
+    // SAFETY: as the function contract says.
+    unsafe { file_arg(file) }
+        .ok()
+        .and_then(|file| file.accessory())
+        .map_or(std::ptr::null_mut(), string)
+}
+
 /// # Safety
 /// `file` is a pointer from `i360_open` that is not freed.
 #[unsafe(no_mangle)]
@@ -1406,6 +1419,7 @@ mod tests {
         unsafe { i360_free(file) };
         assert!(unsafe { i360_camera(std::ptr::null()) }.is_null());
         assert!(unsafe { i360_recording_mode(std::ptr::null()) }.is_null());
+        assert!(unsafe { i360_accessory(std::ptr::null()) }.is_null());
     }
 
     #[test]

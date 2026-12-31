@@ -36,7 +36,14 @@ expect class Insta360File : AutoCloseable {
      */
     val recordingMode: String?
 
-    /** The state of the lens guard or accessory: 0 = none, 4 = standard guard, 5 = premium guard. */
+    /**
+     * The name of the lens guard or accessory, as Insta360 Studio has it: for example `Protect_A` (the standard lens
+     * guard), `Protect_S` (the premium lens guard), `DivingWater` or `Filter_ND16`. Null without an accessory, and for
+     * one that this library does not know: [offsetState] has its number.
+     */
+    val accessory: String?
+
+    /** The number of the lens guard or accessory: 0 = none, 4 = standard guard, 5 = premium guard. See [accessory]. */
     val offsetState: Int
 
     /**

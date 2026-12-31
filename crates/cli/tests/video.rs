@@ -3,8 +3,10 @@
 use std::path::Path;
 use std::process::Command;
 
+use serde_json::json;
+
 mod common;
-use common::{add_metadata, add_trailer, has, synthetic_insv, synthetic_insv_of};
+use common::{add_metadata, add_trailer, has, synthetic_insv, synthetic_insv_of, trailer};
 
 /// The frame count of the first video stream of `path`.
 fn frames(path: &Path) -> usize {
@@ -551,6 +553,29 @@ fn a_closed_pipe_for_the_messages_does_not_stop_a_video() {
     let error = String::from_utf8_lossy(&out.stderr);
     assert!(error.starts_with("insta360-stitch: "), "{error}");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn info_gives_the_names_of_the_recording_mode_and_the_accessory() {
+    let path = std::env::temp_dir().join(format!("insta360-info-{}.insp", std::process::id()));
+    let info = |mode: u64, accessory: u64| {
+        let fields = [
+            trailer::field_bytes(5, trailer::OFFSET.as_bytes()),
+            trailer::field_bytes(26, &trailer::field_varint(1, mode)),
+            trailer::field_varint(68, accessory),
+        ];
+        std::fs::write(&path, trailer::trailer(&[trailer::metadata(&fields)])).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+            .arg("info")
+            .arg(&path)
+            .output()
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        json!(["recordingMode", "subMediaType", "accessory", "offsetState"].map(|key| &json[key]))
+    };
+    assert_eq!(info(4, 2), json!(["PHOTO_HDR", 4, "DivingWater", 2]));
+    assert_eq!(info(3, 0), json!(["PHOTO_NORMAL", 3, null, 0]));
+    std::fs::remove_file(&path).unwrap();
 }
 
 #[cfg(unix)]
