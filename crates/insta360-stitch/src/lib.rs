@@ -3,18 +3,16 @@
 //!
 //! The crate does not decode or encode images, and it does not run ffmpeg.
 //! It reads the trailer from a seekable source and stitches decoded pixels.
-//! For videos, [`FrameStitcher`] stitches decoded frames with a stabilization rotation for each frame
-//! ([`frame_orientations`]), [`VideoStitcher`] stitches a sequence of frames, and [`video_maps`] makes remap planes for
-//! an ffmpeg-only pipeline.
+//! For videos, [`Recording`] prepares the camera data of a recording, and [`VideoStitcher`] stitches its decoded frames.
 //!
 //! ```no_run
-//! use insta360_stitch::{read_trailer, orientation, LensModel, stitch_photo, Image};
+//! use insta360_stitch::{read_trailer, Image, Stitcher};
 //!
 //! let mut file = std::fs::File::open("IMG_20260101_100000_00_002.insp")?;
 //! let trailer = read_trailer(&mut file)?;
 //! let (width, height, pixels) = (11904, 5952, vec![0u8; 11904 * 5952 * 3]); // The decoded JPEG
-//! let model = LensModel::new(&trailer, height, orientation(&trailer)?)?;
-//! let stitched = stitch_photo(&Image { width, height, channels: 3, data: &pixels }, &model)?;
+//! let photo = Image { width, height, channels: 3, data: &pixels };
+//! let stitched = Stitcher::new(trailer).photo(&photo, None)?;
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
@@ -49,18 +47,17 @@ mod seam_model;
 mod seamflow;
 mod sps;
 mod stitch;
+#[cfg(test)]
+mod tests;
 mod trailer;
 mod varref;
 mod video;
 #[cfg(feature = "wind-filter")]
 pub mod wind_filter;
 
-pub use clock::{camera_utc_offset_minutes, wall_clock_seconds};
+pub use clock::camera_utc_offset_minutes;
 pub use defringe::Defringer;
-pub use denoise::{
-    DenoiseSettings, Denoiser, KNEE as DENOISE_KNEE, LIMIT as DENOISE_LIMIT,
-    RADIUS as DENOISE_RADIUS,
-};
+pub use denoise::{DenoiseSettings, Denoiser};
 #[doc(hidden)]
 pub use error::open_file;
 pub use error::{Error, Result};
@@ -69,18 +66,16 @@ pub use files::{
 };
 pub use fusion::FusionHistory;
 pub use gps::{gps_track, gpx};
-pub use hdr::{merge_bracket, merge_bracket_owned, Merged};
+pub use hdr::{merge_bracket, Merged};
 pub use jpeg::{add_photo_metadata, exif_segment, panorama_xmp};
-pub use lens::{band_offset, blend_weight, Lens, LensModel, Mei, RaySample, RowMaps};
+pub use lens::{band_offset, Lens, LensModel, Mei};
 pub use metadata::{HdrMode, HdrProcessType, MctfProcessType, OffsetState, SubMediaType};
 pub use mp4::{
     check_different_files, lens_streams, video_key_samples, video_sample_times,
     write_spherical_mp4, write_spherical_mp4_file, LensStreams,
 };
-pub use orientation::{
-    box_gravity_quats, butter2_lowpass, filtfilt2, frame_orientations, orientation,
-    rolling_rotations, Biquad, GravityQuats, Stabilization,
-};
+pub use orientation::Stabilization;
+use orientation::{frame_orientations, orientation, rolling_rotations};
 #[cfg(feature = "gpu")]
 pub use photo_gpu::{GpuPhoto, GpuStitcher};
 pub use preview::preview_rgb;
@@ -88,13 +83,12 @@ pub use recording::{frame_range, Recording, RecordingOptions, RecordingPart};
 #[cfg(feature = "seam-model")]
 pub use seam_model::SeamModel;
 pub use stitch::{
-    check_photo_layout, stitch_photo, stitch_photo_band, stitch_photo_band_with, video_maps, Image,
-    PhotoSeam, VideoMaps, FFMPEG_FILTER, MAX_VIDEO_WIDTH,
+    check_photo_layout, stitch_photo, stitch_photo_band, Image, PhotoSeam, MAX_VIDEO_WIDTH,
 };
+use trailer::{frame_times_us, lens_frame_times_us};
 pub use trailer::{
-    frame_times_us, lens_frame_times_us, parse_trailer, read_imu, read_imu_of_parts, read_preview,
-    read_trailer, trailer_length, uses_exposure_table, uses_recorded_frame_times, Attitude,
-    Exposure, GpsFix, Imu, Preview, Trailer, TAIL_LENGTH,
+    parse_trailer, read_preview, read_trailer, trailer_length, Attitude, Exposure, GpsFix, Imu,
+    Preview, Trailer, TAIL_LENGTH,
 };
 #[cfg(feature = "gpu")]
 pub use video::GpuVideo;
@@ -234,7 +228,7 @@ impl FullPhoto {
                 Err(error) => self.gpu = Err(reason(error)),
             }
         }
-        stitch_photo_band_with(source, &self.model, &self.seam, first_row, out)
+        stitch_photo_band(source, &self.model, &self.seam, first_row, out)
     }
 
     /// The name of the GPU, or the reason why the processor stitched (a part of) the photo.
@@ -474,7 +468,7 @@ impl Stitcher {
                 }
             }
         };
-        stitch_photo_band_with(source, &plan.0, &plan.1, first_row, out)
+        stitch_photo_band(source, &plan.0, &plan.1, first_row, out)
     }
 
     /// Stitches the full photo in bands of `band_rows` rows (at least 1) and gives each band to
@@ -521,28 +515,19 @@ impl Stitcher {
             .clone()
     }
 
-    /// Makes the per-frame stitcher for lens streams of `lens_size` x `lens_size` and an output of `width` pixels.
-    /// The default width is `2 * lens_size`. `lens_size` is the size of the streams in the file: if you scale them
-    /// before the stitch, also call [`FrameStitcher::with_scaled_lenses`]. See [`FrameStitcher`].
-    pub fn frame_stitcher(&self, lens_size: usize, width: Option<usize>) -> Result<FrameStitcher> {
-        if let Some(why) = &self.unsupported {
-            return Err(Error::Unsupported(why.clone()));
-        }
-        let model = LensModel::new(&self.trailer, lens_size, math::IDENTITY)?;
-        FrameStitcher::new(
-            &model,
-            lens_size,
-            width.unwrap_or(lens_size.saturating_mul(2)),
-        )
-    }
-
-    /// Makes the per-frame stitcher of [`Stitcher::frame_stitcher`] with `options`.
-    pub fn frame_stitcher_with(
+    /// Makes the per-frame stitcher for lens streams of `lens_size` x `lens_size`. `lens_size` is the size of the streams
+    /// in the file: if you scale them before the stitch, also set `scaled_lens_size` of the `options`.
+    pub fn frame_stitcher(
         &self,
         lens_size: usize,
         options: &FrameOptions,
     ) -> Result<FrameStitcher> {
-        let mut frames = self.frame_stitcher(lens_size, options.width)?;
+        if let Some(why) = &self.unsupported {
+            return Err(Error::Unsupported(why.clone()));
+        }
+        let model = LensModel::new(&self.trailer, lens_size, math::IDENTITY)?;
+        let width = options.width.unwrap_or(lens_size.saturating_mul(2));
+        let mut frames = FrameStitcher::new(&model, lens_size, width)?;
         if options.small_copy {
             frames = frames.with_small_copy_lenses();
         }
@@ -564,8 +549,8 @@ impl Stitcher {
     }
 
     /// Gives the rotation of each frame of a video, see [`frame_orientations`] and [`frame_times_us`].
-    /// `imu` is the full IMU stream from [`read_imu`].
-    pub fn frame_rotations(
+    /// `imu` is the full IMU stream from `read_imu`.
+    pub(crate) fn frame_rotations(
         &self,
         imu: &Imu,
         frame_count: usize,
@@ -581,8 +566,8 @@ impl Stitcher {
 
     /// Gives the rotations of each frame of a video with the rows of the rolling shutter, see
     /// [`rolling_rotations`] and [`lens_frame_times_us`]. `rolling` false, or a file without a rolling shutter
-    /// time, gives one rotation for all rows. `imu` is the full IMU stream from [`read_imu`].
-    pub fn frame_motions(
+    /// time, gives one rotation for all rows. `imu` is the full IMU stream from `read_imu`.
+    pub(crate) fn frame_motions(
         &self,
         imu: &Imu,
         frame_count: usize,
@@ -610,18 +595,6 @@ impl Stitcher {
             .zip(rows)
             .map(|(centre, rows)| FrameRotation { centre, rows })
             .collect())
-    }
-
-    /// Makes the remap planes for lens streams of `lens_width` x `lens_height`. See [`video_maps`].
-    /// The default width is `2 * lens_width`.
-    pub fn video_maps(
-        &self,
-        lens_width: usize,
-        lens_height: usize,
-        width: Option<usize>,
-    ) -> Result<VideoMaps> {
-        let width = width.unwrap_or(lens_width.saturating_mul(2));
-        video_maps(&self.model(lens_width)?, width, lens_width, lens_height)
     }
 }
 
@@ -741,7 +714,7 @@ mod gpu_slot_tests {
             Ok(name) => name,
             Err(reason) => {
                 let why = format!("no GPU that is not a processor ({reason})");
-                photo_gpu::common::skipped("INSTA360_EXPECT_REAL_GPU", why);
+                tests::common::skipped("INSTA360_EXPECT_REAL_GPU", why);
                 return;
             }
         };

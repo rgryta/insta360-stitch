@@ -19,7 +19,7 @@
 //!
 //! The chroma planes use the same shifts and limits with blocks of 8 x 8 pixels.
 //!
-//! With the feature `gpu`, [`Denoiser::with_settings`] does all steps on the GPU when there is one (see
+//! With the feature `gpu`, [`Denoiser::new`] does all steps on the GPU when there is one (see
 //! [`Denoiser::gpu`]). The result is the same to the byte. Without a GPU, or when the environment variable
 //! `INSTA360_STITCH_NO_GPU` is set, the processor does it.
 //!
@@ -85,7 +85,7 @@ impl DenoiseSettings {
     ///
     /// The knee is 1/64 of a value that is smaller by 0, 100 or 200 for the three groups of recordings below. A
     /// `PUREVIDEO` recording (the camera already filters it in time) uses the smallest knee. Studio averages
-    /// [`RADIUS`] frames on each side for all recordings (its export log shows this also for `PUREVIDEO`).
+    /// 3 frames on each side for all recordings (its export log shows this also for `PUREVIDEO`).
     pub fn studio(
         sub_media_type: Option<SubMediaType>,
         long_side: usize,
@@ -675,7 +675,7 @@ impl Stack<'_> {
 
 /// The denoise of a video: push the frames in order, and take the filtered frames in the same order.
 ///
-/// The filtered frame n is ready when the frame n + [`RADIUS`] has been pushed, and the last frames are ready after
+/// The filtered frame n is ready when the frame n + 3 has been pushed, and the last frames are ready after
 /// [`Denoiser::finish`]. The frames are planar YUV 4:2:0 (`width x height` of Y, then U, then V).
 pub struct Denoiser {
     width: usize,
@@ -695,79 +695,25 @@ pub struct Denoiser {
 }
 
 impl Denoiser {
-    /// A denoise for frames of `width` x `height` pixels. `strength` multiplies the knee and the limit; 1 is the
-    /// setting of the library.
-    pub fn new(width: usize, height: usize, strength: f32) -> Result<Denoiser> {
-        Denoiser::with_strength(width, height, strength, None)
-    }
-
-    /// A denoise for frames of `width` x `height` pixels with `settings` (default: the setting of the library) and
-    /// the knee and the limit multiplied by `strength`.
-    pub fn with_strength(
+    /// A denoise for frames of `width` x `height` pixels. `strength` multiplies the knee and the limit of the `settings`
+    /// (default: the setting of the library); 1 does not change them. With the feature `gpu`, it runs on the GPU when
+    /// there is one, `mode` is not [`GpuMode::Off`] and the environment variable `INSTA360_STITCH_NO_GPU` is not set (see
+    /// [`Denoiser::gpu`]). The result is the same to the byte.
+    ///
+    /// `ten_bits`: the frames have 10 bits for each sample: yuv420p10le (each sample is two bytes, the low byte first),
+    /// full range. The settings are in levels of 8 bits, as for the other frames.
+    pub fn new(
         width: usize,
         height: usize,
         strength: f32,
         settings: Option<DenoiseSettings>,
-    ) -> Result<Denoiser> {
-        Denoiser::with_gpu(width, height, strength, settings, GpuMode::Auto)
-    }
-
-    /// As [`Denoiser::with_strength`], with the use of the GPU (see [`GpuMode`]).
-    pub fn with_gpu(
-        width: usize,
-        height: usize,
-        strength: f32,
-        settings: Option<DenoiseSettings>,
-        gpu: GpuMode,
-    ) -> Result<Denoiser> {
-        Denoiser::with_bits(width, height, strength, settings, gpu, false)
-    }
-
-    /// As [`Denoiser::with_gpu`], for frames with 10 bits for each sample: yuv420p10le (each sample is two bytes, the
-    /// low byte first), full range. The settings are in levels of 8 bits, as for the other frames.
-    pub fn with_ten_bits(
-        width: usize,
-        height: usize,
-        strength: f32,
-        settings: Option<DenoiseSettings>,
-        gpu: GpuMode,
-    ) -> Result<Denoiser> {
-        Denoiser::with_bits(width, height, strength, settings, gpu, true)
-    }
-
-    fn with_bits(
-        width: usize,
-        height: usize,
-        strength: f32,
-        settings: Option<DenoiseSettings>,
-        gpu: GpuMode,
+        mode: GpuMode,
         ten_bits: bool,
     ) -> Result<Denoiser> {
         if !(strength > 0.0 && strength <= 16.0) {
             return invalid("the strength of the denoise must be more than 0 and at most 16");
         }
         let settings = settings.unwrap_or_default().scaled(strength);
-        Denoiser::build(width, height, settings, gpu, ten_bits)
-    }
-
-    /// A denoise for frames of `width` x `height` pixels with `settings`. With the feature `gpu`, it runs on the GPU
-    /// when there is one and the environment variable `INSTA360_STITCH_NO_GPU` is not set (see [`Denoiser::gpu`]).
-    /// The result is the same to the byte.
-    pub fn with_settings(
-        width: usize,
-        height: usize,
-        settings: DenoiseSettings,
-    ) -> Result<Denoiser> {
-        Denoiser::build(width, height, settings, GpuMode::Auto, false)
-    }
-
-    fn build(
-        width: usize,
-        height: usize,
-        settings: DenoiseSettings,
-        mode: GpuMode,
-        ten_bits: bool,
-    ) -> Result<Denoiser> {
         if width < 4 * BLOCK
             || height < 4 * BLOCK
             || !width.is_multiple_of(2)
@@ -1058,7 +1004,10 @@ mod tests {
     }
 
     fn run(frames: &[Vec<u8>], strength: f32) -> Vec<Vec<u8>> {
-        run_with(Denoiser::new(W, H, strength).unwrap(), frames)
+        run_with(
+            Denoiser::new(W, H, strength, None, GpuMode::Auto, false).unwrap(),
+            frames,
+        )
     }
 
     fn run_with(mut denoiser: Denoiser, frames: &[Vec<u8>]) -> Vec<Vec<u8>> {
@@ -1115,8 +1064,16 @@ mod tests {
 
     #[test]
     fn a_frame_that_is_too_large_is_refused() {
-        assert!(Denoiser::new(1 << 33, 1 << 33, 1.0).is_err());
-        assert!(Denoiser::new(crate::MAX_VIDEO_WIDTH + 2, 64, 1.0).is_err());
+        assert!(Denoiser::new(1 << 33, 1 << 33, 1.0, None, GpuMode::Auto, false).is_err());
+        assert!(Denoiser::new(
+            crate::MAX_VIDEO_WIDTH + 2,
+            64,
+            1.0,
+            None,
+            GpuMode::Auto,
+            false
+        )
+        .is_err());
     }
 
     #[test]
@@ -1231,10 +1188,10 @@ mod tests {
             })
             .collect();
         let eight = run_with(
-            Denoiser::with_gpu(W, H, 1.0, None, GpuMode::Off).unwrap(),
+            Denoiser::new(W, H, 1.0, None, GpuMode::Off, false).unwrap(),
             &eight,
         );
-        let denoiser = Denoiser::with_ten_bits(W, H, 1.0, None, GpuMode::Off).unwrap();
+        let denoiser = Denoiser::new(W, H, 1.0, None, GpuMode::Off, true).unwrap();
         assert_eq!(denoiser.frame_bytes(), W * H * 3);
         let ten: Vec<Vec<u16>> = run_with(denoiser, &ten)
             .iter()
@@ -1351,8 +1308,9 @@ mod tests {
             .collect();
         let studio = DenoiseSettings::studio(None, 5760, false, 30.0, Some(1600)).scaled(3.0);
         for settings in [DenoiseSettings::default(), studio] {
-            let on_processor =
-                || Denoiser::build(WIDTH, HEIGHT, settings, GpuMode::Off, ten_bits).unwrap();
+            let on_processor = || {
+                Denoiser::new(WIDTH, HEIGHT, 1.0, Some(settings), GpuMode::Off, ten_bits).unwrap()
+            };
             let cpu = on_processor();
             let mut on_gpu = on_processor();
             // A GPU whose setup fails (for example a shader that does not compile) fails the test.
@@ -1379,7 +1337,7 @@ mod tests {
 
     #[test]
     fn the_denoiser_gives_the_gpu_or_the_reason_for_the_processor() {
-        let denoiser = Denoiser::new(64, 64, 1.0).unwrap();
+        let denoiser = Denoiser::new(64, 64, 1.0, None, GpuMode::Auto, false).unwrap();
         eprintln!(
             "GPU {:?}, reason {:?}",
             denoiser.gpu(),
@@ -1390,10 +1348,10 @@ mod tests {
 
     #[test]
     fn the_denoiser_with_the_gpu_off_uses_the_processor() {
-        let denoiser = Denoiser::with_gpu(64, 64, 1.0, None, GpuMode::Off).unwrap();
+        let denoiser = Denoiser::new(64, 64, 1.0, None, GpuMode::Off, false).unwrap();
         assert!(denoiser.gpu().is_none());
         assert_eq!(denoiser.gpu_reason(), Some(crate::GPU_OFF));
-        assert!(Denoiser::with_gpu(64, 64, 0.0, None, GpuMode::Off).is_err());
+        assert!(Denoiser::new(64, 64, 0.0, None, GpuMode::Off, false).is_err());
     }
 
     #[test]
@@ -1450,16 +1408,12 @@ mod tests {
         // full weight, and the filter still works.
         let settings = DenoiseSettings::studio(None, 7680, true, 30.0, Some(5000)).scaled(16.0);
         assert!(settings.knee > 255.0);
-        assert!(Denoiser::with_settings(W, H, settings).is_ok());
-        assert!(Denoiser::with_settings(
-            W,
-            H,
-            DenoiseSettings {
-                knee: f32::INFINITY,
-                limit: 4
-            }
-        )
-        .is_err());
+        assert!(Denoiser::new(W, H, 1.0, Some(settings), GpuMode::Auto, false).is_ok());
+        let settings = DenoiseSettings {
+            knee: f32::INFINITY,
+            limit: 4,
+        };
+        assert!(Denoiser::new(W, H, 1.0, Some(settings), GpuMode::Auto, false).is_err());
     }
 
     #[test]
@@ -1509,7 +1463,10 @@ mod tests {
         let frames: Vec<Vec<u8>> = (0..5).map(|_| frame_of(&clean, 6.0, &mut rng)).collect();
         let with = |limit| {
             let settings = DenoiseSettings { knee: KNEE, limit };
-            run_with(Denoiser::with_settings(W, H, settings).unwrap(), &frames)
+            run_with(
+                Denoiser::new(W, H, 1.0, Some(settings), GpuMode::Auto, false).unwrap(),
+                &frames,
+            )
         };
         assert_eq!(with(i32::MAX), with(510));
     }
@@ -1517,9 +1474,9 @@ mod tests {
     #[test]
     fn the_strength_is_checked_also_with_other_settings() {
         let settings = Some(DenoiseSettings::default());
-        assert!(Denoiser::with_strength(W, H, 1.0, settings).is_ok());
+        assert!(Denoiser::new(W, H, 1.0, settings, GpuMode::Auto, false).is_ok());
         for strength in [0.0, -1.0, f32::NAN, 17.0, 1e30] {
-            assert!(Denoiser::with_strength(W, H, strength, settings).is_err());
+            assert!(Denoiser::new(W, H, strength, settings, GpuMode::Auto, false).is_err());
         }
     }
 
@@ -1527,7 +1484,7 @@ mod tests {
     fn a_limit_below_1_is_an_error_and_a_small_strength_is_not() {
         let with = |limit, strength| {
             let settings = DenoiseSettings { knee: KNEE, limit };
-            Denoiser::with_gpu(W, H, strength, Some(settings), GpuMode::Off)
+            Denoiser::new(W, H, strength, Some(settings), GpuMode::Off, false)
         };
         for limit in [0, -1, -4, i32::MIN] {
             for strength in [0.1, 1.0, 16.0] {
@@ -1540,10 +1497,10 @@ mod tests {
 
     #[test]
     fn the_constructor_refuses_a_wrong_size_or_strength() {
-        assert!(Denoiser::new(30, 96, 1.0).is_err());
-        assert!(Denoiser::new(128, 95, 1.0).is_err());
-        assert!(Denoiser::new(128, 96, 0.0).is_err());
-        let mut denoiser = Denoiser::new(128, 96, 1.0).unwrap();
+        assert!(Denoiser::new(30, 96, 1.0, None, GpuMode::Auto, false).is_err());
+        assert!(Denoiser::new(128, 95, 1.0, None, GpuMode::Auto, false).is_err());
+        assert!(Denoiser::new(128, 96, 0.0, None, GpuMode::Auto, false).is_err());
+        let mut denoiser = Denoiser::new(128, 96, 1.0, None, GpuMode::Auto, false).unwrap();
         assert!(denoiser.push(&[0u8; 10], &mut Vec::new()).is_err());
     }
 
@@ -1561,8 +1518,7 @@ mod tests {
                     frame
                 })
                 .collect();
-            let settings = DenoiseSettings::default();
-            let denoiser = Denoiser::build(W, H, settings, GpuMode::Off, S::BYTES == 2).unwrap();
+            let denoiser = Denoiser::new(W, H, 1.0, None, GpuMode::Off, S::BYTES == 2).unwrap();
             let out = &run_with(denoiser, &frames)[4];
             let noise = (W * H..W * H * 3 / 2).map(|i| (S::get(out, i) - S::GREY) * S::STEP);
             (noise.map(|v| v * v).sum::<f32>() / (W * H / 2) as f32).sqrt()
@@ -1575,7 +1531,7 @@ mod tests {
     fn a_sample_of_more_than_ten_bits_does_not_stop_the_filter() {
         let mut frames = vec![[144, 1].repeat(W * H * 3 / 2); 9];
         frames[4][W * H + 100..][..2].fill(255);
-        let denoiser = Denoiser::with_ten_bits(W, H, 1.0, None, GpuMode::Off).unwrap();
+        let denoiser = Denoiser::new(W, H, 1.0, None, GpuMode::Off, true).unwrap();
         assert_eq!(run_with(denoiser, &frames).len(), 9);
     }
 }

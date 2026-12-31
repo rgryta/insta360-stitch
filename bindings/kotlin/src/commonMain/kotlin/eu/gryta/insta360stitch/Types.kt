@@ -108,18 +108,3 @@ expect class PreviewImage(width: Int, height: Int, rgb: ByteArray) {
     val height: Int
     val rgb: ByteArray
 }
-
-/**
- * The remap planes for ffmpeg. The output is [width] x [height].
- * [x0], [y0], [x1] and [y1] are little-endian `u16` planes (`gray16le`); the value 65535 is outside that lens.
- * [mask] is the blend weight of lens 0 (`gray`). `equals` compares the arrays by identity.
- */
-expect class VideoMaps(width: Int, height: Int, x0: ByteArray, y0: ByteArray, x1: ByteArray, y1: ByteArray, mask: ByteArray) {
-    val width: Int
-    val height: Int
-    val x0: ByteArray
-    val y0: ByteArray
-    val x1: ByteArray
-    val y1: ByteArray
-    val mask: ByteArray
-}

@@ -54,6 +54,3 @@ actual fun viewDirections(yaw: Double, pitch: Double, fov: Double, aspect: Doubl
 
 actual fun cameraUtcOffsetMinutes(localTime: String, utcUnixSeconds: Long): Int? =
     Native.cameraUtcOffsetMinutes(localTime, utcUnixSeconds).takeIf { it != Int.MIN_VALUE }
-
-@JvmField
-actual val FFMPEG_FILTER: String = Native.ffmpegFilter()

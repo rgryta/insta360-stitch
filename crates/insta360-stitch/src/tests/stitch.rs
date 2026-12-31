@@ -1,8 +1,10 @@
-mod common;
-
-use common::*;
-use insta360_stitch::math::{apply, qrotate, transpose, Vec3, IDENTITY};
-use insta360_stitch::*;
+use super::common::*;
+use crate::clock::wall_clock_seconds;
+use crate::lens::{blend_weight, output_direction};
+use crate::math::{apply, qrotate, transpose, Vec3, IDENTITY};
+use crate::orientation::{box_gravity_quats, butter2_lowpass, filtfilt2, GravityQuats};
+use crate::trailer::read_imu;
+use crate::*;
 use std::io::Cursor;
 
 fn degrees_between(a: &Vec3, b: &Vec3) -> f64 {
@@ -357,11 +359,12 @@ fn a_band_matches_the_whole_image_stitch() {
     // A band in the middle gives the same rows as the full stitch.
     let row_len = width * 3;
     let mut band = vec![0u8; 7 * row_len];
-    stitch_photo_band(&source, &model, 10, &mut band).unwrap();
+    let seam = PhotoSeam::new(&source, &model).unwrap();
+    stitch_photo_band(&source, &model, &seam, 10, &mut band).unwrap();
     assert_eq!(band, whole[10 * row_len..17 * row_len]);
     // A band that goes past the last row is an error.
     assert!(matches!(
-        stitch_photo_band(&source, &model, 30, &mut band),
+        stitch_photo_band(&source, &model, &seam, 30, &mut band),
         Err(Error::InvalidArgument(_))
     ));
     // A buffer of the wrong size is a caller error. An empty image is not a photo.
@@ -561,7 +564,7 @@ fn a_full_photo_tells_the_gpu_or_the_reason_and_its_bands_are_the_same() {
         .photo_bands(&image, 100, |first, band| {
             assert_eq!(first * width * 3, banded.len());
             banded.extend_from_slice(band);
-            Ok::<(), insta360_stitch::Error>(())
+            Ok::<(), crate::Error>(())
         })
         .unwrap();
     assert!(banded == whole);
@@ -683,42 +686,6 @@ fn zero_gravity_falls_back_instead_of_turning_the_image() {
 }
 
 #[test]
-fn video_maps_mark_pixels_outside_each_lens() {
-    let bytes = trailer(&[
-        record(0x300, &imu_samples(2, 1000, [0, 0, -1024], 1_000_000)),
-        metadata(&[field_bytes(5, OFFSET.as_bytes())]),
-    ]);
-    let t = parse_trailer(&bytes).unwrap();
-    // Lens streams of 64x64, output twice as wide as one lens.
-    let model = LensModel::new(&t, 64, orientation(&t).unwrap()).unwrap();
-    let maps = video_maps(&model, 128, 64, 64).unwrap();
-    assert_eq!((maps.width, maps.height), (128, 64));
-    for plane in [&maps.x[0], &maps.y[0], &maps.x[1], &maps.y[1]] {
-        assert_eq!(plane.len(), 128 * 64);
-        assert!(plane.iter().all(|&v| v < 64 || v == 65535));
-    }
-    // Each pixel comes from at least one lens, and both lenses cover part of the sphere.
-    for i in 0..128 * 64 {
-        assert!(maps.x[0][i] != 65535 || maps.x[1][i] != 65535, "pixel {i}");
-    }
-    assert!(maps.mask.contains(&255) && maps.mask.contains(&0));
-    // A lens stream that is not square, or that the u16 maps cannot hold, is unsupported.
-    // A wrong output width is a caller error: yuv420p needs an even height.
-    for (lens_width, lens_height) in [(0, 64), (65536, 65536), (64, 70_000), (64, 32)] {
-        assert!(matches!(
-            video_maps(&model, 128, lens_width, lens_height),
-            Err(Error::Unsupported(_))
-        ));
-    }
-    for width in [0, 126, 127, MAX_VIDEO_WIDTH + 4] {
-        assert!(matches!(
-            video_maps(&model, width, 64, 64),
-            Err(Error::InvalidArgument(_))
-        ));
-    }
-}
-
-#[test]
 fn refuses_a_trailer_with_too_many_records() {
     // 300 empty records, then the metadata: a real trailer has fewer than 20 records.
     let mut records: Vec<Vec<u8>> = (0..300).map(|_| record(0x7, &[])).collect();
@@ -795,18 +762,12 @@ fn the_stitcher_checks_all_arguments_before_it_allocates() {
         Err(Error::InvalidArgument(_))
     ));
     let model = stitcher.model(height).unwrap();
+    let seam = PhotoSeam::new(&source, &model).unwrap();
     let mut row = vec![0; width * 3];
     assert!(matches!(
-        stitch_photo_band(&source, &model, usize::MAX, &mut row),
+        stitch_photo_band(&source, &model, &seam, usize::MAX, &mut row),
         Err(Error::InvalidArgument(_))
     ));
-    // The video maps are two times as wide as one lens stream by default.
-    let maps = stitcher.video_maps(64, 64, None).unwrap();
-    assert_eq!((maps.width, maps.height), (128, 64));
-    let x0 = maps.x[0].clone();
-    let (planes, _) = maps.into_le_bytes();
-    assert_eq!(planes[0].len(), 128 * 64 * 2);
-    assert_eq!(planes[0][..2], x0[0].to_le_bytes());
 }
 
 /// Values of the model of the first calibration (files without v6), which agreed with Insta360 Studio exports.
@@ -860,7 +821,6 @@ const GUARD_SAMPLES: [LensSample; 3] = [
 #[test]
 fn the_lens_model_keeps_the_values_that_agree_with_studio() {
     // A change of the lens polynomial, the lens centers, the field of view or the seam blend changes these values.
-    let mut maps = RowMaps::new(128);
     let cases = [(0, &LENS_SAMPLES[..]), (5, &GUARD_SAMPLES[..])];
     for (offset_state, &(y, x, want, weight)) in cases
         .iter()
@@ -872,8 +832,8 @@ fn the_lens_model_keeps_the_values_that_agree_with_studio() {
         ]);
         let model =
             LensModel::new(&parse_trailer(&trailer(&[meta])).unwrap(), 64, IDENTITY).unwrap();
-        model.row(y, 128, 64, &mut maps);
-        let got = [maps.u[0][x], maps.v[0][x], maps.u[1][x], maps.v[1][x]];
+        let ([(u0, v0), (u1, v1)], alpha) = model.pixel(&output_direction(x, y, 128, 64));
+        let got = [u0, v0, u1, v1];
         for (g, w) in got.iter().zip(want) {
             assert!(
                 (w.is_nan() && g.is_nan()) || (g - w).abs() < 0.01,
@@ -881,9 +841,8 @@ fn the_lens_model_keeps_the_values_that_agree_with_studio() {
             );
         }
         assert!(
-            (maps.weight0[x] - weight).abs() < 1e-4,
-            "row {y}, column {x}: weight {}",
-            maps.weight0[x]
+            (alpha - weight).abs() < 1e-4,
+            "row {y}, column {x}: weight {alpha}"
         );
     }
 }
@@ -920,7 +879,7 @@ fn video_crop() -> Vec<u8> {
 #[test]
 fn reads_the_v6_calibration_and_uses_the_first_calibration_without_it() {
     let t = v6_trailer(OFFSET_V6);
-    let v6 = t.offset_v6.expect("v6 calibration");
+    let v6 = t.mei_calibration.expect("v6 calibration");
     assert_eq!(
         (v6[0][0], v6[0][3], v6[1][3], v6[1][24]),
         (2.0, 2702.45, 8069.1, 10752.0)
@@ -929,7 +888,7 @@ fn reads_the_v6_calibration_and_uses_the_first_calibration_without_it() {
     assert_eq!(t.lens_angles(0), [0.664, 0.009, 89.927]);
     assert_eq!(t.lens_angles(1), [-1.126, 0.323, 90.198]);
     let v1 = parse_trailer(&trailer(&[metadata(&[field_bytes(5, OFFSET.as_bytes())])])).unwrap();
-    assert_eq!(v1.offset_v6, None);
+    assert_eq!(v1.mei_calibration, None);
     assert_eq!(v1.lens_angles(0), [0.717, 0.092, 89.898]);
     assert_eq!(v1.lens_angles(1), [-1.108, 0.204, 90.231]);
     // A different version, a missing value or an xi that can divide by zero is not v6.
@@ -939,7 +898,7 @@ fn reads_the_v6_calibration_and_uses_the_first_calibration_without_it() {
         OFFSET_V6.replacen("2_2.000000_", "2_0.400000_", 1),
         OFFSET_V6.replacen("_4263.350_", "_0_", 1),
     ] {
-        assert_eq!(v6_trailer(&bad).offset_v6, None, "{bad}");
+        assert_eq!(v6_trailer(&bad).mei_calibration, None, "{bad}");
     }
 }
 
@@ -1312,7 +1271,7 @@ fn accepts_only_the_cameras_and_guards_that_agree_with_studio() {
     // All X4 files have the v6 calibration, thus we could not compare the first calibration with Studio.
     for state in [0, 4, 5] {
         let mut old = camera_trailer("Insta360 X4", 71, state);
-        old.offset_v6 = None;
+        old.mei_calibration = None;
         assert_eq!(
             reason(old).as_deref(),
             Some("no v6 lens calibration (necessary for the Insta360 X4, X4 Air and X6)"),
@@ -1484,7 +1443,7 @@ fn the_motion_of_the_one_x_and_one_x2_gets_the_units_and_axes_of_the_x5() {
         assert_eq!(exposures[1].timestamp_us, 7_034_000.0);
         assert_eq!(exposures[1].duration_s, 0.002);
         assert_eq!(t.exposures_lens1, t.exposures);
-        let full = read_imu(&mut Cursor::new(&bytes), &t).unwrap();
+        let full = read_imu(&mut [(Cursor::new(&bytes), &t)]).unwrap();
         for imu in [t.imu.as_ref().unwrap(), &full] {
             assert_eq!(imu.ts, [7_000_000.0, 7_004_000.0]);
             for (k, raw) in imu.raw[..6].iter().enumerate() {

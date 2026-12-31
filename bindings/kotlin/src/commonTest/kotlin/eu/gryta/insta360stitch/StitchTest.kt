@@ -132,27 +132,11 @@ class StitchTest {
             assertFailsWith<IllegalArgumentException> { file.stitchPhoto(pattern, 64, 32, -3) }
             assertFailsWith<IllegalArgumentException> { file.stitchPhotoBand(pattern, 64, 32, 3, -1, 7) }
             assertFailsWith<IllegalArgumentException> { file.stitchPhotoBand(pattern, 64, 32, 3, 0, Int.MAX_VALUE) }
-            assertFailsWith<IllegalArgumentException> { file.videoMaps(-64, 64) }
-            assertFailsWith<IllegalArgumentException> { file.videoMaps(64, 64, -128) }
         }
     }
 
     @Test
-    fun makesVideoMapsTwiceAsWideAsOneLens() = runTest {
-        Insta360File.open(tempFile("IMG_1.insp", SYNTHETIC_X5)).use { file ->
-            val maps = file.videoMaps(64, 64)
-            assertEquals(listOf(128, 64, 128 * 64, 128 * 64 * 2), listOf(maps.width, maps.height, maps.mask.size, maps.x0.size))
-            val narrow = file.videoMaps(64, 64, 64)
-            assertEquals(listOf(64, 32), listOf(narrow.width, narrow.height))
-            for (width in listOf(126, 127)) {
-                assertFailsWith<IllegalArgumentException> { file.videoMaps(64, 64, width) }
-            }
-        }
-    }
-
-    @Test
-    fun exposesTheFilterAndTheCameraClock() {
-        assertTrue("maskedmerge" in FFMPEG_FILTER)
+    fun exposesTheCameraClock() {
         assertEquals(480, cameraUtcOffsetMinutes("20260821105307", 1_787_280_787))
         assertNull(cameraUtcOffsetMinutes("20260821050207", 1_787_280_787))
     }

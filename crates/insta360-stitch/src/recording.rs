@@ -12,8 +12,8 @@ use crate::mp4::{
 };
 use crate::orientation::Stabilization;
 use crate::trailer::{
-    frame_times_us, read_imu_of_parts, read_trailer, uses_exposure_table,
-    uses_recorded_frame_times, GpsFix, Imu, Trailer,
+    frame_times_us, read_imu, read_trailer, uses_exposure_table, uses_recorded_frame_times, GpsFix,
+    Imu, Trailer,
 };
 use crate::video::FrameRotation;
 use crate::{band_offset, Stitcher};
@@ -335,11 +335,11 @@ impl Recording {
         // trailer for its orientation.
         let imu = match (mode, rolling) {
             // The Bullet Time view needs the level of each frame.
-            _ if view => read_imu_of_parts(&mut files)?,
+            _ if view => read_imu(&mut files)?,
             (Stabilization::Off, false) if !cut_bullet_time => Imu::default(),
             // Without IMU data, the video has no stabilization (`stabilize` adds a note), no rolling shutter correction
             // and no Bullet Time cut. A read error stays an error.
-            _ => imu_or_empty(read_imu_of_parts(&mut files))?,
+            _ => imu_or_empty(read_imu(&mut files))?,
         };
         let (mode, rotations) = stabilize(mode, &mut notes, |mode| {
             stitcher.frame_motions(&imu, camera_frames, fps, mode, rolling)

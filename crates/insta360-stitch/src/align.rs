@@ -446,34 +446,21 @@ mod tests {
             render(&m, size, scene),
             render(&m, size, |d| 1.4 * scene(&apply(&turn, d))),
         ];
-        let images: Vec<crate::Image> = data
-            .iter()
-            .map(|d| crate::Image {
-                width: 2 * size,
-                height: size,
-                channels: 3,
-                data: d,
-            })
-            .collect();
+        let merge = |data: &[Vec<u8>], width, lens| {
+            let exposures = data.iter().map(|d| Cow::Borrowed(&d[..])).collect();
+            crate::hdr::merge_bracket(exposures, width, size, lens)
+        };
         let fnv = |data: &[u8]| {
             data.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
                 (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
             })
         };
-        let merged = crate::hdr::merge_bracket(&images, Some(&m)).unwrap().data;
-        let unaligned = crate::hdr::merge_bracket(&images, None).unwrap().data;
+        let merged = merge(&data, 2 * size, Some(&m)).unwrap().data;
+        let unaligned = merge(&data, 2 * size, None).unwrap().data;
         assert_ne!(merged, unaligned, "the alignment did not change the merge");
         assert_eq!(fnv(&merged), 17829044696261474598);
         // With a lens model, the exposures must have the photo layout (two lens crops side by side).
-        let wide = vec![0u8; (2 * size + 8) * size * 3];
-        let wide: Vec<crate::Image> = (0..3)
-            .map(|_| crate::Image {
-                width: 2 * size + 8,
-                height: size,
-                channels: 3,
-                data: &wide,
-            })
-            .collect();
-        assert!(crate::hdr::merge_bracket(&wide, Some(&m)).is_err());
+        let wide = vec![vec![0u8; (2 * size + 8) * size * 3]; 3];
+        assert!(merge(&wide, 2 * size + 8, Some(&m)).is_err());
     }
 }

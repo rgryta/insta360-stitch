@@ -52,11 +52,3 @@ expect fun viewDirections(yaw: Double, pitch: Double, fov: Double, aspect: Doubl
  * time in UTC. It gives null if the difference is not a real time zone. In that condition, the camera clock is wrong.
  */
 expect fun cameraUtcOffsetMinutes(localTime: String, utcUnixSeconds: Long): Int?
-
-/**
- * The ffmpeg `-filter_complex` for [Insta360File.videoMaps]. Input 0 is the .insv file.
- * Inputs 1 to 4 are x0, y0, x1 and y1 (`gray16le`). Input 5 is the mask (`gray`).
- * The X3, the ONE X2 and the ONE X write one file for each lens. Give the `_00_` file as input 0 and the `_10_` file as
- * input 6, and replace `[0:v:0]` with `[6:v:0]` and then `[0:v:1]` with `[0:v:0]`.
- */
-expect val FFMPEG_FILTER: String

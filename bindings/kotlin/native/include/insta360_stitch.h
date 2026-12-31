@@ -36,17 +36,6 @@ typedef struct I360Buffer {
     uint32_t height;
 } I360Buffer;
 
-/* The remap planes: x0, y0, x1 and y1 are little-endian uint16 planes, mask is the blend weight of lens 0. */
-typedef struct I360VideoMaps {
-    uint32_t width;
-    uint32_t height;
-    I360Buffer x0;
-    I360Buffer y0;
-    I360Buffer x1;
-    I360Buffer y1;
-    I360Buffer mask;
-} I360VideoMaps;
-
 /* A file of a recording. frame_count is -1 for that of the header of the file. second_lens is NULL, or the file with lens 1 when each lens has its own file. */
 typedef struct I360RecordingPart {
     const char *path;
@@ -115,9 +104,6 @@ int32_t i360_stitch_into(const I360File *file, const uint8_t *raw, size_t raw_le
 /* Merges the count photos of an HDR bracket (RGB) and stitches the result. */
 int32_t i360_stitch_bracket(const I360File *file, const uint8_t *const *raws, const size_t *raw_lens, int32_t count,
                             int32_t width, int32_t height, I360Buffer *out, char **error);
-/* width -1 is the default width (2 * lens_width). */
-int32_t i360_video_maps(const I360File *file, int32_t lens_width, int32_t lens_height, int32_t width,
-                        I360VideoMaps *out, char **error);
 /* Groups the files of camera folders by their names. For each file of a group, it writes 4 values to out, which has space
  * for 4 * count values: the number of the group, then the places in paths of the file, of its second lens and of its small
  * copy (-1 for none). It writes the number of values to *len. */
@@ -133,8 +119,6 @@ int32_t i360_view_directions(double yaw, double pitch, double fov, double aspect
 int32_t i360_lens_streams(const char *path, const char *second_lens, double *out, char **error);
 int32_t i360_add_spherical_metadata(const char *input, const char *output, char **error);
 bool i360_camera_utc_offset_minutes(const char *local_time, int64_t utc_unix_seconds, int32_t *minutes);
-/* Do not free this string. */
-const char *i360_ffmpeg_filter(void);
 
 /* The filter for the purple fringes of a video (planar YUV 4:2:0). After a failure, *out is NULL. */
 int32_t i360_defringer_new(int32_t width, int32_t height, bool ten_bits, I360Defringer **out, char **error);
@@ -195,6 +179,5 @@ int32_t i360_video_seek(const I360Video *video, int32_t n, char **error);
 
 void i360_string_free(char *value);
 void i360_buffer_free(I360Buffer buffer);
-void i360_video_maps_free(I360VideoMaps maps);
 
 #endif

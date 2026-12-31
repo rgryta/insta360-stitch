@@ -47,33 +47,6 @@ pub struct Merged {
     pub reference: usize,
 }
 
-/// Merges the exposures of one HDR bracket (decoded dual-fisheye RGB images of the same size) into one image.
-/// Brackets of 3 exposures and of 4 or more exposures are supported. `lens`: the lens model of the reference
-/// exposure, for lens crops of the image height. With it, the other exposures are first turned onto the reference.
-pub fn merge_bracket(exposures: &[Image], lens: Option<&LensModel>) -> Result<Merged> {
-    let (w, h) = exposures.first().map_or((0, 0), |e| (e.width, e.height));
-    if exposures
-        .iter()
-        .any(|e| e.channels != 3 || e.width != w || e.height != h)
-    {
-        return invalid("the exposures of an HDR bracket must be RGB images of the same size");
-    }
-    let pixels = exposures.iter().map(|e| Cow::Borrowed(e.data)).collect();
-    merge(pixels, w, h, lens)
-}
-
-/// As [`merge_bracket`], for exposures that the caller does not use again (RGB, `width` x `height`): the merge works in
-/// their memory. For `n` exposures it needs the memory of 1 more image, and not of `n - 1`.
-pub fn merge_bracket_owned(
-    exposures: Vec<Vec<u8>>,
-    width: usize,
-    height: usize,
-    lens: Option<&LensModel>,
-) -> Result<Merged> {
-    let pixels = exposures.into_iter().map(Cow::Owned).collect();
-    merge(pixels, width, height, lens)
-}
-
 impl crate::Stitcher {
     /// Merges the exposures of an HDR bracket and stitches the result, see [`merge_bracket`]. The stitcher is that of the
     /// first photo of the bracket: as Insta360 Studio, the panorama has the level of that photo. Each exposure is the
@@ -90,7 +63,7 @@ impl crate::Stitcher {
         let lens = LensModel::new(&self.trailer, height, crate::math::IDENTITY)?;
         let merged = {
             let _slot = crate::PhotoSlot::take();
-            merge(exposures, width, height, Some(&lens))?
+            merge_bracket(exposures, width, height, Some(&lens))?
         };
         let source = Image {
             width,
@@ -102,7 +75,12 @@ impl crate::Stitcher {
     }
 }
 
-fn merge(
+/// Merges the exposures of one HDR bracket into one image. Each exposure is the decoded dual-fisheye RGB image of one
+/// photo (`w` x `h`). Brackets of 3 exposures and of 4 or more exposures are supported. `lens`: the lens model of the
+/// reference exposure, for lens crops of the image height. With it, the other exposures are first turned onto the
+/// reference. The merge works in the memory of the owned images: `n` of them need the memory of 1 more image, and not of
+/// `n - 1`.
+pub fn merge_bracket(
     mut exposures: Vec<Cow<[u8]>>,
     w: usize,
     h: usize,
@@ -704,6 +682,14 @@ fn fuse(mut first: Vec<u8>, rest: &[&[u8]], w: usize, h: usize, many: bool) -> V
 mod tests {
     use super::*;
 
+    fn borrowed(exposures: &[Vec<u8>]) -> Vec<Cow<'_, [u8]>> {
+        exposures.iter().map(|e| Cow::Borrowed(&e[..])).collect()
+    }
+
+    fn owned(exposures: Vec<Vec<u8>>) -> Vec<Cow<'static, [u8]>> {
+        exposures.into_iter().map(Cow::Owned).collect()
+    }
+
     fn ramp_image(w: usize, h: usize, gain: f32) -> Vec<u8> {
         (0..w * h)
             .flat_map(|i| {
@@ -753,16 +739,9 @@ mod tests {
                 .enumerate()
                 .map(|(k, &g)| bracket_image(w, h, g, k))
                 .collect();
-            let images: Vec<Image> = data
-                .iter()
-                .map(|d| Image {
-                    width: w,
-                    height: h,
-                    channels: 3,
-                    data: d,
-                })
-                .collect();
-            got.push(fnv(&merge_bracket(&images, None).unwrap().data));
+            got.push(fnv(&merge_bracket(borrowed(&data), w, h, None)
+                .unwrap()
+                .data));
         }
         assert_eq!(
             got,
@@ -783,25 +762,16 @@ mod tests {
                 .zip(&gains)
                 .map(|(k, &g)| bracket_image(w, h, g, k))
                 .collect();
-            let images: Vec<Image> = data
-                .iter()
-                .map(|data| Image {
-                    width: w,
-                    height: h,
-                    channels: 3,
-                    data,
-                })
-                .collect();
-            let copied = merge_bracket(&images, None).unwrap();
+            let copied = merge_bracket(borrowed(&data), w, h, None).unwrap();
             let darkest = data[1].as_ptr();
-            let owned = merge_bracket_owned(data, w, h, None).unwrap();
-            assert!(owned.data == copied.data);
-            assert_eq!(owned.reference, copied.reference);
-            assert_eq!(owned.data.as_ptr(), darkest, "a copy of the exposure");
+            let merged = merge_bracket(owned(data), w, h, None).unwrap();
+            assert!(merged.data == copied.data);
+            assert_eq!(merged.reference, copied.reference);
+            assert_eq!(merged.data.as_ptr(), darkest, "a copy of the exposure");
         }
         let short = vec![vec![0u8; w * h * 3], vec![0; w * h * 3], vec![0; 9]];
-        assert!(merge_bracket_owned(short, w, h, None).is_err());
-        assert!(merge_bracket_owned(Vec::new(), w, h, None).is_err());
+        assert!(merge_bracket(owned(short), w, h, None).is_err());
+        assert!(merge_bracket(Vec::new(), w, h, None).is_err());
     }
 
     #[test]
@@ -845,13 +815,7 @@ mod tests {
     #[test]
     fn sizes_that_are_too_large_are_an_error() {
         for (width, height) in [(1 << 62, 8), (0, 1 << 63)] {
-            let im = Image {
-                width,
-                height,
-                channels: 3,
-                data: &[],
-            };
-            assert!(merge_bracket(&[im; 3], None).is_err());
+            assert!(merge_bracket(owned(vec![Vec::new(); 3]), width, height, None).is_err());
             assert!(crate::check_photo_layout(width, height).is_err());
         }
     }
@@ -864,7 +828,7 @@ mod tests {
         let (w, h) = (128, 64);
         let photos: Vec<Vec<u8>> = [1.0, 0.5, 1.6].map(|g| bracket_image(w, h, g, 1)).into();
         let lens = LensModel::new(&stitcher.trailer, h, crate::math::IDENTITY).unwrap();
-        let merged = merge_bracket_owned(photos.clone(), w, h, Some(&lens)).unwrap();
+        let merged = merge_bracket(owned(photos.clone()), w, h, Some(&lens)).unwrap();
         let image = Image {
             width: w,
             height: h,
@@ -888,15 +852,8 @@ mod tests {
 
     #[test]
     fn a_bracket_of_two_exposures_is_not_supported() {
-        let a = vec![0u8; 16 * 8 * 3];
-        let im = Image {
-            width: 16,
-            height: 8,
-            channels: 3,
-            data: &a,
-        };
         assert!(matches!(
-            merge_bracket(&[im, im], None),
+            merge_bracket(owned(vec![vec![0; 16 * 8 * 3]; 2]), 16, 8, None),
             Err(crate::Error::Unsupported(_))
         ));
     }
@@ -906,16 +863,7 @@ mod tests {
         let (w, h) = (64, 32);
         for gains in [vec![0.5f32, 1.0, 1.6], vec![1.6, 0.25, 0.5, 1.0, 1.2]] {
             let data: Vec<Vec<u8>> = gains.iter().map(|&g| ramp_image(w, h, g)).collect();
-            let images: Vec<Image> = data
-                .iter()
-                .map(|d| Image {
-                    width: w,
-                    height: h,
-                    channels: 3,
-                    data: d,
-                })
-                .collect();
-            let merged = merge_bracket(&images, None).unwrap();
+            let merged = merge_bracket(borrowed(&data), w, h, None).unwrap();
             let mut sorted: Vec<usize> = (0..gains.len()).collect();
             sorted.sort_by(|&a, &b| gains[a].total_cmp(&gains[b]));
             let middle = if gains.len() == 3 { 1 } else { gains.len() / 2 };

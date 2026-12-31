@@ -35,7 +35,7 @@ impl LiveView {
         let rotations = rotations.into();
         rotations.iter().try_for_each(check_rotation)?;
         Ok(LiveView {
-            frames: stitcher.frame_stitcher_with(lens_size, &options)?,
+            frames: stitcher.frame_stitcher(lens_size, &options)?,
             rotations,
             // A small copy has the full lens pictures.
             band: match small_copy {
@@ -266,7 +266,7 @@ mod tests {
                 small_copy,
                 ..Default::default()
             };
-            let frames = stitcher.frame_stitcher_with(832, &options).unwrap();
+            let frames = stitcher.frame_stitcher(832, &options).unwrap();
             for (n, rotation) in rotations.iter().enumerate() {
                 let want = frames.view_points(rotation, &[d]).into_flattened();
                 assert_eq!(view.points(n, &d).unwrap(), want);

@@ -1,8 +1,7 @@
-mod common;
-
-use common::*;
-use insta360_stitch::math::{Mat3, IDENTITY};
-use insta360_stitch::*;
+use super::common::*;
+use crate::math::{Mat3, IDENTITY};
+use crate::trailer::{read_imu, uses_exposure_table, uses_recorded_frame_times};
+use crate::*;
 
 /// A smooth test pattern: the bilinear sampling then shows the geometry, not the aliasing of noise.
 fn smooth(x: f64, y: f64, phase: f64) -> u8 {
@@ -41,6 +40,14 @@ fn stitcher() -> Stitcher {
         ]))
         .unwrap(),
     )
+}
+
+/// The options of a frame stitcher with an output of `width` pixels.
+fn wide(width: Option<usize>) -> FrameOptions {
+    FrameOptions {
+        width,
+        ..Default::default()
+    }
 }
 
 fn frame_matches_photo(size: usize) {
@@ -84,15 +91,24 @@ fn frame_matches_photo(size: usize) {
         .expect("a model with the Studio blend");
     let frame_rotation = FrameRotation::fixed(rotation);
     frames
-        .stitch_yuv420_flow(
+        .stitch_yuv420(
             &frame_rotation,
             Some(&FrameFlow::mean(&[&flow])),
+            None,
             &src,
             &mut out,
         )
         .unwrap();
     let mut plain = vec![0u8; frames.output_frame_bytes()];
-    frames.stitch_yuv420(&rotation, &src, &mut plain).unwrap();
+    frames
+        .stitch_yuv420(
+            &FrameRotation::fixed(rotation),
+            None,
+            None,
+            &src,
+            &mut plain,
+        )
+        .unwrap();
     let (w, h) = (2 * size, size);
     let photo_model = model(rotation);
     let phi0: Vec<f64> = (0..w * h)
@@ -145,7 +161,9 @@ fn a_frame_is_the_same_as_the_photo_stitch_with_the_same_rotation() {
 }
 
 fn colour_follows_luma(size: usize) {
-    let frames = stitcher().frame_stitcher(size, None).unwrap();
+    let frames = stitcher()
+        .frame_stitcher(size, &FrameOptions::default())
+        .unwrap();
     let rotation = math::rotate_matrix(12.0, -25.0, 40.0);
     // Lens 0 and lens 1 of luma, Cb and Cr: each plane has a different pattern.
     let stitch = |[y0, y1, b0, b1, r0, r1]: [f64; 6]| {
@@ -159,7 +177,9 @@ fn colour_follows_luma(size: usize) {
         ]
         .concat();
         let mut out = vec![0u8; frames.output_frame_bytes()];
-        frames.stitch_yuv420(&rotation, &src, &mut out).unwrap();
+        frames
+            .stitch_yuv420(&FrameRotation::fixed(rotation), None, None, &src, &mut out)
+            .unwrap();
         out
     };
     let colour = stitch([0.0, 1.3, 0.0, 1.3, 2.1, 0.6]);
@@ -227,11 +247,13 @@ fn lens_streams_at_half_the_size_give_the_same_picture_as_the_full_streams() {
         let stitcher = Stitcher::new(parse_trailer(&trailer(&[imu, metadata(&fields)])).unwrap());
         let stitch = |frames: &FrameStitcher, src: &[u8]| {
             let mut out = vec![0u8; frames.output_frame_bytes()];
-            frames.stitch_yuv420(&IDENTITY, src, &mut out).unwrap();
+            frames
+                .stitch_yuv420(&FrameRotation::fixed(IDENTITY), None, None, src, &mut out)
+                .unwrap();
             out.truncate(size * half);
             out
         };
-        let full = stitcher.frame_stitcher(size, Some(size)).unwrap();
+        let full = stitcher.frame_stitcher(size, &wide(Some(size))).unwrap();
         let want = stitch(&full, &src);
         full.frame_flow(&src).unwrap().unwrap();
         let scaled = full.with_scaled_lenses(half).unwrap();
@@ -255,7 +277,7 @@ fn the_frame_stitcher_refuses_wrong_arguments() {
     let stitcher = stitcher();
     for (lens, width) in [(63, None), (64, Some(130)), (64, Some(MAX_VIDEO_WIDTH + 4))] {
         assert!(
-            stitcher.frame_stitcher(lens, width).is_err(),
+            stitcher.frame_stitcher(lens, &wide(width)).is_err(),
             "{lens} {width:?}"
         );
     }
@@ -265,16 +287,24 @@ fn the_frame_stitcher_refuses_wrong_arguments() {
         FrameStitcher::new(&levelled, 64, 128),
         Err(Error::InvalidArgument(_))
     ));
-    let frames = stitcher.frame_stitcher(64, None).unwrap();
+    let frames = stitcher
+        .frame_stitcher(64, &FrameOptions::default())
+        .unwrap();
     let mut out = vec![0u8; frames.output_frame_bytes()];
     let src = vec![0u8; frames.input_frame_bytes()];
     assert!(matches!(
-        frames.stitch_yuv420(&IDENTITY, &src[1..], &mut out),
+        frames.stitch_yuv420(
+            &FrameRotation::fixed(IDENTITY),
+            None,
+            None,
+            &src[1..],
+            &mut out
+        ),
         Err(Error::InvalidArgument(_))
     ));
     let nan: Mat3 = [[f64::NAN; 3]; 3];
     assert!(matches!(
-        frames.stitch_yuv420(&nan, &src, &mut out),
+        frames.stitch_yuv420(&FrameRotation::fixed(nan), None, None, &src, &mut out),
         Err(Error::InvalidArgument(_))
     ));
 }
@@ -760,7 +790,7 @@ fn the_full_imu_reader_reads_past_two_minutes_and_averages_to_250_hz() {
     ]);
     let t = parse_trailer(&bytes).unwrap();
     assert!(t.imu.as_ref().unwrap().len() < 125_000);
-    let full = read_imu(&mut std::io::Cursor::new(&bytes), &t).unwrap();
+    let full = read_imu(&mut [(std::io::Cursor::new(&bytes), &t)]).unwrap();
     // 1 kHz averaged in groups of 4.
     assert_eq!(full.len(), 50_000);
     assert_eq!(full.ts[0], 1_000_000.0 + 3000.0);
@@ -791,7 +821,7 @@ fn the_averaged_imu_stream_gives_the_rotations_of_the_sensor_rate_stream() {
     let mut t = parse_trailer(&bytes).unwrap();
     t.acc_range = 8.0;
     t.gyro_range = 2000.0;
-    let averaged = read_imu(&mut std::io::Cursor::new(&bytes), &t).unwrap();
+    let averaged = read_imu(&mut [(std::io::Cursor::new(&bytes), &t)]).unwrap();
     assert_eq!(averaged.len(), raw.len() / 4);
     let rotations = |imu| frame_orientations(&t, imu, &frame_times(), Stabilization::Lock).unwrap();
     for (frame, (a, b)) in rotations(&averaged).iter().zip(rotations(&raw)).enumerate() {
@@ -831,7 +861,7 @@ fn one_wrong_time_in_the_motion_data_does_not_change_the_level() {
     let rotations = |wrong| {
         let bytes = file(wrong);
         let t = parse_trailer(&bytes).unwrap();
-        let full = read_imu(&mut std::io::Cursor::new(&bytes), &t).unwrap();
+        let full = read_imu(&mut [(std::io::Cursor::new(&bytes), &t)]).unwrap();
         let mut all = frame_orientations(&t, &full, &times, Stabilization::Lock).unwrap();
         let part = t.imu.as_ref().unwrap();
         all.extend(frame_orientations(&t, part, &times, Stabilization::Lock).unwrap());
@@ -891,10 +921,10 @@ fn the_full_imu_reader_removes_the_still_bias_at_the_sensor_rate() {
             field_varint(24, 1_000_000),
         ]),
     ]);
-    let full = read_imu(
-        &mut std::io::Cursor::new(&bytes),
+    let full = read_imu(&mut [(
+        std::io::Cursor::new(&bytes),
         &parse_trailer(&bytes).unwrap(),
-    )
+    )])
     .unwrap();
     assert!(full.gyro_bias_removed);
     let z: Vec<u16> = full.raw.chunks(6).map(|s| s[5]).collect();
@@ -913,10 +943,10 @@ fn the_full_imu_reader_removes_the_still_bias_at_the_sensor_rate() {
             field_varint(24, 1_000_000),
         ]),
     ]);
-    let full = read_imu(
-        &mut std::io::Cursor::new(&bytes),
+    let full = read_imu(&mut [(
+        std::io::Cursor::new(&bytes),
         &parse_trailer(&bytes).unwrap(),
-    )
+    )])
     .unwrap();
     // The stream does not get an unusable sample (as Insta360): its group has the mean of the other 3 samples.
     // With the sample, the x mean of its group would be 3/4 of 32768: a turn of 500 degrees/s for 4 ms.
@@ -947,10 +977,10 @@ fn the_full_imu_reader_averages_without_a_rounding_bias() {
             field_varint(24, 1_000_000),
         ]),
     ]);
-    let full = read_imu(
-        &mut std::io::Cursor::new(&bytes),
+    let full = read_imu(&mut [(
+        std::io::Cursor::new(&bytes),
         &parse_trailer(&bytes).unwrap(),
-    )
+    )])
     .unwrap();
     let mean = |k: usize| {
         full.raw
@@ -1153,7 +1183,7 @@ fn the_camera_data_of_two_parts_is_that_of_one_recording() {
     let (a, b) = (part(0..11_003, 0..175, 0), part(6501..20_000, 90..400, 100));
     let mut joined = parse_trailer(&a).unwrap();
     let next = parse_trailer(&b).unwrap();
-    let imu = read_imu_of_parts(&mut [
+    let imu = read_imu(&mut [
         (std::io::Cursor::new(&a), &joined),
         (std::io::Cursor::new(&b), &next),
     ])
@@ -1165,7 +1195,7 @@ fn the_camera_data_of_two_parts_is_that_of_one_recording() {
     assert_eq!(joined.first_frame_us, want.first_frame_us);
     assert_eq!(joined.trim_ms, [3000, 2000]);
     // The bias of the still camera also continues: the second part does not start its search again.
-    let want = read_imu(&mut std::io::Cursor::new(&whole), &want).unwrap();
+    let want = read_imu(&mut [(std::io::Cursor::new(&whole), &want)]).unwrap();
     assert_eq!(imu.ts, want.ts);
     assert_eq!(imu.raw, want.raw);
 }
@@ -1601,7 +1631,7 @@ fn a_recording_refuses_wrong_arguments() {
     let refused = |parts: &mut [_], fps: f64, options: RecordingOptions| match Recording::open(
         parts, fps, &options,
     ) {
-        Err(insta360_stitch::Error::InvalidArgument(reason)) => reason,
+        Err(crate::Error::InvalidArgument(reason)) => reason,
         Err(other) => panic!("{other}"),
         Ok(_) => panic!("no error"),
     };
@@ -1705,7 +1735,9 @@ const VIDEO: usize = 6;
 /// A stitcher with the Studio blend, `count` frames with a moving texture, and a rotation for each of them.
 fn moving_video(ten_bits: bool, count: usize) -> (FrameStitcher, Vec<Vec<u8>>, Vec<FrameRotation>) {
     let size = 256;
-    let frames = stitcher().frame_stitcher(size, None).unwrap();
+    let frames = stitcher()
+        .frame_stitcher(size, &FrameOptions::default())
+        .unwrap();
     let frames = match ten_bits {
         true => frames.with_ten_bits(),
         false => frames,
@@ -1728,7 +1760,7 @@ fn moving_video(ten_bits: bool, count: usize) -> (FrameStitcher, Vec<Vec<u8>>, V
         }
     });
     let pictures = pictures.collect();
-    let turn = |n: usize| insta360_stitch::math::axis_rotation('z', 2.0 * n as f64);
+    let turn = |n: usize| crate::math::axis_rotation('z', 2.0 * n as f64);
     let rotations = (0..count).map(|n| FrameRotation::fixed(turn(n))).collect();
     (frames, pictures, rotations)
 }
@@ -1759,13 +1791,13 @@ fn expected(
         let near: Vec<&FrameFlow> = flows[near].iter().collect();
         let flow = seam_flow.then(|| FrameFlow::mean(&near));
         let fusion = color_fusion.then(|| {
-            let fusion = frames.frame_fusion_after(&pictures[n], &mut history);
+            let fusion = frames.frame_fusion(&pictures[n], &mut history);
             fusion.unwrap()
         });
         let mut out = vec![0; frames.output_frame_bytes()];
         let (rotation, picture) = (&rotations[n], &pictures[n]);
         frames
-            .stitch_yuv420_full(rotation, flow.as_ref(), fusion.as_ref(), picture, &mut out)
+            .stitch_yuv420(rotation, flow.as_ref(), fusion.as_ref(), picture, &mut out)
             .unwrap();
         out
     };
@@ -2012,10 +2044,7 @@ fn the_frames_of_the_bindings_are_those_of_the_library() {
     };
     let mut all = Vec::new();
     for (options, size) in [(FrameOptions::default(), 64), (other, 32)] {
-        let frames = recording
-            .stitcher
-            .frame_stitcher_with(64, &options)
-            .unwrap();
+        let frames = recording.stitcher.frame_stitcher(64, &options).unwrap();
         let mut video = VideoStitcher::new(frames, recording.rotations.clone(), &on_processor());
         let pictures: Vec<_> = (0..3)
             .map(|n| binding_frame(size, n, options.ten_bits))
@@ -2047,7 +2076,7 @@ fn the_frame_options_give_the_stitcher_of_the_single_functions() {
         )
     };
     let stitcher = stitcher();
-    let with = |options: &FrameOptions| stitcher.frame_stitcher_with(256, options).map(sizes);
+    let with = |options: &FrameOptions| stitcher.frame_stitcher(256, options).map(sizes);
     assert_eq!(
         with(&FrameOptions::default()).unwrap(),
         (512, 256 * 256 * 3, 512 * 256 * 3 / 2)

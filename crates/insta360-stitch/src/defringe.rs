@@ -374,8 +374,9 @@ impl Drop for Defringer {
 }
 
 impl Defringer {
-    /// A filter for frames of `width` x `height` pixels (even numbers) with 8 bits for each sample.
-    pub fn new(width: usize, height: usize) -> Result<Defringer> {
+    /// A filter for frames of `width` x `height` pixels (even numbers). A sample has 8 bits, or with
+    /// `ten_bits` 10 bits in two bytes, the low byte first (yuv420p10le).
+    pub fn new(width: usize, height: usize, ten_bits: bool) -> Result<Defringer> {
         if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
             return invalid(format!(
                 "the fringe filter needs an even frame size, not {width} x {height}"
@@ -388,16 +389,10 @@ impl Defringer {
         Ok(Defringer {
             width,
             height,
-            ten_bits: false,
+            ten_bits,
             weights: weights.iter().map(|b| f32::from_le_bytes(*b)).collect(),
             switch: Switch::default(),
         })
-    }
-
-    /// For frames with 10 bits for each sample: yuv420p10le (each sample is two bytes, the low byte first).
-    pub fn with_ten_bits(mut self) -> Defringer {
-        self.ten_bits = true;
-        self
     }
 
     /// The number of bytes of a frame.
@@ -493,7 +488,7 @@ mod tests {
     use super::*;
 
     fn weights() -> Vec<f32> {
-        Defringer::new(64, 32).unwrap().weights.clone()
+        Defringer::new(64, 32, false).unwrap().weights.clone()
     }
 
     /// `f(plane, x, y)` for each value.
@@ -624,8 +619,8 @@ mod tests {
                 );
             }
         }
-        check::<EightBits>(Defringer::new(3840, 1920).unwrap());
-        check::<TenBits>(Defringer::new(3840, 1920).unwrap().with_ten_bits());
+        check::<EightBits>(Defringer::new(3840, 1920, false).unwrap());
+        check::<TenBits>(Defringer::new(3840, 1920, true).unwrap());
     }
 
     #[test]
@@ -642,16 +637,16 @@ mod tests {
             // V has its own change: it goes up.
             assert!((v + 3.0..v + 15.0).contains(&new_v), "{w}: {v} -> {new_v}");
         }
-        check::<EightBits>(Defringer::new(1920, 960).unwrap(), 1);
-        check::<EightBits>(Defringer::new(3840, 1920).unwrap(), 2);
-        check::<TenBits>(Defringer::new(3840, 1920).unwrap().with_ten_bits(), 2);
+        check::<EightBits>(Defringer::new(1920, 960, false).unwrap(), 1);
+        check::<EightBits>(Defringer::new(3840, 1920, false).unwrap(), 2);
+        check::<TenBits>(Defringer::new(3840, 1920, true).unwrap(), 2);
         // 3 pixels of the frame for one pixel of the network, and a size that is not a multiple of it.
-        check::<EightBits>(Defringer::new(5764, 2882).unwrap(), 3);
+        check::<EightBits>(Defringer::new(5764, 2882, false).unwrap(), 3);
     }
 
     #[test]
     fn a_frame_without_fringes_does_not_change() {
-        let mut filter = Defringer::new(640, 320).unwrap();
+        let mut filter = Defringer::new(640, 320, false).unwrap();
         // Grey rows, with a wide blue area at the right.
         let mut frame: Vec<u8> = (0..640 * 320).map(|i| (i / 640 / 2) as u8 + 20).collect();
         frame.extend((0..320 * 160).map(|i| if i % 320 > 200 { 170 } else { 128 }));
@@ -676,14 +671,17 @@ mod tests {
 
     #[test]
     fn a_wrong_size_gives_an_error() {
-        assert!(Defringer::new(0, 0).is_err());
-        assert!(Defringer::new(641, 320).is_err());
-        assert!(Defringer::new(usize::MAX - 1, 320).is_err());
-        assert!(Defringer::new(640, 320)
+        assert!(Defringer::new(0, 0, false).is_err());
+        assert!(Defringer::new(641, 320, false).is_err());
+        assert!(Defringer::new(usize::MAX - 1, 320, false).is_err());
+        assert!(Defringer::new(640, 320, false)
             .unwrap()
             .apply(&mut [0; 9])
             .is_err());
         // The smallest frame.
-        Defringer::new(2, 2).unwrap().apply(&mut [0; 6]).unwrap();
+        Defringer::new(2, 2, false)
+            .unwrap()
+            .apply(&mut [0; 6])
+            .unwrap();
     }
 }

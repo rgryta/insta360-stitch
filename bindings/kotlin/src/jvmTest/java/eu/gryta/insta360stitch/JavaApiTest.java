@@ -28,9 +28,6 @@ class JavaApiTest {
             assertArrayEquals(whole, file.stitchPhotoAsync(pattern, 64, 32, 3, executor).get());
             executor.shutdown();
             assertEquals(7 * 64 * 3, file.stitchPhotoBand(pattern, 64, 32, 3, 10, 7).length);
-            VideoMaps maps = file.videoMaps(64, 64);
-            assertEquals(128, maps.width());
-            assertEquals(64, file.videoMaps(64, 64, 64).width());
             assertEquals(2, file.preview().width());
         }
     }
@@ -217,12 +214,10 @@ class JavaApiTest {
 
     @Test
     void moduleFunctionsAndRecords() {
-        assertTrue(Insta360Stitch.FFMPEG_FILTER.contains("maskedmerge"));
         assertEquals(480, Insta360Stitch.cameraUtcOffsetMinutes("20260821105307", 1_787_280_787L));
         assertNull(Insta360Stitch.cameraUtcOffsetMinutes("20260821050207", 1_787_280_787L));
         assertTrue(Size.class.isRecord());
         assertTrue(PreviewImage.class.isRecord());
-        assertTrue(VideoMaps.class.isRecord());
     }
 
     @Test

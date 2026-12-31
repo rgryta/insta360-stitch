@@ -59,7 +59,7 @@ pub(crate) fn for_test<G>(gpu: Result<G, Fail>) -> Option<G> {
         Ok(gpu) => Some(gpu),
         Err(Fail::Unavailable(reason)) => {
             let why = format!("no GPU ({reason})");
-            crate::photo_gpu::common::skipped("INSTA360_EXPECT_GPU", why);
+            crate::tests::common::skipped("INSTA360_EXPECT_GPU", why);
             None
         }
         Err(fail) => panic!("{fail}"),

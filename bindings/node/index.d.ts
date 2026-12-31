@@ -31,18 +31,6 @@ export interface PreviewImage {
   /** The image data as packed RGB. */
   rgb: Buffer
 }
-/** The remap planes for ffmpeg. The output is `width` x `height`. */
-export interface VideoMaps {
-  width: number
-  height: number
-  /** Little-endian `u16` planes (`gray16le`). The value 65535 is outside that lens. */
-  x0: Buffer
-  y0: Buffer
-  x1: Buffer
-  y1: Buffer
-  /** The blend weight of lens 0 (`gray`). */
-  mask: Buffer
-}
 /** A file of a recording. The camera splits a long recording into more files. */
 export interface RecordingPart {
   /** The .insv or .lrv file. When each lens has its own file (X3, ONE X2, ONE X): the `_00_` file. */
@@ -214,13 +202,6 @@ export declare function viewDirections(yaw: number, pitch: number, fov: number, 
  */
 export declare function lensStreams(path: string, secondLens?: string | undefined | null): Promise<LensStreams>
 /**
- * The ffmpeg `-filter_complex` for `videoMaps`. Input 0 is the .insv file.
- * Inputs 1 to 4 are x0, y0, x1 and y1 (`gray16le`). Input 5 is the mask (`gray`).
- * The X3, the ONE X2 and the ONE X write one file for each lens. Give the `_00_` file as input 0 and the `_10_` file as
- * input 6, and replace `[0:v:0]` with `[6:v:0]` and then `[0:v:1]` with `[0:v:0]`.
- */
-export const FFMPEG_FILTER: string
-/**
  * Gives the UTC offset of the camera in minutes, from the camera clock and the same time in UTC.
  * It gives null if the difference is not a real time zone. In that condition, the camera clock is wrong.
  */
@@ -331,13 +312,6 @@ export declare class Insta360File {
    * Do not change or transfer the buffers until the promise is done: the merge reads them without a copy.
    */
   stitchBracket(raws: Array<Buffer>, width: number, height: number): Promise<Buffer>
-  /**
-   * Makes the remap planes for a .insv file with lens streams of `lensWidth` x `lensHeight`.
-   * The output is `width` x `width / 2`. The default width is `2 * lensWidth`, which keeps the resolution of the lenses.
-   * `width` must be a multiple of 4 and at most 16384.
-   * Give the planes to ffmpeg with `FFMPEG_FILTER`. At a width of 7680, the planes use approximately 265 MB.
-   */
-  videoMaps(lensWidth: number, lensHeight: number, width?: number | undefined | null): Promise<VideoMaps>
 }
 /**
  * The block denoise of a stitched video. Push the frames in order and take the filtered frames in the same order.

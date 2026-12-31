@@ -3,7 +3,7 @@
 //! The difference between the two is the time zone of the camera.
 
 /// Gives the seconds since the Unix epoch for `YYYYMMDDhhmmss` digits in UTC.
-pub fn wall_clock_seconds(digits: &str) -> Option<i64> {
+pub(crate) fn wall_clock_seconds(digits: &str) -> Option<i64> {
     if digits.len() != 14 || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }

@@ -48,16 +48,6 @@ actual data class LensStreams actual constructor(
 
 actual data class PreviewImage actual constructor(actual val width: Int, actual val height: Int, actual val rgb: ByteArray)
 
-actual data class VideoMaps actual constructor(
-    actual val width: Int,
-    actual val height: Int,
-    actual val x0: ByteArray,
-    actual val y0: ByteArray,
-    actual val x1: ByteArray,
-    actual val y1: ByteArray,
-    actual val mask: ByteArray,
-)
-
 /** Takes a string that the C API allocated, and frees it. */
 @OptIn(ExperimentalForeignApi::class)
 internal fun CPointer<ByteVar>?.takeString(): String? = this?.let {

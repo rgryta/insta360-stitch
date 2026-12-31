@@ -2,7 +2,6 @@ package eu.gryta.insta360stitch
 
 import cnames.structs.I360File
 import eu.gryta.insta360stitch.cinterop.I360Buffer
-import eu.gryta.insta360stitch.cinterop.I360VideoMaps
 import eu.gryta.insta360stitch.cinterop.I360_OK
 import eu.gryta.insta360stitch.cinterop.i360_buffer_free
 import eu.gryta.insta360stitch.cinterop.i360_camera
@@ -26,8 +25,6 @@ import eu.gryta.insta360stitch.cinterop.i360_recording_mode
 import eu.gryta.insta360stitch.cinterop.i360_stitch_bracket
 import eu.gryta.insta360stitch.cinterop.i360_stitch_into
 import eu.gryta.insta360stitch.cinterop.i360_unsupported_reason
-import eu.gryta.insta360stitch.cinterop.i360_video_maps
-import eu.gryta.insta360stitch.cinterop.i360_video_maps_free
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.CPointerVar
@@ -214,29 +211,6 @@ actual class Insta360File private constructor(file: CPointer<I360File>) : AutoCl
                 pins.forEach { it.unpin() }
             }
         }
-
-    @Throws(Exception::class)
-    actual suspend fun videoMaps(lensWidth: Int, lensHeight: Int): VideoMaps = videoMaps(lensWidth, lensHeight, null)
-
-    @Throws(Exception::class)
-    actual suspend fun videoMaps(lensWidth: Int, lensHeight: Int, width: Int?): VideoMaps = withContext(Dispatchers.IO) {
-        // -1 is the default width in the bridge. A negative width from the caller is an error there.
-        require(width != -1) { "invalid argument: width must not be negative, it is -1" }
-        handle.use { file ->
-            checked { error ->
-                val out = alloc<I360VideoMaps>()
-                val status = i360_video_maps(file, lensWidth, lensHeight, width ?: -1, out.ptr, error)
-                status to if (status == 0) {
-                    VideoMaps(
-                        out.width.toInt(), out.height.toInt(),
-                        out.x0.bytes(), out.y0.bytes(), out.x1.bytes(), out.y1.bytes(), out.mask.bytes(),
-                    ).also { i360_video_maps_free(out.readValue()) }
-                } else {
-                    null
-                }
-            }!!
-        }
-    }
 
     @Throws(Exception::class)
     actual fun liveView(lensSize: Int): LiveView = handle.use { file ->

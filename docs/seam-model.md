@@ -7,7 +7,7 @@ default. You can also supply a network of your own as an ONNX file.
 
 - CLI: `insta360-stitch video --seam-model builtin in.insv out.mp4` for the network of this project, or
   `--seam-model model.onnx` for your own file (see [CLI](cli.md#seam-flow)).
-- Rust: the feature `seam-model`, `SeamModel::builtin`, `SeamModel::open` and `FrameStitcher::with_seam_model` (see
+- Rust: the feature `seam-model`, `SeamModel::builtin`, `SeamModel::open` and `FrameOptions::seam_model` (see
   [Library](library.md)).
 - Node.js, Python, Kotlin and Java: the option `seamModel` / `seam_model` of the video stitcher, with `builtin` or the
   path of your own file (see [Library](library.md#video)).
@@ -109,7 +109,7 @@ These are the steps of Insta360 Studio for a video, as far as we know them:
 ## Mix with the DIS flow
 
 A network can be weak on objects near the camera, and the DIS flow can be weak on objects farther away. The seam mix
-(`--seam-mix`, `FrameStitcher::with_seam_mix`) uses the two flows of each frame:
+(`--seam-mix`, `FrameOptions::seam_mix`) uses the two flows of each frame:
 
 - For each strip pixel and each direction, the library looks at the size of DIS u (the movement across the seam,
   without its sign).

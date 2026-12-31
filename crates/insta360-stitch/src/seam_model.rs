@@ -43,7 +43,7 @@ const MAX_VALUE: f32 = 1e6;
 
 /// A network for the seam flow of a video: the network of this project ([`SeamModel::builtin`]) or an ONNX file of the
 /// user ([`SeamModel::open`]). `docs/seam-model.md` has the contract of the file. Give it to
-/// [`crate::FrameStitcher::with_seam_model`]. A clone is cheap: it shares the network. Thus one file can serve several
+/// `seam_model` of [`crate::FrameOptions`]. A clone is cheap: it shares the network. Thus one file can serve several
 /// stitchers.
 #[derive(Clone)]
 pub struct SeamModel {

@@ -1,8 +1,8 @@
-//! This module stitches photos pixel by pixel. For videos, it makes remap planes for ffmpeg.
+//! This module stitches photos pixel by pixel.
 
 use crate::error::{invalid, unsupported, Result};
 use crate::fusion::{photo_fusion_maps, FusionMaps};
-use crate::lens::{blend_weight, column_angles, direction, row_angle, LensModel, RowMaps};
+use crate::lens::{blend_weight, column_angles, direction, row_angle, LensModel};
 use crate::math::apply;
 use crate::seamflow::{photo_scale, SeamFlow};
 
@@ -93,7 +93,7 @@ fn photo_fusion(source: &Image, model: &LensModel, flow: Option<&SeamFlow>) -> O
 }
 
 /// The colour fusion and the seam flow of one photo with one lens model (as Studio, one time for each photo).
-/// Make it one time, and give it to [`stitch_photo_band_with`] for each band of the photo.
+/// Make it one time, and give it to [`stitch_photo_band`] for each band of the photo.
 pub struct PhotoSeam {
     pub(crate) fusion: Option<FusionMaps>,
     pub(crate) flow: Option<SeamFlow>,
@@ -195,27 +195,9 @@ pub(crate) fn check_band(source: &Image, first_row: usize, out: &[u8]) -> Result
     Ok(())
 }
 
-/// Stitches the rows `first_row..first_row + n` of a raw photo into `out`.
+/// Stitches the rows `first_row..first_row + n` of a raw photo into `out`, with the seam of this photo and model.
 /// `out` must contain exactly n full rows, with the same width and channels as `source`.
-/// Each call calculates the [`PhotoSeam`] again. For many bands of one photo, use [`stitch_photo_band_with`].
 pub fn stitch_photo_band(
-    source: &Image,
-    model: &LensModel,
-    first_row: usize,
-    out: &mut [u8],
-) -> Result<()> {
-    check_band(source, first_row, out)?;
-    stitch_photo_band_with(
-        source,
-        model,
-        &PhotoSeam::new(source, model)?,
-        first_row,
-        out,
-    )
-}
-
-/// As [`stitch_photo_band`], with the seam of this photo and model.
-pub fn stitch_photo_band_with(
     source: &Image,
     model: &LensModel,
     seam: &PhotoSeam,
@@ -236,55 +218,12 @@ pub fn stitch_photo_band_with(
 /// Stitches a raw photo into a new buffer.
 pub fn stitch_photo(source: &Image, model: &LensModel) -> Result<Vec<u8>> {
     let mut out = vec![0; source.data.len()];
-    stitch_photo_band(source, model, 0, &mut out)?;
+    stitch_photo_band(source, model, &PhotoSeam::new(source, model)?, 0, &mut out)?;
     Ok(out)
 }
 
-/// The remap planes for ffmpeg, for all output rows or for one band of rows.
-/// The output is `width` pixels wide. The coordinates are nearest-neighbor pixels in the lens streams.
-/// The value 65535 shows a pixel outside that lens. `mask` is the blend weight of lens 0 (0-255).
-#[derive(Debug, Clone)]
-pub struct VideoMaps {
-    pub width: usize,
-    /// The number of rows in these maps.
-    pub height: usize,
-    pub x: [Vec<u16>; 2],
-    pub y: [Vec<u16>; 2],
-    pub mask: Vec<u8>,
-}
-
-impl VideoMaps {
-    /// Gives the x0, y0, x1 and y1 planes as little-endian bytes (`gray16le`, the format that ffmpeg reads), and
-    /// the mask. Each plane is released after its conversion: thus, the peak is approximately 1.25 times the maps,
-    /// not 2 times.
-    pub fn into_le_bytes(self) -> ([Vec<u8>; 4], Vec<u8>) {
-        let ([x0, x1], [y0, y1]) = (self.x, self.y);
-        let bytes =
-            |plane: Vec<u16>| -> Vec<u8> { plane.iter().flat_map(|v| v.to_le_bytes()).collect() };
-        ([bytes(x0), bytes(y0), bytes(x1), bytes(y1)], self.mask)
-    }
-}
-
-/// The largest output width of the video maps. At this width, the maps use approximately 1.2 GB.
+/// The largest output width of a video.
 pub const MAX_VIDEO_WIDTH: usize = 16384;
-
-/// The ffmpeg `-filter_complex` that applies [`VideoMaps`].
-/// Input 0 is the .insv file. Its first video stream is lens 1.
-/// The X3, the ONE X2 and the ONE X write one file for each lens. Give the `_00_` file (lens 0) as input 0 and the `_10_`
-/// file (lens 1) as input 6, and replace `[0:v:0]` with `[6:v:0]` and then `[0:v:1]` with `[0:v:0]`.
-/// Inputs 1 to 4 are the x0, y0, x1 and y1 planes (`gray16le`). Input 5 is the mask (`gray`).
-pub const FFMPEG_FILTER: &str = "[0:v:1]format=gbrp[l0];[0:v:0]format=gbrp[l1];[5]format=gbrp[m];\
-[l0][1][2]remap[f];[l1][3][4]remap[b];[b][f][m]maskedmerge,format=yuv420p[out]";
-
-fn check_video(width: usize, lens_width: usize, lens_height: usize) -> Result<()> {
-    // The lens model is for a square lens stream. The maps keep coordinates as u16, and 65535 marks a pixel outside the lens.
-    if lens_width == 0 || lens_width != lens_height || lens_width >= 65535 {
-        return unsupported(format!(
-            "unsupported lens stream size {lens_width}x{lens_height}"
-        ));
-    }
-    check_width(width)
-}
 
 /// yuv420p needs an even height, thus the width (two times the height) must be a multiple of 4.
 pub(crate) fn check_width(width: usize) -> Result<()> {
@@ -294,102 +233,4 @@ pub(crate) fn check_width(width: usize) -> Result<()> {
         ));
     }
     Ok(())
-}
-
-/// Calculates the rows `first_row..first_row + rows` of the remap planes.
-fn video_band(
-    model: &LensModel,
-    width: usize,
-    lens_width: usize,
-    lens_height: usize,
-    first_row: usize,
-    rows: usize,
-) -> VideoMaps {
-    let height = width / 2;
-    let mut x0 = vec![0u16; width * rows];
-    let mut y0 = vec![0u16; width * rows];
-    let mut x1 = vec![0u16; width * rows];
-    let mut y1 = vec![0u16; width * rows];
-    let mut mask = vec![0u8; width * rows];
-    let columns = column_angles(width);
-    let fill = |y: usize,
-                maps: &mut RowMaps,
-                x0: &mut [u16],
-                y0: &mut [u16],
-                x1: &mut [u16],
-                y1: &mut [u16],
-                mask: &mut [u8]| {
-        model.row_with(y, &columns, height, maps);
-        for x in 0..width {
-            let mut valid = [false; 2];
-            for (l, (xs, ys)) in [(&mut *x0, &mut *y0), (&mut *x1, &mut *y1)]
-                .into_iter()
-                .enumerate()
-            {
-                let (u, v) = (maps.u[l][x].round(), maps.v[l][x].round());
-                let ok = u >= 0.0 && u < lens_width as f32 && v >= 0.0 && v < lens_height as f32;
-                xs[x] = if ok { u as u16 } else { 65535 };
-                ys[x] = if ok { v as u16 } else { 65535 };
-                valid[l] = ok;
-            }
-            mask[x] = (255.0 * blend_weight(valid[0], valid[1], maps.weight0[x])).round() as u8;
-        }
-    };
-    #[cfg(feature = "parallel")]
-    x0.par_chunks_mut(width)
-        .zip(y0.par_chunks_mut(width))
-        .zip(x1.par_chunks_mut(width))
-        .zip(y1.par_chunks_mut(width))
-        .zip(mask.par_chunks_mut(width))
-        .enumerate()
-        .for_each_init(
-            || RowMaps::new(width),
-            |maps, (i, ((((x0, y0), x1), y1), mask))| {
-                fill(first_row + i, maps, x0, y0, x1, y1, mask)
-            },
-        );
-    #[cfg(not(feature = "parallel"))]
-    {
-        let mut maps = RowMaps::new(width);
-        for i in 0..rows {
-            let r = i * width..(i + 1) * width;
-            fill(
-                first_row + i,
-                &mut maps,
-                &mut x0[r.clone()],
-                &mut y0[r.clone()],
-                &mut x1[r.clone()],
-                &mut y1[r.clone()],
-                &mut mask[r],
-            );
-        }
-    }
-    VideoMaps {
-        width,
-        height: rows,
-        x: [x0, x1],
-        y: [y0, y1],
-        mask,
-    }
-}
-
-/// Makes the remap planes for an equirectangular output of `width` x `width / 2`.
-/// Each lens stream is `lens_width` x `lens_height`. Make `model` for a lens size of `lens_width`.
-/// A good output width is `2 * lens_width`: it keeps approximately the resolution of the lenses.
-/// The width must be a multiple of 4 and at most [`MAX_VIDEO_WIDTH`]. The lens stream must be square.
-pub fn video_maps(
-    model: &LensModel,
-    width: usize,
-    lens_width: usize,
-    lens_height: usize,
-) -> Result<VideoMaps> {
-    check_video(width, lens_width, lens_height)?;
-    Ok(video_band(
-        model,
-        width,
-        lens_width,
-        lens_height,
-        0,
-        width / 2,
-    ))
 }

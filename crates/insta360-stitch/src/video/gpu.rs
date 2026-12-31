@@ -1,5 +1,5 @@
 //! The video stitch on the GPU (feature `gpu`). The shader (video.wgsl) does the steps of
-//! [`FrameStitcher::stitch_yuv420_full`] for each frame: the grid of the lens positions, the colour gains of the grid
+//! [`FrameStitcher::stitch_yuv420`] for each frame: the grid of the lens positions, the colour gains of the grid
 //! points, the seam blend and the colour fusion. The result is not the same to the byte: approximately 0.04 % of the
 //! bytes are different by 1 (a different rounding).
 //!
@@ -88,7 +88,7 @@ impl GpuVideo {
 impl FrameStitcher {
     /// The video stitch on the fastest GPU, for [`FrameStitcher::stitch_yuv420_gpu`]. The error is
     /// [`crate::Error::Unsupported`] with the reason when there is no GPU for it (also when the environment variable
-    /// `INSTA360_STITCH_NO_GPU` is set): then use [`FrameStitcher::stitch_yuv420_full`].
+    /// `INSTA360_STITCH_NO_GPU` is set): then use [`FrameStitcher::stitch_yuv420`].
     pub fn gpu_video(&self) -> Result<GpuVideo> {
         if std::env::var_os("INSTA360_STITCH_NO_GPU").is_some() {
             return unsupported("INSTA360_STITCH_NO_GPU is set");
@@ -305,7 +305,7 @@ impl FrameStitcher {
         })
     }
 
-    /// As [`FrameStitcher::stitch_yuv420_full`], on the GPU (see [`FrameStitcher::gpu_video`]), one frame late: it
+    /// As [`FrameStitcher::stitch_yuv420`], on the GPU (see [`FrameStitcher::gpu_video`]), one frame late: it
     /// starts the stitch of `src` into `out`, and gives the output of the frame before (`None` at the first frame).
     /// After the last frame, [`FrameStitcher::finish_gpu`] gives the last output. A frame can have at most 64 row
     /// rotations for each lens. Use one `GpuVideo` for one video, from one thread at a time: a call gives the frame
@@ -479,7 +479,7 @@ mod tests {
     use crate::fusion::FusionMaps;
     use crate::gpu::for_test;
     use crate::math::{rotate_matrix, IDENTITY};
-    use crate::photo_gpu::common::{self, *};
+    use crate::tests::common::{self, *};
 
     #[test]
     fn the_gpu_stitch_is_near_the_stitch_on_the_processor() {
@@ -564,7 +564,7 @@ mod tests {
                 for (flow, fusion) in [(None, None), (flow.as_ref(), Some(&fusion))] {
                     let mut cpu = vec![0u8; frames.output_frame_bytes()];
                     frames
-                        .stitch_yuv420_full(&rotation, flow, fusion, &src, &mut cpu)
+                        .stitch_yuv420(&rotation, flow, fusion, &src, &mut cpu)
                         .unwrap();
                     // The output comes one call later: the first call gives nothing, `finish_gpu` gives the frame.
                     let none = frames

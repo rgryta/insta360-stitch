@@ -15,12 +15,11 @@ use insta360_stitch::math::IDENTITY;
 #[cfg(feature = "gpu")]
 use insta360_stitch::GpuStitcher;
 use insta360_stitch::{
-    band_offset, check_different_files, exif_segment, first_lens_of, gps_track,
-    merge_bracket_owned, next_part_of, panorama_xmp, preview_rgb, read_preview,
-    stitch_photo_band_with, trailer_length, write_spherical_mp4_file, Defringer, DenoiseSettings,
-    Denoiser, FrameOptions, GpuMode, Image, LensModel, PhotoSeam, RecordingOptions, SeamModel,
-    Stabilization, Stitcher, Trailer, VideoStitcher, VideoStitcherOptions, MAX_VIDEO_WIDTH,
-    TAIL_LENGTH,
+    band_offset, check_different_files, exif_segment, first_lens_of, gps_track, merge_bracket,
+    next_part_of, panorama_xmp, preview_rgb, read_preview, stitch_photo_band, trailer_length,
+    write_spherical_mp4_file, Defringer, DenoiseSettings, Denoiser, FrameOptions, GpuMode, Image,
+    LensModel, PhotoSeam, RecordingOptions, SeamModel, Stabilization, Stitcher, Trailer,
+    VideoStitcher, VideoStitcherOptions, MAX_VIDEO_WIDTH, TAIL_LENGTH,
 };
 use jpeg_encoder::{ColorType, Encoder, EncodingError};
 use rayon::prelude::*;
@@ -471,7 +470,7 @@ impl<'a> Rows<'a> {
             source.width,
             source.height,
             BAND_ROWS,
-            move |first, band| stitch_photo_band_with(&source, model, seam, first, band),
+            move |first, band| stitch_photo_band(&source, model, seam, first, band),
         )
     }
 
@@ -869,10 +868,13 @@ fn stitch_photo_file(
         if photos.iter().any(|photo| photo.dimensions() != size) {
             return Err("the photos of the bracket must have the same size".into());
         }
-        let photos = photos.into_iter().map(|photo| photo.into_raw()).collect();
+        let photos = photos
+            .into_iter()
+            .map(|photo| photo.into_raw().into())
+            .collect();
         // The photos of one bracket come from one camera: the calibration of the first photo serves for all.
         let lens = LensModel::new(&stitchers[0].trailer, size.1 as usize, IDENTITY)?;
-        let merged = merge_bracket_owned(photos, size.0 as usize, size.1 as usize, Some(&lens))?;
+        let merged = merge_bracket(photos, size.0 as usize, size.1 as usize, Some(&lens))?;
         let decoded = image::RgbImage::from_raw(size.0, size.1, merged.data)
             .ok_or("the merged photo has a wrong size")?;
         (stitchers.swap_remove(merged.reference), decoded)
@@ -1655,7 +1657,7 @@ fn video(inputs: &[PathBuf], output: &Path, options: &VideoOptions, gpu: GpuMode
         seam_model,
         seam_mix: options.seam_mix,
     };
-    let frames = stitcher.frame_stitcher_with(probe.lens_size, &frame_options)?;
+    let frames = stitcher.frame_stitcher(probe.lens_size, &frame_options)?;
     let band = band_offset(&stitcher.trailer, probe.lens_size, probe.lens_height)?;
     let denoise = denoise_settings_for(
         options.denoise_strength,
@@ -1695,11 +1697,8 @@ fn video(inputs: &[PathBuf], output: &Path, options: &VideoOptions, gpu: GpuMode
         let denoiser = denoise_on
             // The settings have the strength already: 1 keeps them.
             .then(|| {
-                let make = match options.ten_bit {
-                    true => Denoiser::with_ten_bits,
-                    false => Denoiser::with_gpu,
-                };
-                make(frames.width(), frames.height(), 1.0, Some(denoise), gpu)
+                let (w, h) = (frames.width(), frames.height());
+                Denoiser::new(w, h, 1.0, Some(denoise), gpu, options.ten_bit)
             })
             .transpose()?;
         if let Some(denoiser) = &denoiser {
@@ -1712,12 +1711,8 @@ fn video(inputs: &[PathBuf], output: &Path, options: &VideoOptions, gpu: GpuMode
             }
         }
         let defringer = defringe
-            .then(|| Defringer::new(frames.width(), frames.height()))
-            .transpose()?
-            .map(|defringer| match options.ten_bit {
-                true => defringer.with_ten_bits(),
-                false => defringer,
-            });
+            .then(|| Defringer::new(frames.width(), frames.height(), options.ten_bit))
+            .transpose()?;
         let stitch_options = VideoStitcherOptions {
             // In the Bullet Time view, the seam flow made the seam less like the Studio export (Y PSNR of the seam band
             // 17.5 dB with the flow, 18.1 dB without): it pulls the stick on the seam into the image.
@@ -3589,7 +3584,7 @@ mod tests {
             .map(|i| (i * 7 + i / size * 31) as u8)
             .collect();
         let mut expected = Vec::new();
-        let mut denoiser = Denoiser::new(w, h, 1.0).unwrap();
+        let mut denoiser = Denoiser::new(w, h, 1.0, None, GpuMode::Auto, false).unwrap();
         let mut out = Vec::new();
         for frame in stream.chunks(size) {
             if denoiser.push(frame, &mut out).unwrap() {
@@ -3615,7 +3610,10 @@ mod tests {
         let ways: [&[usize]; 3] = [&[size], &[1000], &odd];
         for sizes in ways {
             let mut sink = Vec::new();
-            let mut writer = DenoiseWriter::new(&mut sink, Denoiser::new(w, h, 1.0).unwrap());
+            let mut writer = DenoiseWriter::new(
+                &mut sink,
+                Denoiser::new(w, h, 1.0, None, GpuMode::Auto, false).unwrap(),
+            );
             let mut rest = &stream[..];
             for &n in sizes.iter().cycle() {
                 if rest.is_empty() {
