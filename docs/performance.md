@@ -23,8 +23,8 @@ The stitch of one 8K frame (7680x3840, yuv420p) on the processor, without the se
 
 With the seam flow and the colour fusion (the default), the desktop needs 1.2 s and 106 ms.
 
-The stitch needs approximately 200 MB of memory at 8K. ffmpeg needs more (see
-[Hardware encoding](hardware-encoding.md)).
+At 8K, the CLI uses approximately 400 to 850 MB of memory (see [the CLI documentation](cli.md#video)). ffmpeg needs more
+(see [Hardware encoding](hardware-encoding.md)).
 
 The full `video` command, with the commands of
 [Hardware encoding](hardware-encoding.md):

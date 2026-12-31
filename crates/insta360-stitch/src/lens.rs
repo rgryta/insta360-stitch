@@ -88,10 +88,17 @@ fn camera(trailer: &Trailer) -> Result<Camera> {
             ))
         }
     };
+    // All the files that we have from these cameras have it: we did not compare their first calibration with Studio.
+    if trailer.offset_v6.is_none() && matches!(design, Design::X4 | Design::X6) {
+        return unsupported(
+            "no v6 lens calibration (necessary for the Insta360 X4, X4 Air and X6)",
+        );
+    }
     Ok(Camera {
         curve,
         half_fov: if guard.is_some() { 97.5 } else { 100.0 },
-        design: if guard.is_some() {
+        // Studio converts only the v6 calibration to the lens-guard design (lens type 115).
+        design: if guard.is_some() && trailer.offset_v6.is_some() {
             design.with_guard()
         } else {
             design
@@ -309,9 +316,6 @@ impl LensModel {
         let o = &trailer.offset;
         match trailer.offset_v6 {
             Some(_) => Ok(camera),
-            None if matches!(trailer.lens_type(), 131 | 193) || camera.design == Design::X4 => {
-                unsupported("no v6 lens calibration (necessary for the Insta360 X4, X4 Air and X6)")
-            }
             None if o[13] > 0.0 && o[1] > 0.0 && o[7] > 0.0 => Ok(camera),
             None => unsupported("invalid lens calibration"),
         }
@@ -320,11 +324,7 @@ impl LensModel {
     /// Makes the model for the calibration of a trailer.
     /// It refuses cameras, lens guards and calibrations that it cannot stitch.
     pub fn new(trailer: &Trailer, lens_size: usize, level: Mat3) -> Result<Self> {
-        // Studio converts only the v6 calibration to the lens-guard design (lens type 115).
-        let design = match Self::check(trailer)?.design {
-            Design::X5Guard if trailer.offset_v6.is_none() => Design::X5,
-            design => design,
-        };
+        let design = Self::check(trailer)?.design;
         Ok(Self::without_blend(trailer, lens_size, level)?.with_blend(lens_size as f64, design))
     }
 

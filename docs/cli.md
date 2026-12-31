@@ -255,7 +255,8 @@ compared two clips (120 fps and 240 fps) with the Studio export: the Y PSNR is 1
 without smoothing: 15.2 and 14.9 dB). The colour and the brightness of the Studio export are different, thus the
 PSNR stays low. `--width` sets the width of the flat video. This option does not go with `--stabilization`.
 
-If the IMU stream is too short for stabilization, the CLI shows a warning and uses
+A video without motion data gives an error, also with `--stabilization off`: the file must have an IMU stream, or the
+attitude of each frame (a timelapse). If the IMU stream is too short for stabilization, the CLI shows a warning and uses
 `--stabilization off`. If the motion data is damaged or ends before the video, the CLI makes the video and
 shows a warning with the number of frames that are not stabilized. With `--stabilization off`, these frames have no
 rolling shutter correction. If the exposure table does not have all
@@ -444,7 +445,7 @@ with the types 1 (off) and 4 (`PUREVIDEO`), and no clip with type 2.
   Studio, and the `PUREVIDEO` clips give 0.98 and 1.10. The speed is the same.
 - The CLI does the filter on the GPU when there is one (with Vulkan, DirectX 12 or Metal), and shows the name of the
   GPU. The result is the same to the byte as on the processor. An 8K frame takes approximately 55 ms on an RTX 4070 Ti
-  and 330 ms on 24 processor threads; with the GPU, 76 frames of 8K took the same time with and without the filter.
+  and 330 ms on 24 processor threads.
   Without a GPU, the processor does the filter, and the CLI shows the reason. To use the processor when there is a GPU, use `--gpu off`
   or set the environment variable `INSTA360_STITCH_NO_GPU` (to any value).
 - It needs approximately 7 frames of memory, on the processor and on the GPU. On the processor it is slow at 8K: on

@@ -21,7 +21,8 @@ and the CLI do not need this folder.
   training command.
 - `tests/`: one test file for each module.
 - `splits.example.toml`: an example of `splits.toml`, the file with the recording occasion of each clip and its
-  part: `train`, `select` (for the selection of checkpoints and runs) or `report` (for the reported numbers only).
+  part: `train`, `select` (for the selection of checkpoints and runs) or `report` (for the reported numbers; it also took
+  part in the selection of run D, see the [model card](MODEL_CARD.md)).
   Git ignores `splits.toml`, because the names of the clips give the time of personal recordings.
 
 The data, the virtual environment and the training runs are on the Linux file system, not in this folder:

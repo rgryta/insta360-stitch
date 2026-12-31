@@ -1310,12 +1310,15 @@ fn accepts_only_the_cameras_and_guards_that_agree_with_studio() {
         Some("unsupported lens type 71 of the Insta360 ONE RS (only the Insta360 X6, X5, X4, X4 Air, X3, ONE X2 and ONE X are supported)")
     );
     // All X4 files have the v6 calibration, thus we could not compare the first calibration with Studio.
-    let mut old = camera_trailer("Insta360 X4", 71, 0);
-    old.offset_v6 = None;
-    assert_eq!(
-        reason(old).as_deref(),
-        Some("no v6 lens calibration (necessary for the Insta360 X4, X4 Air and X6)")
-    );
+    for state in [0, 4, 5] {
+        let mut old = camera_trailer("Insta360 X4", 71, state);
+        old.offset_v6 = None;
+        assert_eq!(
+            reason(old).as_deref(),
+            Some("no v6 lens calibration (necessary for the Insta360 X4, X4 Air and X6)"),
+            "{state}"
+        );
+    }
 }
 
 /// The first calibrations of an X3, a ONE X2 and a ONE X (its name in the files is "Insta360 One2").

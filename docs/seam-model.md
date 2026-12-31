@@ -27,7 +27,7 @@ in this repository. The clips are not.
 |---|---|---|---|
 | Seam tiles with more than 1 pixel of difference from the Insta360 Studio export (lower is better) | 61% | 45% | not measured |
 | Mean error from the shift that block matching finds at the seam, in strip pixels (lower is better) | 1.12 | 2.26 | 0.81 |
-| Change of the flow from frame to frame, in strip pixels (lower is better) | 0.46 | 0.16 | 0.33 |
+| Change of the flow of one frame from frame t to frame t + 2, without the mean of 5 frames, in strip pixels (lower is better) | 0.46 | 0.16 | 0.33 |
 
 - We measured the first row before a small change in the strips of a video (at most one lens pixel, see
   [Cameras](cameras.md)).
