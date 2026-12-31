@@ -1062,7 +1062,6 @@ mod tests {
             input: input.clone(),
             probe: crate::input::probe("ffprobe", &input, None).unwrap(),
             frames: 60,
-            gap: 0,
         };
         let keys = crate::media::keys_of(&[part(), part()], 30.0).unwrap();
         assert_eq!(keys, (0..120).step_by(10).collect::<Vec<_>>());

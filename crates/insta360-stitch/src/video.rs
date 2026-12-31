@@ -31,7 +31,7 @@ use rayon::prelude::*;
 #[cfg(feature = "gpu")]
 mod gpu;
 #[cfg(feature = "gpu")]
-pub use gpu::GpuVideo;
+use gpu::GpuVideo;
 mod live;
 pub use live::{view_directions, LiveView};
 mod sequence;
@@ -100,12 +100,12 @@ fn row_rotation(rows: &[Mat3], f: f64) -> Mat3 {
 
 /// The seam flow of one video frame, from [`FrameStitcher::frame_flow`].
 #[derive(Debug, Clone)]
-pub struct FrameFlow(Flows);
+pub(crate) struct FrameFlow(Flows);
 
 impl FrameFlow {
     /// The mean of the flows of several frames. For frame t, Insta360 uses the frames t - 2 to t + 2.
     /// `flows` must not be empty.
-    pub fn mean(flows: &[&FrameFlow]) -> FrameFlow {
+    pub(crate) fn mean(flows: &[&FrameFlow]) -> FrameFlow {
         assert!(!flows.is_empty(), "the mean of no flows");
         FrameFlow(Flows::mean(&flows.iter().map(|f| &f.0).collect::<Vec<_>>()))
     }
@@ -143,7 +143,7 @@ pub struct SeamDumpMasks {
 
 /// The colour fusion of one video frame, from [`FrameStitcher::frame_fusion`].
 #[derive(Debug, Clone)]
-pub struct FrameFusion(FusionMaps);
+pub(crate) struct FrameFusion(FusionMaps);
 
 /// The frames that the caller has and the frames that it wants, for [`crate::Stitcher::frame_stitcher`].
 #[derive(Clone, Debug, Default)]
@@ -430,7 +430,7 @@ impl FrameStitcher {
     /// With a seam model ([`FrameOptions`]), the network makes the flow, and an error of the
     /// network is an error of the frame. With the seam mix, the flow is a mix of
     /// the network flow and the DIS flow. Studio uses the mean of the flows of 5 frames ([`FrameFlow::mean`]).
-    pub fn frame_flow(&self, src: &[u8]) -> Result<Option<FrameFlow>> {
+    pub(crate) fn frame_flow(&self, src: &[u8]) -> Result<Option<FrameFlow>> {
         self.check_input(src)?;
         let Some(strips) = self.strips() else {
             return Ok(None);
@@ -491,7 +491,11 @@ impl FrameStitcher {
     /// [`FrameStitcher::stitch_yuv420`]. As the Studio export ("Chromatic Calibration"), it matches the colours of the two
     /// lenses at the seam. As Studio, the solve starts from the frame before (`history`): call it for the frames in
     /// order, or give a new [`FusionHistory`] for one frame.
-    pub fn frame_fusion(&self, src: &[u8], history: &mut FusionHistory) -> Result<FrameFusion> {
+    pub(crate) fn frame_fusion(
+        &self,
+        src: &[u8],
+        history: &mut FusionHistory,
+    ) -> Result<FrameFusion> {
         self.check_input(src)?;
         Ok(match self.ten_bits {
             true => self.fusion_of::<TenBits>(src, history),
@@ -546,7 +550,7 @@ impl FrameStitcher {
     /// flow, for example the mean of [`FrameStitcher::frame_flow`] of the frames t - 2 to t + 2. `fusion` is the colour
     /// fusion of the frame ([`FrameStitcher::frame_fusion`]): near the seam, the stitch changes the colour of each lens
     /// before the blend, as the Studio shader does. `None`: no seam flow, no colour fusion.
-    pub fn stitch_yuv420(
+    pub(crate) fn stitch_yuv420(
         &self,
         rotation: &FrameRotation,
         flow: Option<&FrameFlow>,

@@ -130,8 +130,7 @@ with the network only. A computer with few processor cores has less time to spar
   `--seam-model`.
 - Videos only. A photo always uses the DIS flow.
 - Not with `--bullet-time-view`: that view has no seam flow.
-- Studio uses the mean of the flows of 5 frames (t - 2 to t + 2). `VideoStitcher` and the CLI do
-  this. With `FrameStitcher` in Rust, the caller does it (`FrameFlow::mean`).
+- Studio uses the mean of the flows of 5 frames (t - 2 to t + 2). `VideoStitcher` and the CLI do this.
 - Studio has one more rule for a camera that does not move (it keeps most of the flow of the frame before). The
   library does not have this rule.
 - The steps above are from an analysis of Studio. They are not compared with a Studio export for each camera mode.

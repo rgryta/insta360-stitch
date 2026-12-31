@@ -2,6 +2,7 @@ use super::common::*;
 use crate::math::{Mat3, IDENTITY};
 use crate::trailer::{read_imu, uses_exposure_table, uses_recorded_frame_times};
 use crate::*;
+use crate::{fusion::FusionHistory, video::FrameFlow};
 
 /// A smooth test pattern: the bilinear sampling then shows the geometry, not the aliasing of noise.
 fn smooth(x: f64, y: f64, phase: f64) -> u8 {

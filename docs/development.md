@@ -55,9 +55,7 @@ the small files in the repository.
 
 1. Start the `Release` workflow on `main`: `gh workflow run release.yml --ref main`. It builds and tests all the packages
    and publishes nothing. Continue only when it is good: after step 3, a failure can cost the version number.
-2. Change the version in the root `Cargo.toml` (`version`, and the version of the `insta360-stitch` dependency),
-   in `bindings/python/pyproject.toml` and `bindings/python/uv.lock`, and in `bindings/node/package.json`,
-   `bindings/node/package-lock.json` (two times) and `bindings/node/npm/*/package.json`. All must be the same. Then run
+2. Change the version in the root `Cargo.toml` (`version`, and the version of the `insta360-stitch` dependency). Then run
    `cargo check`, which changes the versions in `Cargo.lock`, and commit that file too.
 3. Merge the change to `main`. The `Tag` workflow then makes the tag `v<version>` and starts the `Release` workflow.
    It makes no tag if a version is different (`scripts/check-version.sh`).

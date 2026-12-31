@@ -114,7 +114,7 @@ matrix for each frame.
 The grid agrees with the lens model within 0.02 pixel, and a frame is within 0.01 level (mean) of
 the exact stitch of each pixel.
 
-With the feature `gpu`, `FrameStitcher::gpu_video` does the same steps on the GPU: the grid, the colour gains of the
+With the feature `gpu`, `VideoStitcher` does the same steps on the GPU: the grid, the colour gains of the
 grid points, the seam blend and the colour fusion. The CLI uses it when there is a GPU. The photo stitch also runs on
 the GPU (`Stitcher::photo_gpu`, `GpuStitcher`). To use the processor, give `--gpu off` or set the environment variable
 `INSTA360_STITCH_NO_GPU`. If the GPU gives an error, try `--gpu off`.

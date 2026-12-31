@@ -1,6 +1,6 @@
 // Source: https://github.com/Rikorose/DeepFilterNet/blob/7b14b895fe7fc42cab72b4a4c1e49c982bd6404b/libDF/src/tract.rs
 // Copyright (c) Hendrik Schröter, MIT OR Apache-2.0 (see NOTICE).
-// Changed: only the DeepFilterNet3 inference is kept: DfParams::from_bytes, RuntimeParams::default_with_ch and
+// Changed: only the DeepFilterNet3 inference is kept, with the values of its config.ini as constants: DfParams::from_bytes, RuntimeParams::default_with_ch and
 // with_atten_lim, DfTract::new and process. The mask of the channels is always their mean (ReduceMask::MEAN, the
 // default of default_with_ch). Removed: the model from a path, the defaults, the post filter (off by default), the
 // unused fields, setters and getters, the DeepFilterNet2 error, the timings and the log calls. Added: keep_from_bin
@@ -14,10 +14,9 @@ use std::collections::VecDeque;
 use std::io::{Cursor, Read};
 
 use flate2::read::GzDecoder;
-use ini::Ini;
 use tar::Archive;
 use tract_core::internal::tract_itertools::izip;
-use tract_core::internal::{bail, TractErrorContext as Context};
+use tract_core::internal::TractErrorContext as Context;
 use tract_core::ndarray::{prelude::*, Axis};
 use tract_core::ops;
 use tract_core::prelude::*;
@@ -28,8 +27,21 @@ use super::df::*;
 
 type Result<T> = TractResult<T>;
 
+// The values of config.ini in the model archive.
+pub const SR: usize = 48000;
+pub const FFT_SIZE: usize = 960;
+pub const HOP_SIZE: usize = 480;
+const NB_ERB: usize = 32;
+const NB_DF: usize = 96;
+const NORM_TAU: f32 = 1.0;
+const MIN_NB_ERB_FREQS: usize = 2;
+const DF_ORDER: usize = 5;
+/// `conv_lookahead` and `df_lookahead`.
+pub const LOOKAHEAD: usize = 2;
+const CONV_CH: usize = 64;
+const N_FREQS: usize = FFT_SIZE / 2 + 1;
+
 pub struct DfParams {
-    config: Ini,
     enc: Vec<u8>,
     erb_dec: Vec<u8>,
     df_dec: Vec<u8>,
@@ -45,7 +57,6 @@ impl DfParams {
         let mut enc = Vec::new();
         let mut erb_dec = Vec::new();
         let mut df_dec = Vec::new();
-        let mut config = Ini::new();
         for e in archive
             .entries()
             .context("Could not extract models from tar file.")?
@@ -58,13 +69,9 @@ impl DfParams {
                 file.read_to_end(&mut erb_dec)?;
             } else if path.ends_with("df_dec.onnx") {
                 file.read_to_end(&mut df_dec)?;
-            } else if path.ends_with("config.ini") {
-                config =
-                    Ini::read_from(&mut file).context("Could not load config from tar file.")?;
             }
         }
         Ok(Self {
-            config,
             enc,
             erb_dec,
             df_dec,
@@ -101,17 +108,7 @@ pub struct DfTract {
     enc: TractModel,
     erb_dec: TractModel,
     df_dec: TractModel,
-    pub lookahead: usize,
-    pub conv_lookahead: usize,
-    pub sr: usize,
     pub ch: usize,
-    pub fft_size: usize,
-    pub hop_size: usize,
-    pub nb_erb: usize,
-    pub min_nb_erb_freqs: usize,
-    pub nb_df: usize,
-    pub n_freqs: usize,
-    pub df_order: usize,
     pub alpha: f32,
     pub min_db_thresh: f32,
     pub max_db_erb_thresh: f32,
@@ -130,42 +127,16 @@ pub struct DfTract {
 
 impl DfTract {
     pub fn new(dfp: DfParams, rp: &RuntimeParams) -> Result<Self> {
-        let config = dfp.config;
-        let model_cfg = config.section(Some("deepfilternet")).unwrap();
-        let df_cfg = config.section(Some("df")).unwrap();
         let ch = rp.n_ch;
 
-        let enc = init_encoder_from_read(&mut Cursor::new(dfp.enc), df_cfg, ch)?;
-        let erb_dec =
-            init_erb_decoder_from_read(&mut Cursor::new(dfp.erb_dec), model_cfg, df_cfg, ch)?;
-        let df_dec =
-            init_df_decoder_from_read(&mut Cursor::new(dfp.df_dec), model_cfg, df_cfg, ch)?;
+        let enc = init_encoder_from_read(&mut Cursor::new(dfp.enc), ch)?;
+        let erb_dec = init_erb_decoder_from_read(&mut Cursor::new(dfp.erb_dec), ch)?;
+        let df_dec = init_df_decoder_from_read(&mut Cursor::new(dfp.df_dec), ch)?;
         let enc = enc.into_runnable()?.spawn()?;
         let erb_dec = erb_dec.into_runnable()?.spawn()?;
         let df_dec = df_dec.into_runnable()?.spawn()?;
 
-        let sr = df_cfg.get("sr").unwrap().parse::<usize>()?;
-        let hop_size = df_cfg.get("hop_size").unwrap().parse::<usize>()?;
-        let fft_size = df_cfg.get("fft_size").unwrap().parse::<usize>()?;
-        let min_nb_erb_freqs = df_cfg.get("min_nb_erb_freqs").unwrap().parse::<usize>()?;
-        let nb_erb = df_cfg.get("nb_erb").unwrap().parse::<usize>()?;
-        let nb_df = df_cfg.get("nb_df").unwrap().parse::<usize>()?;
-        let df_order = df_cfg
-            .get("df_order")
-            .unwrap_or_else(|| model_cfg.get("df_order").unwrap())
-            .parse::<usize>()?;
-        let conv_lookahead = model_cfg.get("conv_lookahead").unwrap().parse::<usize>()?;
-        let df_lookahead = df_cfg
-            .get("df_lookahead")
-            .unwrap_or_else(|| model_cfg.get("df_lookahead").unwrap())
-            .parse::<usize>()?;
-        let n_freqs = fft_size / 2 + 1;
-        let alpha = if let Some(a) = df_cfg.get("norm_alpha") {
-            a.parse::<f32>()?
-        } else {
-            let tau = df_cfg.get("norm_tau").unwrap().parse::<f32>()?;
-            calc_norm_alpha(sr, hop_size, tau)
-        };
+        let alpha = calc_norm_alpha(SR, HOP_SIZE, NORM_TAU);
         let atten_lim = rp.atten_lim_db.abs();
         let atten_lim = if atten_lim >= 100. {
             None
@@ -174,49 +145,33 @@ impl DfTract {
         } else {
             Some(10f32.powf(-atten_lim / 20.))
         };
-        let spec_shape = [1, 1, 1, n_freqs, 2];
+        let spec_shape = [1, 1, 1, N_FREQS, 2];
         let spec_buf = unsafe { Tensor::uninitialized_dt(f32::datum_type(), &spec_shape)? };
         let erb_buf = TValue::from(unsafe {
-            Tensor::uninitialized_dt(f32::datum_type(), &[1, 1, 1, nb_erb])?
+            Tensor::uninitialized_dt(f32::datum_type(), &[1, 1, 1, NB_ERB])?
         });
         let cplx_buf = TValue::from(unsafe {
-            Tensor::uninitialized_dt(f32::datum_type(), &[1, 1, nb_df, 2])?
+            Tensor::uninitialized_dt(f32::datum_type(), &[1, 1, NB_DF, 2])?
         });
 
-        let model_type = config.section(Some("train")).unwrap().get("model").unwrap();
-        let lookahead = match model_type {
-            "deepfilternet3" => conv_lookahead.max(df_lookahead),
-            _ => bail!("Unsupported model type {}", model_type),
-        };
+        let rolling_spec_buf_y = VecDeque::with_capacity(DF_ORDER + LOOKAHEAD);
+        let rolling_spec_buf_x = VecDeque::with_capacity(LOOKAHEAD.max(DF_ORDER));
 
-        let rolling_spec_buf_y = VecDeque::with_capacity(df_order + lookahead);
-        let rolling_spec_buf_x = VecDeque::with_capacity(lookahead.max(df_order));
-
-        let mut state = DFState::new(sr, fft_size, hop_size, nb_erb, min_nb_erb_freqs);
-        state.init_norm_states(nb_df);
+        let mut state = DFState::new(SR, FFT_SIZE, HOP_SIZE, NB_ERB, MIN_NB_ERB_FREQS);
+        state.init_norm_states(NB_DF);
         let df_states = vec![state];
 
         let mut m = Self {
             enc,
             erb_dec,
             df_dec,
-            lookahead,
-            conv_lookahead,
-            sr,
             ch,
-            fft_size,
-            hop_size,
-            nb_erb,
-            min_nb_erb_freqs,
-            nb_df,
-            n_freqs,
-            df_order,
             alpha,
             min_db_thresh: rp.min_db_thresh,
             max_db_erb_thresh: rp.max_db_erb_thresh,
             max_db_df_thresh: rp.max_db_df_thresh,
             atten_lim,
-            keep_from_bin: n_freqs,
+            keep_from_bin: N_FREQS,
             spec_buf,
             erb_buf,
             cplx_buf,
@@ -232,32 +187,26 @@ impl DfTract {
 
     pub fn init(&mut self) -> Result<()> {
         let ch = self.ch;
-        let spec_shape = [ch, 1, 1, self.n_freqs, 2];
+        let spec_shape = [ch, 1, 1, N_FREQS, 2];
         self.rolling_spec_buf_y.clear();
-        for _ in 0..(self.df_order + self.conv_lookahead) {
+        for _ in 0..(DF_ORDER + LOOKAHEAD) {
             self.rolling_spec_buf_y
                 .push_back(tensor0(0f32).broadcast_scalar_to_shape(&spec_shape)?);
         }
-        for _ in 0..self.df_order.max(self.lookahead) {
+        for _ in 0..DF_ORDER.max(LOOKAHEAD) {
             self.rolling_spec_buf_x
                 .push_back(tensor0(0f32).broadcast_scalar_to_shape(&spec_shape)?);
         }
         if ch > self.df_states.len() {
             for _ in self.df_states.len()..ch {
-                let mut state = DFState::new(
-                    self.sr,
-                    self.fft_size,
-                    self.hop_size,
-                    self.nb_erb,
-                    self.min_nb_erb_freqs,
-                );
-                state.init_norm_states(self.nb_df);
+                let mut state = DFState::new(SR, FFT_SIZE, HOP_SIZE, NB_ERB, MIN_NB_ERB_FREQS);
+                state.init_norm_states(NB_DF);
                 self.df_states.push(state)
             }
         }
         self.spec_buf = Tensor::zero::<f32>(&spec_shape)?;
-        self.erb_buf = TValue::from(Tensor::zero::<f32>(&[ch, 1, 1, self.nb_erb])?);
-        self.cplx_buf = TValue::from(Tensor::zero::<f32>(&[ch, 1, self.nb_df, 2])?);
+        self.erb_buf = TValue::from(Tensor::zero::<f32>(&[ch, 1, 1, NB_ERB])?);
+        self.cplx_buf = TValue::from(Tensor::zero::<f32>(&[ch, 1, NB_DF, 2])?);
 
         Ok(())
     }
@@ -284,7 +233,7 @@ impl DfTract {
             let nsy_ch = as_slice_complex(nsy_ch.as_slice().unwrap());
             state.feat_erb(nsy_ch, self.alpha, erb_ch.as_slice_mut().unwrap());
             state.feat_cplx(
-                &nsy_ch[..self.nb_df],
+                &nsy_ch[..NB_DF],
                 self.alpha,
                 as_slice_mut_complex(cplx_ch.as_slice_mut().unwrap()),
             );
@@ -324,7 +273,7 @@ impl DfTract {
             m.remove_axis(1)?;
             Some(m)
         } else if apply_gain_zeros {
-            Some(Tensor::zero::<f32>(&[self.ch, self.nb_erb])?)
+            Some(Tensor::zero::<f32>(&[self.ch, NB_ERB])?)
         } else {
             None
         };
@@ -336,7 +285,7 @@ impl DfTract {
                 .pop()
                 .unwrap()
                 .into_tensor();
-            coefs.set_shape(&[ch, self.nb_df, self.df_order, 2])?;
+            coefs.set_shape(&[ch, NB_DF, DF_ORDER, 2])?;
             Some(coefs)
         } else {
             None
@@ -349,7 +298,7 @@ impl DfTract {
     pub fn process(&mut self, noisy: ArrayView2<f32>, mut enh: ArrayViewMut2<f32>) -> Result<f32> {
         debug_assert_eq!(noisy.len_of(Axis(0)), enh.len_of(Axis(0)));
         debug_assert_eq!(noisy.len_of(Axis(1)), enh.len_of(Axis(1)));
-        debug_assert_eq!(noisy.len_of(Axis(1)), self.hop_size);
+        debug_assert_eq!(noisy.len_of(Axis(1)), HOP_SIZE);
         let e = noisy.iter().fold(0f32, |acc, x| acc + x.powi(2));
         let rms = e / noisy.len() as f32;
         if rms < 1e-7 {
@@ -386,7 +335,7 @@ impl DfTract {
 
         let mut spec = self
             .rolling_spec_buf_y
-            .get_mut(self.df_order - 1)
+            .get_mut(DF_ORDER - 1)
             .unwrap()
             .to_plain_array_view_mut()?;
         if let Some(gains) = gains {
@@ -419,32 +368,32 @@ impl DfTract {
         }
 
         // This spectrum will only be used for the upper frequecies
-        let spec = self.rolling_spec_buf_y.get_mut(self.df_order - 1).unwrap();
+        let spec = self.rolling_spec_buf_y.get_mut(DF_ORDER - 1).unwrap();
         self.spec_buf.clone_from(spec);
         if let Some(coefs) = coefs {
             df(
                 &self.rolling_spec_buf_x,
                 coefs,
-                self.nb_df,
-                self.df_order,
-                self.n_freqs,
+                NB_DF,
+                DF_ORDER,
+                N_FREQS,
                 &mut self.spec_buf,
             )?;
         };
 
         let spec_noisy = as_arrayview_complex(
             self.rolling_spec_buf_x
-                .get(self.lookahead.max(self.df_order) - self.lookahead - 1)
+                .get(LOOKAHEAD.max(DF_ORDER) - LOOKAHEAD - 1)
                 .unwrap()
                 .to_plain_array_view::<f32>()
                 .unwrap(),
-            &[self.ch, self.n_freqs],
+            &[self.ch, N_FREQS],
         )
         .into_dimensionality::<Ix2>()
         .unwrap();
         let mut spec_enh = as_arrayview_mut_complex(
             self.spec_buf.to_plain_array_view_mut::<f32>().unwrap(),
-            &[self.ch, self.n_freqs],
+            &[self.ch, N_FREQS],
         )
         .into_dimensionality::<Ix2>()
         .unwrap();
@@ -454,7 +403,7 @@ impl DfTract {
             spec_enh.map_inplace(|x| *x *= 1. - lim);
             spec_enh.scaled_add(lim.into(), &spec_noisy);
         }
-        if self.keep_from_bin < self.n_freqs {
+        if self.keep_from_bin < N_FREQS {
             spec_enh
                 .slice_mut(s![.., self.keep_from_bin..])
                 .assign(&spec_noisy.slice(s![.., self.keep_from_bin..]));
@@ -558,17 +507,11 @@ fn df(
     Ok(())
 }
 
-fn init_encoder_impl(
-    mut m: InferenceModel,
-    df_cfg: &ini::Properties,
-    n_ch: usize,
-) -> Result<TypedModel> {
+fn init_encoder_impl(mut m: InferenceModel, n_ch: usize) -> Result<TypedModel> {
     let s = m.symbols.sym("S");
 
-    let nb_erb = df_cfg.get("nb_erb").unwrap().parse::<usize>()?;
-    let nb_df = df_cfg.get("nb_df").unwrap().parse::<usize>()?;
-    let feat_erb = InferenceFact::dt_shape(f32::datum_type(), shapefactoid!(n_ch, 1, s, nb_erb));
-    let feat_spec = InferenceFact::dt_shape(f32::datum_type(), shapefactoid!(n_ch, 2, s, nb_df));
+    let feat_erb = InferenceFact::dt_shape(f32::datum_type(), shapefactoid!(n_ch, 1, s, NB_ERB));
+    let feat_spec = InferenceFact::dt_shape(f32::datum_type(), shapefactoid!(n_ch, 2, s, NB_DF));
 
     m = m
         .with_input_fact(0, feat_erb)?
@@ -585,39 +528,25 @@ fn init_encoder_impl(
     Ok(m)
 }
 
-fn init_encoder_from_read(
-    m: &mut dyn Read,
-    df_cfg: &ini::Properties,
-    n_ch: usize,
-) -> Result<TypedModel> {
+fn init_encoder_from_read(m: &mut dyn Read, n_ch: usize) -> Result<TypedModel> {
     let m = tract_onnx::onnx()
         .with_ignore_output_shapes(true)
         .model_for_read(m)?;
-    init_encoder_impl(m, df_cfg, n_ch)
+    init_encoder_impl(m, n_ch)
 }
 
-fn init_erb_decoder_impl(
-    mut m: InferenceModel,
-    net_cfg: &ini::Properties,
-    df_cfg: &ini::Properties,
-    n_ch: usize,
-) -> Result<TypedModel> {
+fn init_erb_decoder_impl(mut m: InferenceModel, n_ch: usize) -> Result<TypedModel> {
     let s = m.symbols.sym("S");
 
-    let nb_erb = df_cfg.get("nb_erb").unwrap().parse::<usize>()?;
-    let layer_width = net_cfg.get("conv_ch").unwrap().parse::<usize>()?;
-    let n_hidden = layer_width * nb_erb / 4;
+    let n_hidden = CONV_CH * NB_ERB / 4;
 
     let emb = InferenceFact::dt_shape(f32::datum_type(), shapefactoid!(n_ch, s, n_hidden));
-    let e3f = nb_erb / 4;
-    let e3 = InferenceFact::dt_shape(f32::datum_type(), shapefactoid!(n_ch, layer_width, s, e3f));
-    let e2 = InferenceFact::dt_shape(f32::datum_type(), shapefactoid!(n_ch, layer_width, s, e3f));
-    let e1f = nb_erb / 2;
-    let e1 = InferenceFact::dt_shape(f32::datum_type(), shapefactoid!(n_ch, layer_width, s, e1f));
-    let e0 = InferenceFact::dt_shape(
-        f32::datum_type(),
-        shapefactoid!(n_ch, layer_width, s, nb_erb),
-    );
+    let e3f = NB_ERB / 4;
+    let e3 = InferenceFact::dt_shape(f32::datum_type(), shapefactoid!(n_ch, CONV_CH, s, e3f));
+    let e2 = InferenceFact::dt_shape(f32::datum_type(), shapefactoid!(n_ch, CONV_CH, s, e3f));
+    let e1f = NB_ERB / 2;
+    let e1 = InferenceFact::dt_shape(f32::datum_type(), shapefactoid!(n_ch, CONV_CH, s, e1f));
+    let e0 = InferenceFact::dt_shape(f32::datum_type(), shapefactoid!(n_ch, CONV_CH, s, NB_ERB));
 
     m = m
         .with_input_fact(0, emb)?
@@ -661,36 +590,20 @@ fn init_erb_decoder_impl(
 
     Ok(m)
 }
-fn init_erb_decoder_from_read(
-    m: &mut dyn Read,
-    net_cfg: &ini::Properties,
-    df_cfg: &ini::Properties,
-    n_ch: usize,
-) -> Result<TypedModel> {
+fn init_erb_decoder_from_read(m: &mut dyn Read, n_ch: usize) -> Result<TypedModel> {
     let m = tract_onnx::onnx()
         .with_ignore_output_shapes(true)
         .model_for_read(m)?;
-    init_erb_decoder_impl(m, net_cfg, df_cfg, n_ch)
+    init_erb_decoder_impl(m, n_ch)
 }
 
-fn init_df_decoder_impl(
-    mut m: InferenceModel,
-    net_cfg: &ini::Properties,
-    df_cfg: &ini::Properties,
-    n_ch: usize,
-) -> Result<TypedModel> {
+fn init_df_decoder_impl(mut m: InferenceModel, n_ch: usize) -> Result<TypedModel> {
     let s = m.symbols.sym("S");
 
-    let nb_erb = df_cfg.get("nb_erb").unwrap().parse::<usize>()?;
-    let nb_df = df_cfg.get("nb_df").unwrap().parse::<usize>()?;
-    let layer_width = net_cfg.get("conv_ch").unwrap().parse::<usize>()?;
-    let n_hidden = layer_width * nb_erb / 4;
+    let n_hidden = CONV_CH * NB_ERB / 4;
 
     let emb = InferenceFact::dt_shape(f32::datum_type(), shapefactoid!(n_ch, s, n_hidden));
-    let c0 = InferenceFact::dt_shape(
-        f32::datum_type(),
-        shapefactoid!(n_ch, layer_width, s, nb_df),
-    );
+    let c0 = InferenceFact::dt_shape(f32::datum_type(), shapefactoid!(n_ch, CONV_CH, s, NB_DF));
 
     m = m
         .with_input_fact(0, emb)?
@@ -706,16 +619,11 @@ fn init_df_decoder_impl(
     let m = pulsed.into_typed()?.into_optimized()?;
     Ok(m)
 }
-fn init_df_decoder_from_read(
-    m: &mut dyn Read,
-    net_cfg: &ini::Properties,
-    df_cfg: &ini::Properties,
-    n_ch: usize,
-) -> Result<TypedModel> {
+fn init_df_decoder_from_read(m: &mut dyn Read, n_ch: usize) -> Result<TypedModel> {
     let m = tract_onnx::onnx()
         .with_ignore_output_shapes(true)
         .model_for_read(m)?;
-    init_df_decoder_impl(m, net_cfg, df_cfg, n_ch)
+    init_df_decoder_impl(m, n_ch)
 }
 
 fn calc_norm_alpha(sr: usize, hop_size: usize, tau: f32) -> f32 {

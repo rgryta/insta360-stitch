@@ -9,8 +9,8 @@ use std::io::{Read, Write};
 use tract_core::ndarray::Array2;
 use tract_core::prelude::TractError;
 
-use self::tract::{DfParams, DfTract, RuntimeParams};
-use crate::error::{invalid, unsupported};
+use self::tract::{DfParams, DfTract, RuntimeParams, FFT_SIZE, HOP_SIZE, LOOKAHEAD};
+use crate::error::invalid;
 use crate::{Error, Result};
 
 /// The most that the filter attenuates the noise, in dB (the filter mixes the input back in at this level), and the
@@ -22,8 +22,8 @@ const KEEP_FROM_HZ: usize = 200;
 const MODEL: &[u8] = include_bytes!("../../models/DeepFilterNet3_onnx.tar.gz");
 /// The number of channels of the samples of [`filter_audio`].
 pub const CHANNELS: usize = 2;
-/// The sample rate of the samples of [`filter_audio`], in Hz. The model must have the same rate.
-pub const SAMPLE_RATE: usize = 48000;
+/// The sample rate of the samples of [`filter_audio`], in Hz.
+pub const SAMPLE_RATE: usize = tract::SR;
 
 /// Filters the wind noise of audio. `read` gives interleaved stereo samples ([`CHANNELS`] channels) at
 /// [`SAMPLE_RATE`] Hz, as 32-bit floats in little-endian byte order. The function writes the filtered samples to
@@ -34,8 +34,7 @@ pub const SAMPLE_RATE: usize = 48000;
 /// [`Error::InvalidArgument`]. An error of the model gives [`Error::Unsupported`].
 pub fn filter_audio(read: impl Read, write: impl Write) -> Result<u64> {
     let mut model = model(ATTEN_LIM_DB)?;
-    let delay = delay(&model);
-    filter_stream(&mut model, delay, read, write)
+    filter_stream(&mut model, DELAY, read, write)
 }
 
 /// The model is part of the library, thus a retry will not help.
@@ -47,20 +46,12 @@ fn model(atten_lim_db: f32) -> Result<DfTract> {
     let params = RuntimeParams::default_with_ch(CHANNELS).with_atten_lim(atten_lim_db);
     let mut model = DfTract::new(DfParams::from_bytes(MODEL).map_err(model_error)?, &params)
         .map_err(model_error)?;
-    model.keep_from_bin = KEEP_FROM_HZ * model.fft_size / model.sr;
-    if model.sr != SAMPLE_RATE {
-        return unsupported(format!(
-            "the wind filter model is for {} Hz, not {SAMPLE_RATE} Hz",
-            model.sr
-        ));
-    }
+    model.keep_from_bin = KEEP_FROM_HZ * FFT_SIZE / SAMPLE_RATE;
     Ok(model)
 }
 
 /// The samples for each channel that the output of the model comes after its input: the STFT and the lookahead.
-fn delay(model: &DfTract) -> usize {
-    (model.fft_size - model.hop_size) + model.lookahead * model.hop_size
-}
+const DELAY: usize = (FFT_SIZE - HOP_SIZE) + LOOKAHEAD * HOP_SIZE;
 
 /// Filters interleaved stereo f32le samples from `read` to `write`, one hop of the model at a time. The output has
 /// the same number of samples as the input: the first `delay` output samples of each channel are dropped, and zero
@@ -71,7 +62,7 @@ fn filter_stream(
     mut read: impl Read,
     mut write: impl Write,
 ) -> Result<u64> {
-    let hop = model.hop_size;
+    let hop = HOP_SIZE;
     let sample_bytes = CHANNELS * 4;
     let mut bytes = Vec::with_capacity(hop * sample_bytes);
     let mut out = Vec::with_capacity(hop * sample_bytes);
@@ -148,7 +139,7 @@ mod tests {
     /// Filters interleaved stereo `input` with the attenuation limit `limit` and the delay of the model, or `delay`.
     fn run(limit: f32, delay: Option<usize>, input: impl Read) -> Vec<f32> {
         let mut model = model(limit).unwrap();
-        let delay = delay.unwrap_or_else(|| super::delay(&model));
+        let delay = delay.unwrap_or(DELAY);
         let mut out = Vec::new();
         filter_stream(&mut model, delay, input, &mut out).unwrap();
         out.as_chunks()

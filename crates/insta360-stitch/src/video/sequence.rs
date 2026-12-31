@@ -7,7 +7,8 @@ use std::sync::Arc;
 use super::GpuVideo;
 use super::{FrameFlow, FrameFusion, FrameRotation, FrameStitcher};
 use crate::error::{invalid, Result};
-use crate::{FusionHistory, GpuMode};
+use crate::fusion::FusionHistory;
+use crate::GpuMode;
 
 /// The frames on each side of a frame whose seam flows give the seam flow of the frame, as Insta360 (t - 2 to t + 2).
 const FLOW_RADIUS: usize = 2;
