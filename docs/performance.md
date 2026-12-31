@@ -44,8 +44,7 @@ denoise (`--no-denoise`), an 8K video goes at 6.6 frames/s (processor) and 9.7 f
 NVENC, and at 1.1 and 4.5 frames/s on the N355. The integrated GPU of the N355 is slow for the denoise: with the
 denoise, an 8K video takes 5 times as long. The denoise uses approximately 400 MB more memory at 8K.
 With libx264, the encoder is also slow. The seam flow
-of each frame (approximately 0.1 s) runs on two threads at the same time as the stitch of an earlier
-frame. On the desktop with NVENC, an 8K video took 30% more time with the seam flow than with
+of each frame (approximately 0.1 s) runs at the same time as the stitch of an earlier frame, on the same threads. On the desktop with NVENC, an 8K video took 30% more time with the seam flow than with
 `--no-seam-flow` (measured one after the other), and the CLI keeps 3 more decoded frames (130 MB at 8K). All rows were measured
 on 2026-12-21 (peak memory of the CLI and ffmpeg together, with the stitch on the processor). During the N355 runs, the
 load average was 22 to 28 (the other services and the test). [The CLI documentation](cli.md#video) gives times
