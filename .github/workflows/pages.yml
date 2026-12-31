@@ -1,0 +1,32 @@
+# Puts site/ on GitHub Pages, with the latest @cradgear/insta360-stitch-web from npm. release.yml starts it after a release.
+# After a change to site/ only, start it manually.
+name: Pages
+
+on:
+  workflow_dispatch:
+
+concurrency: pages
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write # GitHub Pages makes sure that the page comes from this workflow
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Get the npm package
+        run: |
+          npm pack @cradgear/insta360-stitch-web@latest --pack-destination "$RUNNER_TEMP"
+          mkdir site/pkg
+          tar -xzf "$RUNNER_TEMP"/cradgear-insta360-stitch-web-*.tgz -C site/pkg --strip-components=1
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - uses: actions/deploy-pages@v5
+        id: deploy

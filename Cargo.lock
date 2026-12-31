@@ -1424,6 +1424,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "insta360-stitch-web"
+version = "0.0.6"
+dependencies = [
+ "insta360-stitch",
+ "serde_json",
+]
+
+[[package]]
 name = "inventory"
 version = "0.3.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"

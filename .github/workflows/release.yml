@@ -284,7 +284,8 @@ jobs:
           working-directory: bindings/kotlin
           script: ./gradlew connectedAndroidDeviceTest -Pinsta360.androidJniDir=$GITHUB_WORKSPACE/natives/android
 
-  # Makes the npm packages: the main package and one package for each platform. It does not publish them.
+  # Makes the npm packages: the main package, one package for each platform, and the package for browsers, with its tests.
+  # It does not publish them.
   npm-packages:
     needs: [native, licenses]
     runs-on: ubuntu-latest
@@ -293,6 +294,12 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 20
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+      - run: npm run build && npm test
+        working-directory: bindings/web
       - run: npm ci
         working-directory: bindings/node
       - uses: actions/download-artifact@v8
@@ -487,7 +494,7 @@ jobs:
         with:
           name: npm-packages
           path: npm-packages
-      - name: Publish the platform packages, then the main package
+      - name: Publish the platform packages, then the main package, then the package for browsers
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           # npm makes provenance only for a public repository. For a private one, the option is an error.
@@ -496,8 +503,9 @@ jobs:
           version=${GITHUB_REF_NAME#v}
           # npm pack names @cradgear/insta360-stitch as cradgear-insta360-stitch-<version>.tgz.
           main=npm-packages/cradgear-insta360-stitch-$version.tgz
-          [ -f "$main" ] || { echo "::error::no $main"; exit 1; }
-          for tgz in $(ls npm-packages/*.tgz | grep -vxF "$main") "$main"; do
+          web=npm-packages/cradgear-insta360-stitch-web-$version.tgz
+          for tgz in "$main" "$web"; do [ -f "$tgz" ] || { echo "::error::no $tgz"; exit 1; }; done
+          for tgz in $(ls npm-packages/*.tgz | grep -vxF -e "$main" -e "$web") "$main" "$web"; do
             name=$(tar -xOzf "$tgz" package/package.json | node -p "JSON.parse(require('fs').readFileSync(0)).name")
             # A second run after a partial failure skips the packages that npm has.
             if npm view "$name@$version" version >/dev/null 2>&1; then echo "$name@$version is on npm"; continue; fi
@@ -609,6 +617,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: write # Start pages.yml
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -642,3 +651,7 @@ jobs:
           done
           prerelease=$([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease || true)
           gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag $prerelease
+      # The page uses the npm package of this release.
+      - run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main
+        env:
+          GH_TOKEN: ${{ github.token }}

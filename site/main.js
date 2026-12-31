@@ -1,0 +1,312 @@
+import { init, Insta360File, viewDirections } from './pkg/index.js';
+import { decode } from './photo.js';
+import { Screen } from './screen.js';
+
+const $ = (id) => document.getElementById(id);
+const canvas = $('view');
+const modes = [...document.querySelectorAll('[name=mode]')];
+const examples = [...document.querySelectorAll('[data-example]')];
+const RADIANS = Math.PI / 180;
+const phone = matchMedia('(pointer: coarse)').matches;
+
+const view = { yaw: 0, pitch: 0, fov: 90 };
+let screen;
+/** The open photo: its file, the live view, the size of the panorama, and the rows that are stitched. */
+let photo = null;
+let workers = [];
+/** The number of the last open operation: an older one that comes later must not change the page. */
+let opened = 0;
+/** For the examples: the first view, and the place on the seam that is near the camera, thus difficult. */
+const PLACES = {
+  mist: { start: { yaw: -20, pitch: -22, fov: 100 }, seam: { yaw: -62, pitch: 10, fov: 30 } },
+  terrace: { start: { yaw: 150, pitch: -8, fov: 100 }, seam: { yaw: -78, pitch: -7, fov: 30 } },
+};
+let turning = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// ---- Open a photo
+
+async function open(blob, name, example) {
+  const number = ++opened;
+  stop();
+  for (const button of examples) button.setAttribute('aria-pressed', button.dataset.example === example);
+  $('message').hidden = true;
+  $('name').textContent = name;
+  $('facts').textContent = '';
+  $('progress').value = 0;
+  $('save').disabled = true;
+  $('status').textContent = 'Opening the photo';
+  try {
+    if (/\.(insv|lrv)$/i.test(name)) throw new Error('This is a video. The page shows photos (.insp) only. The programs in the link below also show videos.');
+    blob = await blob;
+    await ready;
+    const file = await Insta360File.open(blob);
+    if (file.unsupportedReason) throw new Error(file.unsupportedReason);
+    const picture = await decode(blob);
+    const size = picture.height;
+    if (picture.width !== 2 * size) throw new Error('The photo does not have two lens pictures side by side.');
+    // shortcut: a phone gets a smaller panorama, because its browser has less memory. Give the user a choice of the
+    // size when someone needs the full photo from a phone.
+    const lens = Math.min(size, Math.floor(screen.limit / 2), phone ? 2880 : size);
+    const pictures = await Promise.all([0, 1].map((n) => decode(picture, [n * size, 0, size, size], [lens, lens])));
+    picture.close();
+    if (number !== opened) return pictures.forEach((lensPicture) => lensPicture.close());
+    screen.setLenses(pictures);
+    pictures.forEach((lensPicture) => lensPicture.close());
+    photo = { blob, name, live: file.liveView(size), width: 2 * lens, height: lens, bands: [], seam: PLACES[example]?.seam };
+    $('facts').textContent = [file.camera, `${2 * size} by ${size} pixels`].filter(Boolean).join(', ');
+    Object.assign(view, PLACES[example]?.start ?? { yaw: 0, pitch: 0, fov: 90 });
+    draw();
+    stitch(number);
+  } catch (error) {
+    if (number === opened) fail(error);
+  }
+}
+
+function fail(error) {
+  stop();
+  let text = error.message.replace(/^(unsupported|i\/o error|invalid argument): /, '');
+  if (error instanceof DOMException) text = 'The browser cannot read this photo. The file is possibly damaged.';
+  if (text.startsWith('no Insta360 trailer')) text = 'This is not an original photo from an Insta360 camera, or its copy did not finish. Open the .insp file from the camera.';
+  $('message').textContent = text[0].toUpperCase() + text.slice(1);
+  $('message').hidden = false;
+  $('status').textContent = 'The photo is not open';
+  console.error(error);
+}
+
+function stop() {
+  for (const worker of workers) worker.terminate();
+  workers = [];
+  photo = null;
+  draw();
+}
+
+// ---- Stitch the photo in workers, each with its part of the rows
+
+function stitch(number) {
+  const { blob, width, height, bands } = photo;
+  const start = performance.now();
+  // Each worker has its own copy of the photo.
+  const count = phone ? 2 : Math.min(4, Math.max(1, Math.floor(navigator.hardwareConcurrency / 2)));
+  const edge = (n) => Math.round((n * height) / count);
+  let rows = 0;
+  screen.texture(2, width, height);
+  $('status').textContent = 'Correcting the seam';
+  workers = Array.from({ length: count }, (_, n) => {
+    return job({ job: 'stitch', blob, width, height, firstRow: edge(n), endRow: edge(n + 1) }, ({ row, data }) => {
+      if (number !== opened) return;
+      const got = data.length / width / 4;
+      screen.setRows(width, row, got, data);
+      bands.push({ row, data });
+      rows += got;
+      $('progress').value = rows / height;
+      if (rows === height) {
+        workers.forEach((each) => each.terminate());
+        workers = [];
+        screen.finish(2);
+        $('save').disabled = false;
+        $('status').textContent = `Seam corrected in ${((performance.now() - start) / 1000).toFixed(1)} seconds`;
+      }
+      draw();
+    });
+  });
+}
+
+function job(message, done, failed = fail) {
+  const worker = new Worker('worker.js', { type: 'module' });
+  worker.onmessage = ({ data }) => (data.error ? failed(new Error(data.error)) : done(data));
+  worker.onerror = () => fail(new Error('A part of the page did not load. Load the page again.'));
+  worker.postMessage(message);
+  return worker;
+}
+
+$('save').onclick = () => {
+  const { blob, name, width, height, bands } = photo;
+  const number = opened;
+  $('save').disabled = true;
+  $('status').textContent = 'Making the JPEG file';
+  const worker = job({ job: 'save', blob, width, height, bands }, ({ jpeg }) => {
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(jpeg);
+    link.download = `${name.replace(/\.\w+$/, '')}-360.jpg`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+    worker.terminate();
+    if (number !== opened) return;
+    $('save').disabled = false;
+    $('status').textContent = `Panorama saved, ${width} by ${height} pixels`;
+  }, (error) => {
+    worker.terminate();
+    $('save').disabled = false;
+    $('status').textContent = `The panorama is not saved: ${error.message}`;
+  });
+  workers.push(worker);
+};
+
+// ---- Draw
+
+let waiting = false;
+function draw() {
+  if (waiting) return;
+  waiting = true;
+  requestAnimationFrame((time) => {
+    waiting = false;
+    paint(time);
+  });
+}
+
+let before = 0;
+function paint(time) {
+  const mode = modes.find((input) => input.checked).value;
+  const scale = Math.min(devicePixelRatio, 2);
+  const [width, height] = [canvas.clientWidth * scale, canvas.clientHeight * scale].map(Math.round);
+  if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height });
+  screen.clear();
+  $('seam').disabled = !photo || mode === 'file';
+  if (!photo) return;
+  if (mode === 'file') return paintFile(width, height);
+  if (turning) {
+    view.yaw += Math.min(time - before, 50) * 0.004;
+    before = time;
+    draw();
+  }
+  const size = tangents(width, height);
+  // A cell is not wider than 2 degrees.
+  const [columns, rows] = size.map((tan) => 1 + Math.max(1, Math.ceil(tan / RADIANS)));
+  const points = photo.live.points(viewDirections(view.yaw, view.pitch, view.fov, width / height, columns, rows));
+  const corners = new Float32Array(columns * rows * 7);
+  for (let i = 0; i < columns * rows; i++) {
+    corners[7 * i] = (2 * (i % columns)) / (columns - 1) - 1;
+    corners[7 * i + 1] = 1 - (2 * Math.floor(i / columns)) / (rows - 1);
+    corners.set(points.subarray(5 * i, 5 * i + 5), 7 * i + 2);
+  }
+  screen.drawLenses(corners, columns);
+  if (mode === 'corrected') screen.drawPanorama(view.yaw * RADIANS, view.pitch * RADIANS, size);
+}
+
+/** The two round pictures, side by side. */
+function paintFile(width, height) {
+  const fit = Math.min(1, (2 * height) / width);
+  const up = (fit * width) / (2 * height);
+  for (const [lens, left] of [[0, -fit], [1, 0]]) {
+    const corners = [[0, 0], [1, 0], [0, 1], [1, 1]].flatMap(([x, y]) => [left + x * fit, up - 2 * y * up, x, y, x, y, 1 - lens]);
+    screen.drawLenses(new Float32Array(corners), 2);
+  }
+}
+
+/** The tangent of half the field of view, in x and y. */
+function tangents(width, height) {
+  const tan = Math.tan((view.fov / 2) * RADIANS);
+  return [width, height].map((side) => (tan * side) / Math.max(width, height));
+}
+
+// ---- Look around
+
+function look(yaw, pitch) {
+  turning = false;
+  view.yaw = (view.yaw + yaw) % 360;
+  view.pitch = Math.max(-90, Math.min(90, view.pitch + pitch));
+  draw();
+}
+
+function zoom(factor) {
+  turning = false;
+  view.fov = Math.max(20, Math.min(120, view.fov / factor));
+  draw();
+}
+
+/** The degrees for one pixel of the screen, at the centre. */
+const degrees = () => (2 * Math.tan((view.fov / 2) * RADIANS)) / Math.max(canvas.clientWidth, canvas.clientHeight) / RADIANS;
+
+const fingers = new Map();
+canvas.onpointerdown = (event) => {
+  canvas.setPointerCapture(event.pointerId);
+  fingers.set(event.pointerId, event);
+};
+canvas.onpointermove = (event) => {
+  const last = fingers.get(event.pointerId);
+  if (!last) return;
+  fingers.set(event.pointerId, event);
+  const other = [...fingers].find(([id]) => id !== event.pointerId)?.[1];
+  if (other) {
+    const apart = (finger) => Math.hypot(finger.clientX - other.clientX, finger.clientY - other.clientY);
+    return zoom(apart(event) / Math.max(1, apart(last)));
+  }
+  look((last.clientX - event.clientX) * degrees(), (event.clientY - last.clientY) * degrees());
+};
+canvas.onpointerup = canvas.onpointercancel = (event) => fingers.delete(event.pointerId);
+canvas.addEventListener('wheel', (event) => {
+  event.preventDefault();
+  zoom(Math.exp(-event.deltaY * 0.001));
+}, { passive: false });
+canvas.onkeydown = (event) => {
+  const step = view.fov / 12;
+  const keys = {
+    ArrowLeft: () => look(-step, 0), ArrowRight: () => look(step, 0), ArrowUp: () => look(0, step), ArrowDown: () => look(0, -step),
+    '+': () => zoom(1.2), '=': () => zoom(1.2), '-': () => zoom(1 / 1.2),
+  };
+  if (!keys[event.key] || event.ctrlKey || event.metaKey) return;
+  event.preventDefault();
+  keys[event.key]();
+};
+
+/** Turns to the next place on the horizon where the picture goes from one lens to the other. */
+$('seam').onclick = () => {
+  if (photo.seam) {
+    Object.assign(view, photo.seam);
+    photo.seam = null;
+    return look(0, 0);
+  }
+  const yaws = Array.from({ length: 360 }, (_, n) => view.yaw + 20 + n);
+  const points = photo.live.points(new Float32Array(yaws.flatMap((yaw) => [Math.sin(yaw * RADIANS), 0, Math.cos(yaw * RADIANS)])));
+  const next = yaws.findIndex((_, n) => n && points[5 * n + 4] >= 0.5 !== points[5 * n - 1] >= 0.5);
+  if (next < 0) return;
+  Object.assign(view, { yaw: yaws[next], pitch: 0, fov: 50 });
+  look(0, 0);
+};
+
+// ---- The page
+
+for (const input of modes) input.onchange = draw;
+// The file dialog of a phone often does not know .insp, and then the user cannot select the photo.
+if (phone) $('file').removeAttribute('accept');
+$('file').onchange = ({ target }) => {
+  const [file] = target.files;
+  if (file) open(file, file.name);
+  // The same file again is also a change.
+  target.value = '';
+};
+for (const button of examples) {
+  button.onclick = () => example(button.dataset.example);
+}
+function example(name) {
+  const loaded = fetch(`examples/${name}.insp`).then((response) => {
+    if (!response.ok) throw new Error('The example did not load. Try again.');
+    return response.blob();
+  });
+  open(loaded, examples.find((button) => button.dataset.example === name).textContent.trim(), name);
+}
+
+const drags = (event) => event.dataTransfer?.types.includes('Files');
+addEventListener('dragover', (event) => {
+  if (!drags(event)) return;
+  event.preventDefault();
+  document.body.classList.add('dragging');
+});
+addEventListener('dragleave', (event) => event.relatedTarget || document.body.classList.remove('dragging'));
+addEventListener('drop', (event) => {
+  if (!drags(event)) return;
+  event.preventDefault();
+  document.body.classList.remove('dragging');
+  const [file] = event.dataTransfer.files;
+  if (file) open(file, file.name);
+});
+new ResizeObserver(draw).observe(canvas);
+
+const ready = init();
+try {
+  screen = new Screen(canvas);
+  example('mist');
+} catch (error) {
+  $('message').textContent = error.message;
+  $('message').hidden = false;
+}

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Makes the npm packages from the Node.js modules that the release workflow built. It does not publish them.
+# Makes the npm packages from the Node.js modules and the WebAssembly file (bindings/web) that the release workflow built.
+# It does not publish them.
 # Usage (from the repository root): scripts/pack-npm.sh <artifacts folder> <output folder>
 # The artifacts folder contains the node-* folders. Run scripts/third-party-licenses.py before: the packages
-# have its file. This script changes bindings/node, thus use it in CI only.
+# have its file. This script changes bindings/node and bindings/web, thus use it in CI only.
 set -euo pipefail
 
 # Node gives the full paths, also on Windows, where the paths of Git Bash (/c/...) do not work for Node.
@@ -37,5 +38,13 @@ for dir in npm/*/; do
 done
 add_notices .
 # The page of the package on npm shows this file.
+cp ../../README.md .
+npm pack --pack-destination "$out"
+
+# The package for browsers.
+cd ../web
+[ -f insta360-stitch.wasm ] || { echo "no insta360-stitch.wasm"; exit 1; }
+npm pkg set "version=$version"
+add_notices .
 cp ../../README.md .
 npm pack --pack-destination "$out"

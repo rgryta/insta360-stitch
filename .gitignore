@@ -15,3 +15,7 @@ bindings/kotlin/.gradle/
 bindings/kotlin/.kotlin/
 bindings/kotlin/local.properties
 bindings/kotlin/src/androidMain/jniLibs/
+
+# The web package
+/bindings/web/insta360-stitch.wasm
+/site/pkg/

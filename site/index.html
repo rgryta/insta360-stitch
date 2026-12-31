@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- `connect-src 'self'`: the browser itself stops the page from sending a photo to another server. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>insta360-stitch: open an Insta360 photo in your browser</title>
+<meta name="description" content="Look around in a 360 degree photo from an Insta360 camera and save it as a panorama. The photo stays on your device.">
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <div class="stage">
+    <canvas id="view" tabindex="0" role="img" aria-label="360 degree view. Drag or use the arrow keys to look around, plus and minus to zoom."></canvas>
+    <p id="message" class="message" role="alert" hidden></p>
+    <div class="drop" aria-hidden="true">Drop the photo here</div>
+    <div class="tools">
+      <fieldset id="modes">
+        <legend class="hidden">Picture</legend>
+        <label><input type="radio" name="mode" value="file"><span>Camera file</span></label>
+        <label><input type="radio" name="mode" value="joined"><span>Lenses joined</span></label>
+        <label><input type="radio" name="mode" value="corrected" checked><span>Seam corrected</span></label>
+      </fieldset>
+      <button id="seam" type="button">Go to the seam</button>
+    </div>
+  </div>
+
+  <div class="desk">
+    <section class="open">
+      <h1>Open an Insta360 photo in your browser</h1>
+      <p>The page joins the two lens pictures into one 360 degree photo. All the work runs on your own device, and the photo stays there.</p>
+      <label class="button"><input id="file" type="file" accept=".insp,.jpg,.jpeg"><span>Open a photo (.insp)</span></label>
+    </section>
+
+    <section class="examples" aria-labelledby="examples">
+      <h2 id="examples">Or try one of ours</h2>
+      <div>
+        <button type="button" data-example="mist"><img src="examples/mist.jpg" alt="" width="104" height="104"><span>Mountain mist</span></button>
+        <button type="button" data-example="terrace"><img src="examples/terrace.jpg" alt="" width="104" height="104"><span>Terrace</span></button>
+      </div>
+    </section>
+
+    <section class="result" aria-labelledby="name">
+      <h2 id="name">No photo</h2>
+      <p id="facts"></p>
+      <progress id="progress" max="1" value="0" aria-label="Seam correction"></progress>
+      <p id="status" role="status"></p>
+      <button id="save" type="button" class="button" disabled>Save the panorama</button>
+    </section>
+  </div>
+
+  <footer>
+    <p>Made with <a href="https://github.com/rgryta/insta360-stitch">insta360-stitch</a>, a free library that comes close to the result of Insta360 Studio. It also has <a href="https://github.com/rgryta/insta360-stitch/releases/latest">programs for videos</a> and packages for Rust, Node.js, Python, Kotlin and Java.</p>
+    <p>This project is not from Insta360 and has no connection to the company.</p>
+  </footer>
+</main>
+<script type="module" src="main.js"></script>
+</body>
+</html>

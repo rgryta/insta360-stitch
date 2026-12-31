@@ -3,7 +3,7 @@
 `insta360-stitch-viewer` is a window that shows the photos and the videos of the camera as a 360-degree view. It
 stitches the picture when it shows it: you do not export a file first.
 
-After version 0.0.5, each [release](https://github.com/rgryta/insta360-stitch/releases) has the viewer for Linux, macOS
+Each [release](https://github.com/rgryta/insta360-stitch/releases) has the viewer for Linux, macOS
 and Windows (`insta360-stitch-viewer-<version>-<system>`). The programs are not signed: Windows and macOS show a warning
 at the first start. The program for Linux needs glibc 2.35 or later (Ubuntu 22.04, Debian 12). You need a GPU (Vulkan,
 DirectX 12 or Metal). For videos, `ffmpeg` and `ffprobe` (version 5.1 or later) must be on the `PATH`. Ubuntu 22.04 has an
