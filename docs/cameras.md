@@ -1,8 +1,9 @@
 # Validated camera matrix
 
 The library stitches only the cameras and the accessories in this document. For all other cameras and accessories,
-it gives an "unsupported" error. The library does not refuse a recording mode. The tables give the modes that we
-compared with Insta360 Studio. [Comparison](comparison.md) shows pictures. To add a camera or an accessory, see
+it gives an "unsupported" error. The library does not refuse a file because of its recording mode (but see
+[Other modes](#other-modes) for an HDR bracket of 2 photos). The tables give the modes that we compared with Insta360
+Studio. [Comparison](comparison.md) shows pictures. To add a camera or an accessory, see
 [Contributing](development.md#contributing).
 
 ## Cameras and accessories
@@ -25,9 +26,9 @@ compared with Insta360 Studio. [Comparison](comparison.md) shows pictures. To ad
 If the camera itself found the guard (metadata field 104), this value replaces the guard of the settings (field 68), as in
 Insta360 Studio.
 
-An X5 file without the v6 calibration uses the first calibration (field 5) with the polynomial of the
-lens type. For such a file, the library also refuses the standard guard. For the other cameras, the v6 calibration is
-necessary.
+An X5 file without the v6 calibration uses the v3 calibration, or the first calibration (field 5) if there is no v3,
+with the polynomial of the lens type. For such a file, the library also refuses the standard guard. For the X4, the X4 Air
+and the X6, the v6 or the v3 calibration is necessary.
 
 Without a guard, the library uses the v6 calibration without a change, as Insta360 Studio does.
 

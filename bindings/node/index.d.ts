@@ -542,8 +542,8 @@ export declare class VideoStitcher {
   finish(): Promise<Buffer | null>
   /**
    * Stitches frame `n` of the range at once, for a jump. It does not change the sequence of `push`. The seam can be a
-   * little different, because the seam flow does not use the frames near it. To follow a drag, switch `seamFlow` off: it
-   * needs most of the time.
+   * little different, because the seam flow does not use the frames near it and the colour fusion does not use the
+   * frames before it. To follow a drag, switch `seamFlow` off: it needs most of the time.
    * Do not change or transfer `frame` until the promise is done.
    */
   frame(n: number, frame: Buffer): Promise<Buffer>

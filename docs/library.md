@@ -81,9 +81,9 @@ the stitched frames in the same order: the first one comes with the fourth frame
 because the stitch of a frame runs at the same time as the seam flow of a later frame. Without the seam flow, the first
 one comes with the first frame, or one frame later on the GPU. After the last frame, call `finish()` until it gives
 `None`. For a jump, `frame(n, picture)` gives frame n at once, and `seek(n)` starts the sequence again at frame n. A
-frame of a jump can be a little different at the seam, because its seam flow does not use the frames near it. On the
-processor, the sequence is the same to the byte as the video of the CLI without the denoise. Push the stitched frames
-into a `Denoiser` for the denoise. The packages for Node.js, Python, Kotlin and Java have it too. The iOS library
+frame of a jump can be a little different at the seam, because its seam flow does not use the frames near it and its
+colour fusion does not use the frames before it. On the processor, the sequence is the same to the byte as the video of
+the CLI without the denoise. Push the stitched frames into a `Denoiser` for the denoise. The packages for Node.js, Python, Kotlin and Java have it too. The iOS library
 stitches on the processor.
 
 `LiveView` gives the data to draw a video or a photo on a screen without a stitch of the full sphere (see
@@ -199,7 +199,8 @@ file.isTimeShift; // true for a TimeShift (hyperlapse) recording
 file.isBulletTime;
 file.highlightsMs; // The highlight marks, in ms from the first frame: [500, 3033.333]
 file.gpsTrack(); // [{ timeMs, latitude, longitude, altitude }, ...]: one point for each second, empty without GPS data
-await writeFile('track.gpx', file.gpx()); // null without GPS data
+const gpx = file.gpx(); // The text of a GPX file, or null without GPS data
+if (gpx) await writeFile('track.gpx', gpx);
 ```
 
 `timeMs` is the UTC time in ms from 1970-01-01. The positions are smooth, as in the GPX file of Insta360 Studio. For the
@@ -1092,7 +1093,8 @@ Each API has three types of error, and an internal error:
 - **Unsupported**: The library cannot stitch the file, because of the camera, the lens accessory
   or the trailer layout. A retry will not help. Show the preview from the camera instead.
 - **I/O**: A read operation failed, or it gave fewer bytes than necessary. A retry can help. A video stitcher or a denoiser
-  also gives this error when its GPU stops: then make a new one, because each later frame gives the error again.
+  also gives this error when its GPU stops: then make a new one, because each later frame gives an "invalid argument"
+  error.
 - **Invalid argument**: The calling code gave a wrong value, for example a buffer of the wrong size
   or a band outside the photo. Correct the calling code.
 - **Internal error**: A bug in the library. Report it as an issue. Node.js: the message starts with `internal error:`.
@@ -1133,8 +1135,9 @@ Then the library gives "unsupported", because it cannot find the trailer.
 | iOS (arm64 devices, Apple silicon simulator) | - | - | - | Yes (Kotlin/Native only) |
 
 Before each release, the release workflow tests the CLI, the Node.js package, the Python package and the
-Kotlin and Java library on each platform in the table: the jar on each desktop platform, the Android library in an
-Android 16 emulator, and the iOS library in the iOS simulator. The Python wheels are `abi3` wheels for Python 3.11 and
+Kotlin and Java library on each desktop platform in the table. It tests the Android library in an Android 16 emulator
+(x86_64) and the iOS library in the iOS simulator. It builds the libraries for arm64 Android and for iOS devices, but
+does not run them. The Python wheels are `abi3` wheels for Python 3.11 and
 later, and separate wheels for the free-threaded Python 3.14t. There is no source package on PyPI. The release builds of the CLI and of the packages for Linux use glibc 2.17. Thus, they also run on older
 distributions, for example Debian. The [viewer](viewer.md) needs a later one. For a different platform, build the package from the source
 code. You need a Rust toolchain for this.

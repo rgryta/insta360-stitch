@@ -532,7 +532,8 @@ class VideoStitcher:
         """Stitches frame ``n`` of the range at once, for a jump. Releases the GIL.
 
         It does not change the sequence of ``push``. The seam can be a little different, because the seam flow does not
-        use the frames near it. To follow a drag, switch ``seam_flow`` off: it needs most of the time.
+        use the frames near it and the colour fusion does not use the frames before it. To follow a drag, switch
+        ``seam_flow`` off: it needs most of the time.
         """
     async def frame_async(self, n: int, frame: Buffer) -> bytes:
         """The async form of ``frame``."""
