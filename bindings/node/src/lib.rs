@@ -309,11 +309,10 @@ impl Insta360File {
     /// Makes a live view of a photo, with one frame (0). `lensSize` is the height of the photo in the file. For a video,
     /// use `Recording.liveView`.
     #[napi]
-    pub fn live_view(&self, lens_size: u32) -> Result<LiveView> {
+    pub fn live_view(&self, env: Env, lens_size: u32) -> Result<LiveView> {
         guarded(|| {
-            core::LiveView::photo(&self.stitcher, lens_size as usize)
-                .map(LiveView)
-                .map_err(to_js)
+            let view = core::LiveView::photo(&self.stitcher, lens_size as usize);
+            LiveView::of(env, view.map_err(to_js)?)
         })
     }
 
@@ -1540,7 +1539,8 @@ impl Recording {
 
     /// The arguments of ffmpeg (5.1 or later) that give `count` frames from frame `first` of the range to the stitcher.
     /// Without `first` and `count`, they give the full range. A recording of more than one file needs one run after the
-    /// other. The library does not start ffmpeg.
+    /// other. For a `first` that is not 0, call `await video.seek(first)` before the first `push`: else each frame gets the
+    /// rotation of another frame. The library does not start ffmpeg.
     #[napi]
     pub fn decoder_args(
         &self,
@@ -1586,7 +1586,8 @@ impl Recording {
 
     /// The arguments of ffmpeg (5.1 or later) that make the MP4 file `output` from the stitched frames of the range on its
     /// standard input. `width` is the width of the stitched frames. The video gets the sound, the date and the colour tags
-    /// of the recording. For the 360 degree metadata, call `addSphericalMetadata` after it.
+    /// of the recording. For frames with 10 bits, give `tenBits`: else the video is noise, with no error. For the 360
+    /// degree metadata, call `addSphericalMetadata` after it.
     #[napi]
     pub fn encoder_args(
         &self,
@@ -1635,14 +1636,18 @@ impl Recording {
     /// Makes a live view of the frames of the range, for a player. `lensSize` is the size of the lens streams in the file.
     /// `smallCopy`: the file is a small copy of the camera (.lrv).
     #[napi]
-    pub fn live_view(&self, lens_size: u32, small_copy: Option<bool>) -> Result<LiveView> {
+    pub fn live_view(
+        &self,
+        env: Env,
+        lens_size: u32,
+        small_copy: Option<bool>,
+    ) -> Result<LiveView> {
         guarded(|| {
             let small_copy = small_copy.unwrap_or(false);
             let rotations = self.recording.rotations.clone();
             let stitcher = &self.recording.stitcher;
-            core::LiveView::video(stitcher, rotations, lens_size as usize, small_copy)
-                .map(LiveView)
-                .map_err(to_js)
+            let view = core::LiveView::video(stitcher, rotations, lens_size as usize, small_copy);
+            LiveView::of(env, view.map_err(to_js)?)
         })
     }
 
@@ -1803,8 +1808,24 @@ impl Task for CreateVideoStitcher {
 /// pictures on the GPU and draws a mesh over its screen: with `points`, each corner of the mesh gets its position in the
 /// two pictures and the weight to mix them. The seam flow and the colour fusion are not in it: at the seam, a stitched
 /// frame is better.
-#[napi]
+#[napi(custom_finalize)]
 pub struct LiveView(core::LiveView);
+
+impl LiveView {
+    /// The memory of the lens masks (measured), for the garbage collector. The rotations are those of the recording.
+    const BYTES: i64 = 5 << 20;
+
+    fn of(mut env: Env, view: core::LiveView) -> Result<LiveView> {
+        env.adjust_external_memory(Self::BYTES)?;
+        Ok(LiveView(view))
+    }
+}
+
+impl ObjectFinalize for LiveView {
+    fn finalize(self, mut env: Env) -> Result<()> {
+        env.adjust_external_memory(-Self::BYTES).map(drop)
+    }
+}
 
 #[napi]
 impl LiveView {

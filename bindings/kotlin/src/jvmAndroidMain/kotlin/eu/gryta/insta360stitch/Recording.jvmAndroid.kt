@@ -28,7 +28,7 @@ class DecoderOptions(
  *
  * @property first the first frame, from the start of the range.
  * @property count the number of frames. null is the frames to the end of the range.
- * @property tenBits the frames have 10 bits, not 8.
+ * @property tenBits the frames have 10 bits, not 8. Without it, a video of such frames is noise, with no error.
  * @property video the options of the video codec, for example `-c:v libx264 -crf 20`, one element for each word. More output
  *   options are possible here, for example `-an` for a video without sound. If there are none, the codec is libx264, or
  *   libx265 for 10 bits. Else give the codec also: without it, ffmpeg selects one. HEVC gets `-tag:v hvc1` before them.
@@ -76,7 +76,9 @@ actual class Recording private constructor(value: Long) : AutoCloseable {
 
     /**
      * The arguments of ffmpeg (5.1 or later) that give [count] frames from the frame [first] of the range to the stitcher.
-     * Without them, all the frames of the range. A recording of more than one file needs one run after the other.
+     * Without them, all the frames of the range. A recording of more than one file needs one run after the other. For a
+     * [first] that is not 0, call [VideoStitcher.seek] with it before the first `push`: else each frame gets the rotation of
+     * another frame.
      * @throws IllegalArgumentException if the frames are not in the range, or an option is wrong.
      * @throws Insta360UnsupportedException if the header of a file does not have the lens streams.
      */

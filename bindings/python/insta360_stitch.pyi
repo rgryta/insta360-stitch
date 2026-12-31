@@ -373,6 +373,8 @@ class Recording:
         """The arguments of ffmpeg (5.1 or later) that give frames of the range to the stitcher. Releases the GIL.
 
         ``first`` and ``count`` count from the start of the range. Without ``count``, the frames go to the end of the range.
+        For a ``first`` that is not 0, call ``VideoStitcher.seek(first)`` before the first ``push``: else each frame gets the
+        rotation of another frame.
         A recording of more than one file needs one run after the other. The frames of each run come from its standard
         output, for ``VideoStitcher.push``. The library does not start ffmpeg.
 
@@ -400,6 +402,7 @@ class Recording:
         The video gets the sound, the date and the colour tags of the recording. For the 360 degree metadata, call
         ``add_spherical_metadata`` after it. ``width`` is the width of the stitched frames: the height is its half.
         ``first``, ``count`` and the errors are as in ``decoder_args``. ``ten_bits``: the frames have 10 bits, not 8.
+        Without it, a video of such frames is noise, with no error.
 
         ``video`` has the options of the video codec, for example ``["-c:v", "libx264", "-crf", "20"]``. More output options
         are possible here, for example ``-an`` for a video without sound. If there are none, the codec is libx264, or

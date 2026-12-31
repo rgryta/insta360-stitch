@@ -192,6 +192,24 @@ test('the garbage collector knows the memory of an open file', async () => {
   assert.ok(left < 40, `${left} of 60 files are left ${stderr}`);
 });
 
+test('the garbage collector knows the memory of a live view', () => {
+  const script = `
+    const { Insta360File } = require(process.argv[1]);
+    (async () => {
+      const file = await Insta360File.open(process.argv[2]);
+      const views = [];
+      // A new turn: a WeakRef keeps its object to the end of the turn.
+      for (let i = 0; i < 100; i++) views.push(new WeakRef(file.liveView(64))), await new Promise(setImmediate);
+      console.log(views.filter((view) => view.deref()).length);
+    })();`;
+  const module = Object.keys(require.cache).find((path) => path.endsWith('.node'));
+  // A small heap, as for the recordings below.
+  const args = ['--max-old-space-size=64', '-e', script, module, syntheticX5()];
+  const { stdout, stderr } = spawnSync(process.execPath, args, { encoding: 'utf8' });
+  const left = Number(stdout.trim() || NaN);
+  assert.ok(left < 80, `${left} of 100 live views are left ${stderr}`);
+});
+
 test('tells a pure video from the sub media type', async () => {
   // ExtraMetadata field 26 holds the media type; its field 1 is the sub media type. 20 is PUREVIDEO.
   const night = await Insta360File.open(syntheticX5(field(26, field(1, 20)), 'VID_1.insv'));
@@ -746,8 +764,9 @@ for (const objects of [0, 1_200_000]) {
     const args = ['-e', script, script, module, longVideo(t, 1_000_000), String(objects)];
     const { stdout, stderr } = spawnSync(process.execPath, args, {
       encoding: 'utf8',
-      // As in the test of the output below.
-      env: { ...process.env, MALLOC_ARENA_MAX: '1' },
+      // As in the test of the output below. macOS on arm64 keeps the large blocks that a program released, also without a
+      // Worker: 76 MB for each recording.
+      env: { ...process.env, MALLOC_ARENA_MAX: '1', MallocLargeCache: '0' },
     });
     const megabytes = Number(stdout.trim() || NaN);
     // One recording has about 115 MB.

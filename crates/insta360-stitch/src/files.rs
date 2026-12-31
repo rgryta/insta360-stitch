@@ -1,7 +1,7 @@
 //! The files of a camera folder by their names: the parts of a recording, the file of the second lens, and the small
 //! copy.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// A file of a recording or a shot, from [`group_files`].
@@ -39,9 +39,16 @@ pub fn group_files<P: AsRef<Path>>(files: &[P]) -> Vec<Vec<CameraFile>> {
         next.and_then(given).filter(|next| !others.contains(next))
     };
     let main = || files.iter().copied().filter(|file| !others.contains(file));
-    let later: BTreeSet<&Path> = main().filter_map(next).collect();
+    // Each later file with the file before it. `_99` and `_099` have the same next name: it belongs to the first of them.
+    let mut later = BTreeMap::new();
+    for file in main() {
+        if let Some(next) = next(file) {
+            later.entry(next).or_insert(file);
+        }
+    }
+    let next = |file: &Path| next(file).filter(|next| later[next] == file);
     main()
-        .filter(|file| !later.contains(file))
+        .filter(|file| !later.contains_key(file))
         .map(|first| {
             std::iter::successors(Some(first), |file| next(file))
                 .map(|file| CameraFile {
@@ -79,7 +86,8 @@ fn has_camera_name(file: &Path) -> bool {
 pub fn next_part_of(input: &Path) -> Option<PathBuf> {
     let (start, number) = input.file_stem()?.to_str()?.rsplit_once('_')?;
     let next = number.parse::<u32>().ok()?.checked_add(1)?;
-    let width = number.len();
+    // The largest `u32` has 10 digits. `format!` does not permit a width of more than 65535.
+    let width = Some(number.len()).filter(|&width| width <= 10)?;
     let extension = input.extension()?.to_str()?;
     Some(input.with_file_name(format!("{start}_{next:0width$}.{extension}")))
 }
@@ -163,6 +171,20 @@ mod tests {
     }
 
     #[test]
+    fn two_files_with_the_same_next_name_do_not_share_it() {
+        let files = [
+            "VID_20260101_100000_00_099.insv",
+            "VID_20260101_100000_00_100.insv",
+            "VID_20260101_100000_00_99.insv",
+        ];
+        let want = [
+            "VID_20260101_100000_00_099.insv VID_20260101_100000_00_100.insv",
+            "VID_20260101_100000_00_99.insv",
+        ];
+        assert_eq!(groups(&files), want);
+    }
+
+    #[test]
     fn the_file_of_the_second_lens_belongs_to_its_recording() {
         let files = [
             "VID_20260101_100000_00_001.insv",
@@ -191,6 +213,9 @@ mod tests {
         ];
         assert_eq!(groups(&files), files);
         assert_eq!(groups(&["ride_1.insv", "ride_1.insv"]), ["ride_1.insv"]);
+        // More digits than a number of the camera can have, and than `format!` permits.
+        let long = format!("VID_20260101_100000_00_{}1.insv", "0".repeat(70_000));
+        assert_eq!(groups(&[&long]), [&*long]);
         assert!(groups(&[]).is_empty());
     }
 }
