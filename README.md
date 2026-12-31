@@ -6,6 +6,9 @@ not need Insta360 Studio. All the necessary data comes from the file: the factor
 calibration of each camera, the state of the lens guard, and the motion sensor data. The library
 uses the motion sensor data to make the horizon level and, for videos, to stabilize each frame.
 
+**[Try it in your browser](https://rgryta.github.io/insta360-stitch/)** with an example or with your own photo (`.insp`). The
+photo stays on your device.
+
 ![The file from the camera with two round lens images, and below it the panorama from insta360-stitch](https://raw.githubusercontent.com/rgryta/insta360-stitch/main/docs/images/lenses-to-panorama.jpg)
 
 ## Compared with Insta360 Studio
@@ -63,7 +66,7 @@ There is one Rust core. You can use it in these ways:
 | CLI | Release binaries, `cargo install --locked insta360-stitch-cli` | Stitch files manually or in scripts |
 | Viewer | Release binaries | Look at photos and videos in 360 degrees, without an export |
 | Node.js | `npm i @cradgear/insta360-stitch` | Applications, for example [Immich](https://immich.app) |
-| Browser | `npm i @cradgear/insta360-stitch-web` (after version 0.0.6) | Web pages that show and stitch photos, without a server |
+| Browser | `npm i @cradgear/insta360-stitch-web` | Web pages that show and stitch photos, without a server |
 | Python | `pip install insta360-stitch` or `uv add insta360-stitch` | Scripts and photo tools |
 | Kotlin / Java | Gradle: `eu.gryta:insta360-stitch`, Maven: `eu.gryta:insta360-stitch-jvm` | Android, JVM and iOS (Kotlin) applications |
 | Rust | `cargo add insta360-stitch` | All other applications |

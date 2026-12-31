@@ -255,9 +255,9 @@ const denoiser = await Denoiser.create(7680, 3840, 1, settings);
 
 ## Browser
 
-After version 0.0.6, `@cradgear/insta360-stitch-web` is the library for web pages. It is WebAssembly: the photo stays on the
-computer of the user, and you do not need a server for the stitch. It is for photos only, and it has no GPU path. The page in
-[`site/`](https://github.com/rgryta/insta360-stitch/tree/main/site) of this repository uses it.
+`@cradgear/insta360-stitch-web` is the library for web pages. It is WebAssembly: the photo stays on the
+computer of the user, and you do not need a server for the stitch. It is for photos only, and it has no GPU path. [This page](https://rgryta.github.io/insta360-stitch/)
+uses it (its code is in [`site/`](https://github.com/rgryta/insta360-stitch/tree/main/site)).
 
 ```js
 import { init, Insta360File, addPhotoMetadata } from '@cradgear/insta360-stitch-web';
