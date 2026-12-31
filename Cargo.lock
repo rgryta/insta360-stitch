@@ -1356,7 +1356,7 @@ dependencies = [
 
 [[package]]
 name = "insta360-stitch"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "flate2",
  "pollster",
@@ -1371,7 +1371,7 @@ dependencies = [
 
 [[package]]
 name = "insta360-stitch-cli"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "clap",
  "image",
@@ -1384,7 +1384,7 @@ dependencies = [
 
 [[package]]
 name = "insta360-stitch-jni"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "insta360-stitch",
  "jni",
@@ -1392,7 +1392,7 @@ dependencies = [
 
 [[package]]
 name = "insta360-stitch-node"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "insta360-stitch",
  "napi",
@@ -1402,7 +1402,7 @@ dependencies = [
 
 [[package]]
 name = "insta360-stitch-python"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "futures-channel",
  "insta360-stitch",
@@ -1411,7 +1411,7 @@ dependencies = [
 
 [[package]]
 name = "insta360-stitch-viewer"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "cpal",
  "eframe",
@@ -1425,7 +1425,7 @@ dependencies = [
 
 [[package]]
 name = "insta360-stitch-web"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "insta360-stitch",
  "serde_json",
