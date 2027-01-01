@@ -70,7 +70,7 @@ pub use jpeg::{add_photo_metadata, exif_segment, panorama_xmp};
 pub use lens::{band_offset, Lens, LensModel, Mei};
 pub use metadata::{HdrMode, HdrProcessType, MctfProcessType, OffsetState, SubMediaType};
 pub use mp4::{
-    check_different_files, lens_streams, video_key_samples, video_sample_times,
+    check_different_files, lens_streams, video_key_samples, video_sample_times, video_tracks,
     write_spherical_mp4, write_spherical_mp4_file, LensStreams,
 };
 pub use orientation::Stabilization;

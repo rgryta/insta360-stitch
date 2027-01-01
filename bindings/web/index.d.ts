@@ -6,7 +6,7 @@ export declare function init(source?: string | URL | Response | BufferSource | W
 
 /**
  * An Insta360 .insp or .insv file. The open operation reads only its trailer, not the image or the video data.
- * The stitch operations are for photos.
+ * The stitch operations are for photos. To play a video, use `Recording`.
  */
 export declare class Insta360File {
   private constructor();
@@ -52,7 +52,43 @@ export declare class Insta360File {
 }
 
 /**
- * Gives where the two lens pictures show the directions of a view. With it, WebGL can show a photo without a stitch.
+ * A video of the camera (.insv or .lrv), to play it in a live view. The open operation reads only the headers and the
+ * motion data, not the pictures: the browser decodes them.
+ */
+export declare class Recording {
+  private constructor();
+  /**
+   * `secondLens` is the file with the stream of lens 1, when each lens has its own file: for `VID_..._00_001.insv`, it
+   * is `VID_..._10_001.insv` (X3, ONE X2, ONE X).
+   */
+  static open(file: Blob, secondLens?: Blob): Promise<Recording>;
+  /** The frames in one second. Frame n is at the time n / fps. */
+  readonly fps: number;
+  readonly frameCount: number;
+  /** The width of the picture of one lens in the file. */
+  readonly lensSize: number;
+  /** The height of that picture: less than `lensSize` for a Bullet Time clip. */
+  readonly lensHeight: number;
+  /** One video has the two lenses side by side, lens 0 on the left. */
+  readonly sideBySide: boolean;
+  /**
+   * The videos for the `<video>` elements: the one of lens 0 and the one of lens 1, or only one if `sideBySide` is true.
+   * Each is an MP4 file with one video track, and it does not copy the data. The videos of an .insv file are H.264 or
+   * H.265: not each browser can play H.265. Each one has the sound of the file: mute all but the first.
+   */
+  readonly lensVideos: Blob[];
+  /** What is not as usual with this recording, for the user. */
+  readonly notes: string[];
+  /**
+   * Makes a live view of the frames. To find the frame that a `<video>` shows, use the `mediaTime` of
+   * `requestVideoFrameCallback`: `Math.round(mediaTime * fps)`.
+   */
+  liveView(): LiveView;
+}
+
+/**
+ * Gives where the two lens pictures show the directions of a view. With it, WebGL can show a photo or a video without a
+ * stitch.
  * The correction at the seam is not in it.
  */
 export interface LiveView {
@@ -60,9 +96,11 @@ export interface LiveView {
    * `directions` has 3 values for each direction: x (right), y (up) and z (to the centre of the stitched picture). The
    * result has 5 values for each one: x and y in the picture of lens 0, x and y in that of lens 1 (0 to 1, from the top
    * left corner of the lens picture), and the weight of lens 0 (0 to 1). When a weight is 0, the position in that lens
-   * has no meaning.
+   * has no meaning. In a Bullet Time clip, y is less than 0 above the picture: draw black there.
+   *
+   * `frame` is the frame of the video. A photo has only the frame 0, the default.
    */
-  points(directions: Float32Array): Float32Array;
+  points(directions: Float32Array, frame?: number): Float32Array;
 }
 
 /**

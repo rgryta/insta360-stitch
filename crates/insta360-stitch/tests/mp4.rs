@@ -1,5 +1,5 @@
 use insta360_stitch::{
-    check_different_files, lens_streams, video_key_samples, video_sample_times,
+    check_different_files, lens_streams, video_key_samples, video_sample_times, video_tracks,
     write_spherical_mp4, write_spherical_mp4_file, Error,
 };
 use std::io::Cursor;
@@ -76,6 +76,27 @@ fn layout(file: &[u8]) -> (Vec<String>, Vec<u32>) {
 
 fn count(file: &[u8], needle: &[u8]) -> usize {
     file.windows(needle.len()).filter(|w| *w == needle).count()
+}
+
+#[test]
+fn a_video_track_without_its_name_is_not_in_the_file_for_a_player() {
+    let tracks = [
+        track(b"vide", b"hvc1", &[8]),
+        track(b"soun", b"mp4a", &[9]),
+        track(b"vide", b"hvc1", &[10]),
+    ];
+    let mut file = make_box(b"mdat", b"two lenses");
+    file.extend(make_box(b"moov", &tracks.concat()));
+    let positions = video_tracks(&mut Cursor::new(&file)).unwrap();
+    let want: Vec<u64> = (0..file.len() as u64 - 4)
+        .filter(|&at| &file[at as usize..][..4] == b"trak")
+        .map(|at| at - 4)
+        .collect();
+    assert_eq!(positions, [want[0], want[2]]);
+    file[positions[0] as usize + 4..][..4].copy_from_slice(b"free");
+    assert_eq!(video_tracks(&mut Cursor::new(&file)).unwrap(), [want[2]]);
+    assert!(video_tracks(&mut Cursor::new(b"no boxes")).is_err());
+    assert!(video_tracks(&mut Cursor::new(b"")).unwrap().is_empty());
 }
 
 #[test]

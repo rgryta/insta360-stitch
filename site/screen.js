@@ -1,4 +1,4 @@
-// Draws the photo with WebGL 2: the two pictures of the lenses, and over them the rows that are already stitched.
+// Draws a photo or a video with WebGL 2: the two pictures of the lenses, and over them the stitched rows of a photo.
 
 const LENSES = [`#version 300 es
 layout(location = 0) in vec2 place;
@@ -17,7 +17,8 @@ in vec4 v_at;
 in float v_weight;
 out vec4 colour;
 void main() {
-  vec3 a = texture(lens0, v_at.xy).rgb, b = texture(lens1, v_at.zw).rgb;
+  // A Bullet Time clip has no picture above y = 0.
+  vec3 a = texture(lens0, v_at.xy).rgb * step(0.0, v_at.y), b = texture(lens1, v_at.zw).rgb * step(0.0, v_at.w);
   colour = vec4(mix(b, a, clamp(v_weight, 0.0, 1.0)), 1);
 }`];
 
@@ -57,7 +58,7 @@ export class Screen {
     this.panorama = program(gl, PANORAMA);
     gl.useProgram(this.lenses);
     gl.uniform1i(gl.getUniformLocation(this.lenses, 'lens0'), 0);
-    gl.uniform1i(gl.getUniformLocation(this.lenses, 'lens1'), 1);
+    this.lens1 = gl.getUniformLocation(this.lenses, 'lens1');
     gl.useProgram(this.panorama);
     gl.uniform1i(gl.getUniformLocation(this.panorama, 'panorama'), 2);
     this.angles = gl.getUniformLocation(this.panorama, 'angles');
@@ -74,6 +75,8 @@ export class Screen {
       gl.vertexAttribPointer(index, count, gl.FLOAT, false, 28, offset * 4);
     }
     this.textures = [null, null, null];
+    /** For a video: the next pictures, until `swap` shows them. */
+    this.next = [];
   }
 
   /** Makes the texture `unit` and removes the old one first: a photo needs hundreds of MB. */
@@ -102,11 +105,56 @@ export class Screen {
 
   setLenses(pictures) {
     const { gl } = this;
+    this.clearVideo();
     this.texture(2);
     pictures.forEach((picture, unit) => {
       this.texture(unit, picture.width, picture.height);
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, picture);
       this.finish(unit);
+    });
+  }
+
+  clearVideo() {
+    this.next.forEach((texture) => this.gl.deleteTexture(texture));
+    this.next = [];
+    this.sideBySide = false;
+  }
+
+  /** Makes the textures for `count` videos: one video has the two lenses side by side. */
+  setVideos(count) {
+    const { gl } = this;
+    this.clearVideo();
+    this.sideBySide = count === 1;
+    for (const unit of [0, 1, 2]) this.texture(unit);
+    const make = () => {
+      const texture = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      for (const wrap of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, wrap, gl.CLAMP_TO_EDGE);
+      return texture;
+    };
+    for (let unit = 0; unit < count; unit++) {
+      this.textures[unit] = make();
+      this.next[unit] = make();
+    }
+  }
+
+  /** Puts the picture that `video` shows now in the next texture. */
+  upload(unit, video) {
+    const { gl } = this;
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    gl.bindTexture(gl.TEXTURE_2D, this.next[unit]);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+    gl.bindTexture(gl.TEXTURE_2D, this.textures[unit]);
+  }
+
+  swap() {
+    const { gl } = this;
+    this.next.forEach((texture, unit) => {
+      this.next[unit] = this.textures[unit];
+      this.textures[unit] = texture;
+      gl.activeTexture(gl.TEXTURE0 + unit);
+      gl.bindTexture(gl.TEXTURE_2D, texture);
     });
   }
 
@@ -120,6 +168,12 @@ export class Screen {
   drawLenses(corners, columns) {
     const { gl } = this;
     const rows = corners.length / 7 / columns;
+    if (this.sideBySide) {
+      for (let i = 0; i < corners.length; i += 7) {
+        corners[i + 2] /= 2;
+        corners[i + 4] = 0.5 + corners[i + 4] / 2;
+      }
+    }
     const cells = [];
     for (let row = 0; row < rows - 1; row++) {
       for (let column = 0; column < columns - 1; column++) {
@@ -128,6 +182,7 @@ export class Screen {
       }
     }
     gl.useProgram(this.lenses);
+    gl.uniform1i(this.lens1, this.sideBySide ? 0 : 1);
     gl.bindVertexArray(this.mesh);
     gl.bufferData(gl.ARRAY_BUFFER, corners, gl.STREAM_DRAW);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(cells), gl.STREAM_DRAW);

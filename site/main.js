@@ -1,5 +1,6 @@
-import { init, Insta360File, viewDirections } from './pkg/index.js';
+import { init, Insta360File, Recording, viewDirections } from './pkg/index.js';
 import { decode } from './photo.js';
+import { Player } from './player.js';
 import { Screen } from './screen.js';
 
 const $ = (id) => document.getElementById(id);
@@ -11,8 +12,8 @@ const phone = matchMedia('(pointer: coarse)').matches;
 
 const view = { yaw: 0, pitch: 0, fov: 90 };
 let screen;
-/** The open photo: its file, the live view, the size of the panorama, and the rows that are stitched. */
-let photo = null;
+/** The open photo or video: its live view, the `player` of a video, and the panorama of a photo with its rows. */
+let media = null;
 let workers = [];
 /** The number of the last open operation: an older one that comes later must not change the page. */
 let opened = 0;
@@ -21,26 +22,34 @@ const PLACES = {
   mist: { start: { yaw: -20, pitch: -22, fov: 100 }, seam: { yaw: -62, pitch: 10, fov: 30 } },
   terrace: { start: { yaw: 150, pitch: -8, fov: 100 }, seam: { yaw: -78, pitch: -7, fov: 30 } },
 };
+let looked = false;
 let turning = !matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 // ---- Open a photo
 
-async function open(blob, name, example) {
+async function open(blob, name, example, secondLens) {
   const number = ++opened;
   stop();
   for (const button of examples) button.setAttribute('aria-pressed', button.dataset.example === example);
   $('message').hidden = true;
   $('name').textContent = name;
   $('facts').textContent = '';
-  $('progress').value = 0;
+  $('progress').hidden = true;
+  const isVideo = /\.(insv|lrv|mp4)$/i.test(name);
+  $('player').hidden = !isVideo;
+  $('save').hidden = $('corrected').hidden = isVideo;
   $('save').disabled = true;
-  $('status').textContent = 'Opening the photo';
+  $('status').textContent = 'Opening the file';
+  modes.find((input) => input.value === 'live').checked = true;
+  document.querySelector('main').classList.add('started');
+  scrollTo({ top: 0 });
   try {
-    if (/\.(insv|lrv)$/i.test(name)) throw new Error('This is a video. The page shows photos (.insp) only. The programs in the link below also show videos.');
     blob = await blob;
     await ready;
     const file = await Insta360File.open(blob);
     if (file.unsupportedReason) throw new Error(file.unsupportedReason);
+    Object.assign(view, PLACES[example]?.start ?? { yaw: 0, pitch: 0, fov: 90 });
+    if (isVideo) return await openVideo(number, file, await Recording.open(blob, secondLens));
     const picture = await decode(blob);
     const size = picture.height;
     if (picture.width !== 2 * size) throw new Error('The photo does not have two lens pictures side by side.');
@@ -52,44 +61,73 @@ async function open(blob, name, example) {
     if (number !== opened) return pictures.forEach((lensPicture) => lensPicture.close());
     screen.setLenses(pictures);
     pictures.forEach((lensPicture) => lensPicture.close());
-    photo = { blob, name, live: file.liveView(size), width: 2 * lens, height: lens, bands: [], seam: PLACES[example]?.seam };
+    media = { blob, name, live: file.liveView(size), width: 2 * lens, height: lens, bands: null, seam: PLACES[example]?.seam };
     $('facts').textContent = [file.camera, `${2 * size} by ${size} pixels`].filter(Boolean).join(', ');
-    Object.assign(view, PLACES[example]?.start ?? { yaw: 0, pitch: 0, fov: 90 });
+    $('status').textContent = 'Live view: the lenses are joined, and the seam is not corrected yet';
+    $('save').disabled = false;
     draw();
-    stitch(number);
   } catch (error) {
     if (number === opened) fail(error);
   }
 }
 
+async function openVideo(number, file, recording) {
+  if (number !== opened) return;
+  const { fps, frameCount, lensSize, lensHeight } = recording;
+  screen.setVideos(recording.lensVideos.length);
+  const player = await Player.open(recording, screen, () => {
+    if (number !== opened) return;
+    $('time').value = player.frames[0];
+    $('clock').textContent = `${clock(player.frames[0] / fps)} / ${clock(frameCount / fps)}`;
+    draw();
+  }, () => ($('play').textContent = player.playing ? 'Pause' : 'Play'));
+  if (number !== opened) return player.close();
+  media = { player, live: recording.liveView() };
+  $('time').max = frameCount - 1;
+  $('facts').textContent = [file.camera, `${lensSize} by ${lensHeight} pixels for each lens`, `${Math.round(fps)} frames per second`].filter(Boolean).join(', ');
+  $('status').textContent = 'Live view: stabilized, and the seam is not corrected. To correct it and to save the video, use the programs in the link below.';
+  await player.seek(0);
+}
+
+const clock = (seconds) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+
 function fail(error) {
   stop();
-  let text = error.message.replace(/^(unsupported|i\/o error|invalid argument): /, '');
-  if (error instanceof DOMException) text = 'The browser cannot read this photo. The file is possibly damaged.';
-  if (text.startsWith('no Insta360 trailer')) text = 'This is not an original photo from an Insta360 camera, or its copy did not finish. Open the .insp file from the camera.';
+  let text = error.message.replace(/^((unsupported|i\/o error|invalid argument|the recording): )+/, '');
+  if (error instanceof DOMException) text = 'The browser cannot read this file. It is possibly damaged.';
+  if (text.startsWith('no Insta360 trailer')) text = 'This is not an original file from an Insta360 camera, or its copy did not finish. Open the .insp or .insv file from the camera.';
+  if (text.includes('only one lens')) text = 'This camera has a file for each lens. Select the two files together: the names have _00_ and _10_ in the middle.';
   $('message').textContent = text[0].toUpperCase() + text.slice(1);
   $('message').hidden = false;
-  $('status').textContent = 'The photo is not open';
+  $('player').hidden = true;
+  $('status').textContent = 'The file is not open';
   console.error(error);
 }
 
 function stop() {
   for (const worker of workers) worker.terminate();
   workers = [];
-  photo = null;
+  media?.player?.close();
+  media = null;
   draw();
 }
 
 // ---- Stitch the photo in workers, each with its part of the rows
 
-function stitch(number) {
-  const { blob, width, height, bands } = photo;
+/** Starts when the user wants the corrected photo, then `saving` also saves it. */
+function stitch(saving = false) {
+  const number = opened;
+  const { blob, width, height } = media;
+  const bands = (media.bands = []);
   const start = performance.now();
   // Each worker has its own copy of the photo.
   const count = phone ? 2 : Math.min(4, Math.max(1, Math.floor(navigator.hardwareConcurrency / 2)));
   const edge = (n) => Math.round((n * height) / count);
   let rows = 0;
   screen.texture(2, width, height);
+  $('progress').value = 0;
+  $('progress').hidden = false;
+  $('save').disabled = true;
   $('status').textContent = 'Correcting the seam';
   workers = Array.from({ length: count }, (_, n) => {
     return job({ job: 'stitch', blob, width, height, firstRow: edge(n), endRow: edge(n + 1) }, ({ row, data }) => {
@@ -105,6 +143,7 @@ function stitch(number) {
         screen.finish(2);
         $('save').disabled = false;
         $('status').textContent = `Seam corrected in ${((performance.now() - start) / 1000).toFixed(1)} seconds`;
+        if (saving) save();
       }
       draw();
     });
@@ -120,7 +159,12 @@ function job(message, done, failed = fail) {
 }
 
 $('save').onclick = () => {
-  const { blob, name, width, height, bands } = photo;
+  if (media.bands) return save();
+  modes.find((input) => input.value === 'corrected').checked = true;
+  stitch(true);
+};
+function save() {
+  const { blob, name, width, height, bands } = media;
   const number = opened;
   $('save').disabled = true;
   $('status').textContent = 'Making the JPEG file';
@@ -140,7 +184,7 @@ $('save').onclick = () => {
     $('status').textContent = `The panorama is not saved: ${error.message}`;
   });
   workers.push(worker);
-};
+}
 
 // ---- Draw
 
@@ -161,10 +205,11 @@ function paint(time) {
   const [width, height] = [canvas.clientWidth * scale, canvas.clientHeight * scale].map(Math.round);
   if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height });
   screen.clear();
-  $('seam').disabled = !photo || mode === 'file';
-  if (!photo) return;
+  $('seam').disabled = !media || mode === 'file';
+  $('hint').hidden = looked || !media || mode === 'file';
+  if (!media || !width) return;
   if (mode === 'file') return paintFile(width, height);
-  if (turning) {
+  if (turning && !media.player) {
     view.yaw += Math.min(time - before, 50) * 0.004;
     before = time;
     draw();
@@ -172,7 +217,13 @@ function paint(time) {
   const size = tangents(width, height);
   // A cell is not wider than 2 degrees.
   const [columns, rows] = size.map((tan) => 1 + Math.max(1, Math.ceil(tan / RADIANS)));
-  const points = photo.live.points(viewDirections(view.yaw, view.pitch, view.fov, width / height, columns, rows));
+  const directions = viewDirections(view.yaw, view.pitch, view.fov, width / height, columns, rows);
+  const [frame0, frame1] = media.player?.frames ?? [0, 0];
+  const points = media.live.points(directions, frame0);
+  if (frame1 !== frame0) {
+    const lens1 = media.live.points(directions, frame1);
+    for (let i = 0; i < points.length; i += 5) points.set(lens1.subarray(i + 2, i + 4), i + 2);
+  }
   const corners = new Float32Array(columns * rows * 7);
   for (let i = 0; i < columns * rows; i++) {
     corners[7 * i] = (2 * (i % columns)) / (columns - 1) - 1;
@@ -201,15 +252,20 @@ function tangents(width, height) {
 
 // ---- Look around
 
-function look(yaw, pitch) {
+function touched() {
   turning = false;
+  looked = true;
+}
+
+function look(yaw, pitch) {
+  touched();
   view.yaw = (view.yaw + yaw) % 360;
   view.pitch = Math.max(-90, Math.min(90, view.pitch + pitch));
   draw();
 }
 
 function zoom(factor) {
-  turning = false;
+  touched();
   view.fov = Math.max(20, Math.min(120, view.fov / factor));
   draw();
 }
@@ -242,7 +298,7 @@ canvas.onkeydown = (event) => {
   const step = view.fov / 12;
   const keys = {
     ArrowLeft: () => look(-step, 0), ArrowRight: () => look(step, 0), ArrowUp: () => look(0, step), ArrowDown: () => look(0, -step),
-    '+': () => zoom(1.2), '=': () => zoom(1.2), '-': () => zoom(1 / 1.2),
+    ' ': () => media?.player && $('play').click(), '+': () => zoom(1.2), '=': () => zoom(1.2), '-': () => zoom(1 / 1.2),
   };
   if (!keys[event.key] || event.ctrlKey || event.metaKey) return;
   event.preventDefault();
@@ -251,30 +307,56 @@ canvas.onkeydown = (event) => {
 
 /** Turns to the next place on the horizon where the picture goes from one lens to the other. */
 $('seam').onclick = () => {
-  if (photo.seam) {
-    Object.assign(view, photo.seam);
-    photo.seam = null;
+  if (media.seam) {
+    Object.assign(view, media.seam);
+    media.seam = null;
     return look(0, 0);
   }
   const yaws = Array.from({ length: 360 }, (_, n) => view.yaw + 20 + n);
-  const points = photo.live.points(new Float32Array(yaws.flatMap((yaw) => [Math.sin(yaw * RADIANS), 0, Math.cos(yaw * RADIANS)])));
+  const horizon = new Float32Array(yaws.flatMap((yaw) => [Math.sin(yaw * RADIANS), 0, Math.cos(yaw * RADIANS)]));
+  const points = media.live.points(horizon, media.player?.frames[0]);
   const next = yaws.findIndex((_, n) => n && points[5 * n + 4] >= 0.5 !== points[5 * n - 1] >= 0.5);
   if (next < 0) return;
   Object.assign(view, { yaw: yaws[next], pitch: 0, fov: 50 });
   look(0, 0);
 };
 
+// ---- The video
+
+$('play').onclick = () => (media?.player?.playing ? media.player.pause() : media?.player?.play());
+let resume = false;
+$('time').oninput = () => {
+  if (!media?.player) return;
+  resume ||= media.player.playing;
+  media.player.pause();
+  media.player.seek($('time').valueAsNumber);
+};
+$('time').onchange = () => {
+  if (resume) media?.player?.play();
+  resume = false;
+};
+
 // ---- The page
 
-for (const input of modes) input.onchange = draw;
-// The file dialog of a phone often does not know .insp, and then the user cannot select the photo.
+for (const input of modes) {
+  input.onchange = () => {
+    if (input.value === 'corrected' && media && !media.bands) stitch();
+    draw();
+  };
+}
+// The file dialog of a phone often does not know these files, and then the user cannot select them.
 if (phone) $('file').removeAttribute('accept');
 $('file').onchange = ({ target }) => {
-  const [file] = target.files;
-  if (file) open(file, file.name);
+  openFiles(target.files);
   // The same file again is also a change.
   target.value = '';
 };
+/** One file, or the two files of a video with a file for each lens. */
+function openFiles(files) {
+  const second = [...files].find((file) => /_10_[^_]*\.insv$/i.test(file.name));
+  const first = [...files].find((file) => file !== second) ?? second;
+  if (first) open(first, first.name, undefined, first === second ? undefined : second);
+}
 for (const button of examples) {
   button.onclick = () => example(button.dataset.example);
 }
@@ -297,16 +379,15 @@ addEventListener('drop', (event) => {
   if (!drags(event)) return;
   event.preventDefault();
   document.body.classList.remove('dragging');
-  const [file] = event.dataTransfer.files;
-  if (file) open(file, file.name);
+  openFiles(event.dataTransfer.files);
 });
 new ResizeObserver(draw).observe(canvas);
 
 const ready = init();
 try {
   screen = new Screen(canvas);
-  example('mist');
 } catch (error) {
+  document.querySelector('main').classList.add('started');
   $('message').textContent = error.message;
   $('message').hidden = false;
 }
