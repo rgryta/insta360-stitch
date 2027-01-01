@@ -19,7 +19,8 @@ Studio. [Comparison](comparison.md) shows pictures. To add a camera or an access
 | Insta360 X3 | No guard (0) | v3 | Validated on one photo and one video |
 | Insta360 ONE X2 | No guard (0) | v3, or the first calibration (field 5) if v3 is the default of all cameras | Validated on two photos and one video |
 | Insta360 ONE X | No guard (0) | First calibration (field 5) | Validated on one photo and two videos; the level of a video is different (see below) |
-| All cameras | Diving housing, ND filters, other states | - | Refused: not measured |
+| Insta360 X4 | Invisible Dive Case (3), above water and under water | v6 or v3, with the curve of the dive case | Compared on one recording (see [Dive case](#dive-case-of-the-x4)) |
+| All cameras | Other diving housings, ND filters, other states | - | Refused: not measured |
 | Other cameras, for example the ONE R and the ONE RS | - | - | Refused |
 | X3, ONE X2, ONE X | Lens guards | - | Refused: we have no file with a guard |
 
@@ -96,6 +97,18 @@ shift of the frame.
   other frames, it decreased from 1.4 to 1.3 and 1.4 levels. The Studio export is approximately 0.6 level darker than the
   source.
 - The seam flow of these cameras uses the limits and the strip masks of the X5.
+
+## Dive case of the X4
+
+Insta360 Studio has a lens curve (angle to radius) for the dive case above water (its lens type 87) and one under
+water (lens type 86). The library fits the radial terms and the focal length of the calibration to this curve. This is
+our own fit: it differs from the curve by up to 0.35% of the radius at 90 degrees.
+
+We compared one 8K recording with the exports of Insta360 Studio at two times (above water and under water), each with
+the two Studio settings. The comparison used stitches of the low-resolution copy (`.lrv`) at 3328x1664, scaled to
+1664x832. The mean absolute difference (0 to 255 levels, grey) was 6.5 above water and 2.7 under water with the
+correct setting, and 10.7 to 28.6 with the other one. With one frame of the recording (7680x3840) at each time, the
+difference (all channels) was 9.0 above water and 4.4 under water, and 31.7 and 12.8 with the other setting. We have no dive case file of a different camera.
 
 ## X3, ONE X2 and ONE X
 

@@ -40,7 +40,7 @@ of a camera with one lens:
 | `stitchable`, `reason` | If the library can stitch the file. If not, the reason. |
 | `camera` | The name of the camera, for example `Insta360 X5`. `null` if the file does not have it. |
 | `lensType` | The lens type of the camera (113 for the X5). |
-| `accessory`, `offsetState` | The name and the number of the lens guard or accessory: for example `Protect_A` (4, the standard guard), `Protect_S` (5, the premium guard), `DivingWater` (2) or `Filter_ND16` (7). Without one, `null` and 0. |
+| `accessory`, `offsetState` | The name and the number of the lens guard or accessory: for example `Protect_A` (4, the standard guard), `Protect_S` (5, the premium guard), `DivingWater23` (3, the dive case of the X4, see [Dive case](#dive-case)), `DivingWater` (2) or `Filter_ND16` (7). Without one, `null` and 0. |
 | `recordingMode`, `subMediaType` | The name and the number of the recording mode, for example `VIDEO_TIMESHIFT` (9). `null` if the file has none. |
 | `hdr` | `true` for an HDR video, and for a photo of an HDR bracket. |
 | `iso` | The ISO of the recording, or `null` with automatic exposure. |
@@ -205,6 +205,20 @@ the desktop (with `--no-denoise`: 455 MB in place of 375 MB, and 580 MB in place
 width that is a multiple of 8. Without a GPU, the processor does the stitch, and the command shows the reason. To use
 the processor when there is a GPU, use `--gpu off` or set the environment variable `INSTA360_STITCH_NO_GPU` (to any
 value).
+
+### Dive case
+
+The CLI stitches files of the Insta360 X4 in its Invisible Dive Case (offset state 3). The file records the dive case,
+but not if the camera was under water, and the two need different lens models. Give it with `--dive-case`, as the two
+"Diving Shell" options of Insta360 Studio:
+
+| `--dive-case` | Use |
+|---|---|
+| `underwater` (the default) | The camera was under water. |
+| `above-water` | The camera was in the air, for example on the boat. |
+
+Without the option, the CLI shows a warning. The option applies to all frames of the output. For a recording that is
+partly under water, stitch the parts with `--start` and `--end`. The `photo` command has the same option.
 
 ### Recordings with two files
 

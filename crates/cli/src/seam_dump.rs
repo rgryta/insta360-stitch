@@ -126,12 +126,13 @@ pub fn seam_dump(
         camera_trim: false,
         bullet_time_view: false,
     };
-    let (parts, recording) = open_recording(
+    let (parts, mut recording) = open_recording(
         &options.ffprobe,
         &[input.to_path_buf()],
         options.second_lens.as_deref(),
         &recording_options,
     )?;
+    recording.stitcher.trailer.dive_case = options.dive_case();
     let probe = &parts[0].probe;
     check_lens_lengths(input, probe, 0.0, options.end)?;
     if probe.lens_height != probe.lens_size || probe.side_by_side {

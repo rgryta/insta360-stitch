@@ -555,6 +555,89 @@ fn a_closed_pipe_for_the_messages_does_not_stop_a_video() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The v3 calibration of an X4 (lens type 71).
+const X4_V3: &str = "2_1.948170_4613.170_4612.890_2983.650_2988.600_0.223_-0.157_90.838_0.000000_0.000000_0.000000_0.39621112_1.26527703_-3.94960976_0.00057770_-0.00047401_11904_5952_71_1.948170_4625.440_4624.590_8931.390_2990.310_-0.163_-0.110_89.791_-0.000801_-0.000053_-0.027068_0.39317223_1.25054753_-3.93709254_-0.00028935_-0.00107658_11904_5952_71_199424";
+
+/// The trailer of an X4 file with the offset state `accessory`.
+fn x4_trailer(accessory: u64) -> Vec<u8> {
+    let imu = trailer::imu_samples(1000, 1000, [0, 0, -1024], 1_000_000);
+    let fields = [
+        trailer::field_bytes(2, b"Insta360 X4"),
+        trailer::field_bytes(5, trailer::OFFSET.replace("_1137", "_1095").as_bytes()),
+        trailer::field_varint(24, 1_000_000),
+        trailer::field_bytes(54, X4_V3.as_bytes()),
+        trailer::field_varint(68, accessory),
+    ];
+    let records = [trailer::record(0x300, &imu), trailer::metadata(&fields)];
+    trailer::trailer(&records)
+}
+
+#[test]
+fn a_video_uses_the_lens_model_of_the_dive_case_option() {
+    if !has("ffmpeg") || !has("ffprobe") {
+        return;
+    }
+    let (dir, _) = synthetic_insv("dive-video", false);
+    let input = dir.join("dive.insv");
+    let mut insv = std::fs::read(dir.join("lenses.mp4")).unwrap();
+    insv.extend_from_slice(&x4_trailer(3));
+    std::fs::write(&input, insv).unwrap();
+    let stitch = |name: &str, args: &[&str]| {
+        let output = dir.join(name);
+        let status = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+            .arg("video")
+            .args([&input, &output])
+            .args(["--no-denoise", "--gpu", "off"])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        std::fs::read(output).unwrap()
+    };
+    let default = stitch("default.mp4", &[]);
+    let under = stitch("under.mp4", &["--dive-case", "underwater"]);
+    let above = stitch("above.mp4", &["--dive-case", "above-water"]);
+    assert!(default == under);
+    assert!(default != above);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_dive_case_gives_a_warning_that_names_the_option() {
+    let path = std::env::temp_dir().join(format!("insta360-dive-{}.insp", std::process::id()));
+    let out = path.with_extension("jpg");
+    // The file has no picture: the command stops after the warning.
+    let stitch = |accessory: u64, args: &[&str]| {
+        let imu = trailer::imu_samples(2, 1000, [0, 0, -1024], 1_000_000);
+        let fields = [
+            trailer::field_bytes(2, b"Insta360 X4"),
+            trailer::field_bytes(5, trailer::OFFSET.replace("_1137", "_1095").as_bytes()),
+            trailer::field_bytes(54, X4_V3.as_bytes()),
+            trailer::field_varint(68, accessory),
+        ];
+        let records = [trailer::record(0x300, &imu), trailer::metadata(&fields)];
+        std::fs::write(&path, trailer::trailer(&records)).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"))
+            .arg("photo")
+            .args([&path, &out])
+            .args(args)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let default = stitch(3, &[]);
+    assert!(default.contains("--dive-case above-water"), "{default}");
+    for place in ["underwater", "above-water"] {
+        let given = stitch(3, &["--dive-case", place]);
+        assert!(!given.contains("warning"), "{given}");
+    }
+    let none = stitch(0, &["--dive-case", "underwater"]);
+    assert!(none.contains("--dive-case has no effect"), "{none}");
+    let plain = stitch(0, &[]);
+    assert!(!plain.contains("warning"), "{plain}");
+    std::fs::remove_file(&path).unwrap();
+}
+
 #[test]
 fn info_gives_the_names_of_the_recording_mode_and_the_accessory() {
     let path = std::env::temp_dir().join(format!("insta360-info-{}.insp", std::process::id()));

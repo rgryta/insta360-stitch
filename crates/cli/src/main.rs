@@ -18,9 +18,9 @@ use insta360_stitch::{
     check_different_files, exif_segment, first_lens_of, gps_track, group_files, lens_streams,
     merge_bracket, next_part_of, panorama_xmp, preview_rgb, read_preview, second_lens_of,
     stitch_photo_band, trailer_length, write_spherical_mp4_file, Defringer, DenoiseSettings,
-    Denoiser, FrameOptions, GpuMode, Image, LensModel, LensStreams, PhotoSeam, RecordingOptions,
-    SeamModel, Stabilization, Stitcher, Trailer, VideoStitcher, VideoStitcherOptions,
-    MAX_VIDEO_WIDTH, TAIL_LENGTH,
+    Denoiser, DiveCase, FrameOptions, GpuMode, Image, LensModel, LensStreams, PhotoSeam,
+    RecordingOptions, SeamModel, Stabilization, Stitcher, Trailer, VideoStitcher,
+    VideoStitcherOptions, MAX_VIDEO_WIDTH, TAIL_LENGTH,
 };
 use jpeg_encoder::{ColorType, Encoder, EncodingError};
 use rayon::prelude::*;
@@ -107,6 +107,9 @@ enum Commands {
         /// is not supported
         #[arg(long = "bracket", value_name = "PHOTO")]
         bracket: Vec<PathBuf>,
+        /// For a file with a dive case (Insta360 X4): where the camera was. The default is underwater
+        #[arg(long, value_name = "WHERE")]
+        dive_case: Option<DiveCaseArg>,
     },
     /// Writes the small preview that the camera stitched, as a JPEG
     Preview { input: PathBuf, output: PathBuf },
@@ -225,6 +228,12 @@ struct VideoOptions {
     /// Insta360 export ("Chromatic Calibration"), calculated from that frame. Without it, the stitch is faster
     #[arg(long)]
     no_color_fusion: bool,
+    /// For a recording with a dive case (Insta360 X4): where the camera was. The file does not record this, and the
+    /// two need different lens models, as the two "Diving Shell" options of Insta360 Studio. One setting applies to
+    /// the whole video: for a recording that is partly under water, stitch the parts with `--start` and `--end`. The
+    /// default is underwater
+    #[arg(long, value_name = "WHERE")]
+    dive_case: Option<DiveCaseArg>,
     /// The time of the first frame to stitch, in seconds. A frame is in the range when its time (frame number
     /// divided by the frame rate) is from `--start` to `--end`, with 1 ms of tolerance, as the Studio export of a
     /// time range. The default is the start of the video
@@ -270,6 +279,11 @@ struct VideoOptions {
 }
 
 impl VideoOptions {
+    /// The lens model for a file with a dive case.
+    fn dive_case(&self) -> DiveCase {
+        self.dive_case.map(DiveCase::from).unwrap_or_default()
+    }
+
     fn decoder(&self, lens_size: usize) -> DecoderArgs {
         DecoderArgs {
             scaled_lens_size: Some(lens_size),
@@ -288,6 +302,21 @@ enum StudioEncoder {
     Libx265,
     #[value(name = "hevc_nvenc")]
     HevcNvenc,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum DiveCaseArg {
+    Underwater,
+    AboveWater,
+}
+
+impl From<DiveCaseArg> for DiveCase {
+    fn from(value: DiveCaseArg) -> Self {
+        match value {
+            DiveCaseArg::Underwater => DiveCase::Underwater,
+            DiveCaseArg::AboveWater => DiveCase::AboveWater,
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -342,12 +371,14 @@ fn main() -> ExitCode {
             quality,
             level_from,
             bracket,
+            dive_case,
         } => photo(
             &input,
             &output,
             quality,
             level_from.as_deref(),
             &bracket,
+            dive_case,
             gpu,
         ),
         Commands::Preview { input, output } => preview(&input, &output),
@@ -814,12 +845,27 @@ fn check_output(input: &Path, output: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A file with a dive case does not tell if the camera was under water: says which lens model the stitch uses.
+fn warn_dive_case(trailer: &Trailer, option: Option<DiveCaseArg>) {
+    match (trailer.has_dive_case(), option) {
+        (true, None) => eprintln!(
+            "insta360-stitch: warning: the camera was in a dive case. The stitch uses the lens model for under water. \
+             For footage above water, add --dive-case above-water"
+        ),
+        (false, Some(_)) => eprintln!(
+            "insta360-stitch: warning: --dive-case has no effect: the file has no dive case"
+        ),
+        _ => {}
+    }
+}
+
 fn photo(
     input: &Path,
     output: &Path,
     quality: u8,
     level_from: Option<&Path>,
     bracket: &[PathBuf],
+    dive_case: Option<DiveCaseArg>,
     gpu: GpuMode,
 ) -> Result<()> {
     let mut damaged = Vec::new();
@@ -829,6 +875,7 @@ fn photo(
         quality,
         level_from,
         bracket,
+        dive_case,
         gpu,
         &mut damaged,
     )?;
@@ -842,12 +889,14 @@ fn photo(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn stitch_photo_file(
     input: &Path,
     output: &Path,
     quality: u8,
     level_from: Option<&Path>,
     bracket: &[PathBuf],
+    dive_case: Option<DiveCaseArg>,
     gpu: GpuMode,
     damaged: &mut Vec<String>,
 ) -> Result<()> {
@@ -874,7 +923,8 @@ fn stitch_photo_file(
         }
         None => None,
     };
-    let trailer = trailer_of(input)?;
+    let mut trailer = trailer_of(input)?;
+    trailer.dive_case = dive_case.map(DiveCase::from).unwrap_or_default();
     let level = if bracket.is_empty() {
         level
     } else {
@@ -896,8 +946,11 @@ fn stitch_photo_file(
         Ok(stitcher)
     };
     let mut stitchers = vec![stitcher_for(input, trailer)?];
+    warn_dive_case(&stitchers[0].trailer, dive_case);
     for other in bracket {
-        stitchers.push(stitcher_for(other, trailer_of(other)?)?);
+        let mut trailer = trailer_of(other)?;
+        trailer.dive_case = stitchers[0].trailer.dive_case;
+        stitchers.push(stitcher_for(other, trailer)?);
     }
     // The messages and the errors keep the order of the photos.
     let decode = |path: &&Path| {
@@ -1577,8 +1630,10 @@ fn video(inputs: &[PathBuf], output: &Path, options: &VideoOptions, gpu: GpuMode
     let output = &link_target(output)?;
     // A wrong model file stops the command here, before ffprobe and ffmpeg start.
     let seam_model = seam_model_of(options.seam_model.as_deref())?;
-    let stitcher = Stitcher::new(trailer_of(input)?);
+    let mut stitcher = Stitcher::new(trailer_of(input)?);
+    stitcher.trailer.dive_case = options.dive_case();
     check_supported(input, &stitcher)?;
+    warn_dive_case(&stitcher.trailer, options.dive_case);
     if let Some(second_lens) = &options.second_lens {
         check_different_files(second_lens, output)?;
     }
@@ -1594,8 +1649,10 @@ fn video(inputs: &[PathBuf], output: &Path, options: &VideoOptions, gpu: GpuMode
         bullet_time_view: options.bullet_time_view,
     };
     let second_lens = options.second_lens.as_deref();
-    let (parts, recording) =
+    let (parts, mut recording) =
         open_recording(&options.ffprobe, inputs, second_lens, &recording_options)?;
+    // The recording has its own copy of the trailer.
+    recording.stitcher.trailer.dive_case = stitcher.trailer.dive_case;
     let mut before = 0;
     for part in &parts {
         let start = before as f64 / part.probe.fps;
@@ -2233,7 +2290,7 @@ mod tests {
         let cut_video = folder.join("cut.insv");
         std::fs::copy(&cut, &cut_video).unwrap();
         let photo = |input: &Path, level: Option<&Path>, bracket: &[PathBuf]| {
-            photo(input, &output, 95, level, bracket, GpuMode::Off).unwrap_err()
+            photo(input, &output, 95, level, bracket, None, GpuMode::Off).unwrap_err()
         };
         for error in [
             info(&cut).unwrap_err(),
@@ -2282,7 +2339,7 @@ mod tests {
         let whole = folder.join("whole.insp");
         std::fs::write(&whole, fixture).unwrap();
         let photo = |input: &Path, bracket: &[PathBuf]| {
-            photo(input, &output, 95, None, bracket, GpuMode::Off)
+            photo(input, &output, 95, None, bracket, None, GpuMode::Off)
                 .unwrap_err()
                 .to_string()
         };
@@ -2416,10 +2473,19 @@ mod tests {
         .unwrap();
         let out = folder.join("merged.jpg");
         let others = [photo_file.clone(), photo_file.clone()];
-        photo(&photo_file, &out, 95, None, &others, GpuMode::Auto).unwrap();
+        photo(&photo_file, &out, 95, None, &others, None, GpuMode::Auto).unwrap();
         assert!(std::fs::metadata(&out).unwrap().len() > 0);
         let two = folder.join("two.jpg");
-        let error = photo(&photo_file, &two, 95, None, &others[..1], GpuMode::Auto).unwrap_err();
+        let error = photo(
+            &photo_file,
+            &two,
+            95,
+            None,
+            &others[..1],
+            None,
+            GpuMode::Auto,
+        )
+        .unwrap_err();
         assert!(error.to_string().contains("2 exposures"), "{error}");
         assert!(!two.exists());
         let error = photo(
@@ -2428,6 +2494,7 @@ mod tests {
             95,
             None,
             &[out.clone(), photo_file.clone()],
+            None,
             GpuMode::Auto,
         )
         .unwrap_err();
@@ -2487,7 +2554,7 @@ mod tests {
         photo_file_with(&exposures[2], |v| v / 2 + 128, None, false);
         let stitched = |input: &Path, others: &[PathBuf]| {
             let out = folder.join("out.jpg");
-            photo(input, &out, 95, None, others, GpuMode::Off).unwrap();
+            photo(input, &out, 95, None, others, None, GpuMode::Off).unwrap();
             std::fs::read(&out).unwrap()
         };
         let merged = stitched(&exposures[1], &[exposures[0].clone(), exposures[2].clone()]);
@@ -2505,7 +2572,7 @@ mod tests {
         let exif: &[u8] = b"Exif\0\0MM\0*\0\0\0\x08\0\0\0\0\0\0";
         photo_file_with(&input, |v| v, Some(exif), false);
         assert_eq!(exif_segment(open(&input).unwrap()), Some(exif.to_vec()));
-        photo(&input, &out, 95, None, &[], GpuMode::Off).unwrap();
+        photo(&input, &out, 95, None, &[], None, GpuMode::Off).unwrap();
         assert_eq!(exif_segment(open(&out).unwrap()), Some(exif.to_vec()));
         std::fs::remove_dir_all(&folder).unwrap();
     }
@@ -2543,15 +2610,15 @@ mod tests {
         // The second half of the picture data is not there, as in a copy that did not finish.
         let cut = write("cut.insp", &jpeg[..jpeg.len() / 2]);
         let out = folder.join("out.jpg");
-        photo(&good, &out, 90, None, &[], GpuMode::Off).unwrap();
+        photo(&good, &out, 90, None, &[], None, GpuMode::Off).unwrap();
         // The camera writes a restart marker between the last data and the end mark. This is not damage.
         let data = &jpeg[..jpeg.len() - 2];
         for marker in 0xd0..=0xd7 {
             let camera = write("camera.insp", &[data, &[0xff, marker, 0xff, 0xd9]].concat());
-            photo(&camera, &out, 90, None, &[], GpuMode::Off).unwrap();
+            photo(&camera, &out, 90, None, &[], None, GpuMode::Off).unwrap();
         }
         std::fs::remove_file(&out).unwrap();
-        let error = photo(&cut, &out, 90, None, &[], GpuMode::Off).unwrap_err();
+        let error = photo(&cut, &out, 90, None, &[], None, GpuMode::Off).unwrap_err();
         let error = error.to_string();
         assert!(
             error.contains("damaged") && error.contains("cut.insp"),
@@ -2562,12 +2629,12 @@ mod tests {
         // The error is about the first damaged photo, although the photos are decoded at the same time.
         let last = write("last.insp", &jpeg[..jpeg.len() / 2]);
         let others = [good.clone(), cut, last];
-        let error = photo(&good, &out, 90, None, &others, GpuMode::Off).unwrap_err();
+        let error = photo(&good, &out, 90, None, &others, None, GpuMode::Off).unwrap_err();
         assert!(error.to_string().contains("cut.insp"), "{error}");
         // The second half is not there, but the end mark is.
         let ended = [&jpeg[..jpeg.len() / 2], &[0xff, 0xd9]].concat();
         let ended = write("ended.insp", &ended);
-        let error = photo(&ended, &out, 90, None, &[], GpuMode::Off).unwrap_err();
+        let error = photo(&ended, &out, 90, None, &[], None, GpuMode::Off).unwrap_err();
         assert!(error.to_string().contains("damaged"), "{error}");
         std::fs::remove_dir_all(&folder).unwrap();
     }
@@ -2585,7 +2652,7 @@ mod tests {
         bytes[header + 7..header + 9].copy_from_slice(&16388u16.to_be_bytes());
         let (input, output) = (folder.join("large.insp"), folder.join("out.jpg"));
         std::fs::write(&input, bytes).unwrap();
-        let error = photo(&input, &output, 90, None, &[], GpuMode::Off).unwrap_err();
+        let error = photo(&input, &output, 90, None, &[], None, GpuMode::Off).unwrap_err();
         let error = error.to_string();
         assert!(
             error.contains("large.insp") && error.contains("16388 x 8194"),
@@ -2607,13 +2674,13 @@ mod tests {
         bytes[at + 1] = 0x7e;
         let (input, output) = (folder.join("still.insp"), folder.join("out.jpg"));
         std::fs::write(&input, bytes).unwrap();
-        let error = photo(&input, &output, 95, None, &[], GpuMode::Off).unwrap_err();
+        let error = photo(&input, &output, 95, None, &[], None, GpuMode::Off).unwrap_err();
         let error = error.to_string();
         assert!(
             error.contains("still.insp") && error.contains("--level-from"),
             "{error}"
         );
-        photo(&input, &output, 95, Some(&whole), &[], GpuMode::Off).unwrap();
+        photo(&input, &output, 95, Some(&whole), &[], None, GpuMode::Off).unwrap();
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -2627,7 +2694,7 @@ mod tests {
         )
         .unwrap();
         let (plain, same) = (folder.join("plain.jpg"), folder.join("same.jpg"));
-        photo(&photo_file, &plain, 95, None, &[], GpuMode::Auto).unwrap();
+        photo(&photo_file, &plain, 95, None, &[], None, GpuMode::Auto).unwrap();
         // The photo as its own reference gives its own level, thus the same output.
         photo(
             &photo_file,
@@ -2635,6 +2702,7 @@ mod tests {
             95,
             Some(&photo_file),
             &[],
+            None,
             GpuMode::Auto,
         )
         .unwrap();
@@ -2651,11 +2719,12 @@ mod tests {
             95,
             Some(&not_a_photo),
             &[],
+            None,
             GpuMode::Auto
         )
         .is_err());
         assert!(!out.exists());
-        let error = photo(&photo_file, &out, 95, Some(&out), &[], GpuMode::Auto)
+        let error = photo(&photo_file, &out, 95, Some(&out), &[], None, GpuMode::Auto)
             .unwrap_err()
             .to_string();
         assert!(error.contains("--level-from"), "{error}");
@@ -2668,6 +2737,7 @@ mod tests {
             95,
             Some(&on_its_side),
             &[],
+            None,
             GpuMode::Auto,
         )
         .unwrap();
@@ -2763,7 +2833,7 @@ mod tests {
         let file = folder.join("VID_1.insv");
         std::fs::write(&file, b"original footage").unwrap();
         let results = [
-            photo(&file, &file, 95, None, &[], GpuMode::Auto),
+            photo(&file, &file, 95, None, &[], None, GpuMode::Auto),
             preview(&file, &file),
             video(
                 std::slice::from_ref(&file),
@@ -2798,6 +2868,7 @@ mod tests {
             no_seam_flow: false,
             seam_model: None,
             seam_mix: false,
+            dive_case: None,
             no_color_fusion: false,
             bullet_time_view: false,
             no_denoise: false,
@@ -3515,8 +3586,8 @@ mod tests {
         )
         .unwrap();
         let (auto, off) = (folder.join("auto.jpg"), folder.join("off.jpg"));
-        photo(&photo_file, &auto, 95, None, &[], GpuMode::Auto).unwrap();
-        photo(&photo_file, &off, 95, None, &[], GpuMode::Off).unwrap();
+        photo(&photo_file, &auto, 95, None, &[], None, GpuMode::Auto).unwrap();
+        photo(&photo_file, &off, 95, None, &[], None, GpuMode::Off).unwrap();
         let decode = |path: &Path| image::open(path).unwrap().to_rgb8().into_raw();
         let (auto, off) = (decode(&auto), decode(&off));
         assert_eq!(auto.len(), off.len());

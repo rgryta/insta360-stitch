@@ -143,6 +143,17 @@ pub(crate) struct PreviewLocation {
     pub offset: u64,
 }
 
+/// Where a camera in a dive case was. The file records only the dive case, not the water, and the two need
+/// different lens models.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DiveCase {
+    /// The dive case was under water (Insta360 Studio "Diving Shell (Under water)").
+    #[default]
+    Underwater,
+    /// The dive case was in the air (Insta360 Studio "Diving Shell (Above water)").
+    AboveWater,
+}
+
 /// The data in a trailer that the stitcher needs.
 #[derive(Debug, Clone)]
 pub struct Trailer {
@@ -161,6 +172,9 @@ pub struct Trailer {
     pub window_crop: Option<[f64; 6]>,
     /// The lens guard or accessory (ExtraMetadata field 68).
     pub offset_state: OffsetState,
+    /// The lens model for a file with a dive case. It is not in the file: set it before the stitch. A
+    /// [`crate::Recording`] has its own copy of the trailer: set it in `recording.stitcher.trailer`.
+    pub dive_case: DiveCase,
     /// The recording mode (ExtraMetadata field 26, first value), if the file has one.
     pub sub_media_type: Option<SubMediaType>,
     /// The ISO that the user set by hand (ExtraMetadata field 109, value 3). `None` if the exposure was automatic: the
@@ -297,6 +311,11 @@ impl Trailer {
     /// `PHOTO_NORMAL` or `PHOTO_HDR`. `None` if the file has no mode, or one that this library does not know.
     pub fn recording_mode(&self) -> Option<&'static str> {
         self.sub_media_type?.name()
+    }
+
+    /// Is `true` for a file with a dive case that the library can stitch: [`Trailer::dive_case`] then applies.
+    pub fn has_dive_case(&self) -> bool {
+        self.offset_state == OffsetState::DivingWater23
     }
 
     /// The name of the lens guard or accessory, as Insta360 Studio has it: for example `Protect_A` (the standard lens
@@ -1274,6 +1293,7 @@ fn parse_metadata(metadata: &[u8]) -> Result<Trailer> {
         mei_calibration: None,
         window_crop: None,
         offset_state: OffsetState::Common,
+        dive_case: DiveCase::default(),
         sub_media_type: None,
         iso: None,
         hdr_mode: None,
