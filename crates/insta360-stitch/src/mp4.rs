@@ -682,6 +682,24 @@ fn video_streams<R: Read + Seek>(input: &mut R) -> Result<Vec<LensStreams>> {
     Ok(streams)
 }
 
+/// The positions of the video tracks (`trak` boxes) in an MP4 file, in order.
+///
+/// Most players show only the first video track, thus only one lens. For the other one, write `free` over the 4 bytes
+/// at the position + 4 of the first track, in a copy of the file: then a player does not see that track.
+pub fn video_tracks<R: Read + Seek>(input: &mut R) -> Result<Vec<u64>> {
+    let Some(moov) = read_moov(input)? else {
+        return Ok(Vec::new());
+    };
+    let start = top_level(input, Some(b"moov"))?
+        .last()
+        .map_or(0, |moov| moov.start);
+    let mut tracks = Vec::new();
+    while let Some(path) = video_path(&moov, tracks.len())? {
+        tracks.push(start + path.trak.start);
+    }
+    Ok(tracks)
+}
+
 /// The `moov` box of an MP4 file, and the path to a video track in it.
 fn video_track<R: Read + Seek>(
     input: &mut R,

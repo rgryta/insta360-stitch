@@ -1,7 +1,7 @@
 {
   "name": "@cradgear/insta360-stitch-web",
   "version": "0.0.0",
-  "description": "Stitches and shows Insta360 dual-fisheye photos in a browser",
+  "description": "Shows Insta360 dual-fisheye photos and videos in a browser, and stitches photos",
   "license": "MIT OR Apache-2.0",
   "repository": "https://github.com/rgryta/insta360-stitch",
   "type": "module",

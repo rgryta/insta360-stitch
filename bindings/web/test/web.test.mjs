@@ -2,11 +2,30 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-import { init, Insta360File, addPhotoMetadata, viewDirections } from '../index.js';
+import { init, Insta360File, Recording, addPhotoMetadata, viewDirections } from '../index.js';
 
 const read = (path) => readFileSync(new URL(path, import.meta.url));
 const fixture = (name) => new Blob([read(`../../../tests/fixtures/${name}`)]);
 const pattern = Uint8Array.from({ length: 64 * 32 * 4 }, (_, i) => (i * 7) % 251);
+
+// A video of the camera: the pictures, the header of the MP4 file, then the trailer. It has the same boxes as ffmpeg writes.
+const box = (kind, ...body) => {
+  const bytes = Buffer.concat(body.map((part) => (Array.isArray(part) ? numbers(part) : Buffer.from(part))));
+  return Buffer.concat([numbers([8 + bytes.length]), Buffer.from(kind), bytes]);
+};
+const numbers = (values) => {
+  const bytes = Buffer.alloc(4 * values.length);
+  values.forEach((value, i) => bytes.writeUInt32BE(value, 4 * i));
+  return bytes;
+};
+const track = (width, height, frames = 3) => box('trak', box('mdia',
+  box('mdhd', [0, 0, 0, 10, 0]),
+  box('hdlr', [0, 0], 'vide', [0, 0, 0]),
+  box('minf', box('stbl',
+    box('stsd', [0, 1], box('hvc1', new Uint8Array(24), [width * 65536 + height], new Uint8Array(50))),
+    box('stts', [0, 1, frames, 1])))));
+const video = (tracks, trailer = read('../../../tests/fixtures/synthetic_video.insv')) =>
+  new Blob([box('mdat', new Uint8Array(100_000)), box('moov', ...tracks), trailer]);
 
 test('tells to call init first', async () => {
   await assert.rejects(Insta360File.open(fixture('synthetic_x5.insp')), /init/);
@@ -76,6 +95,47 @@ test('works after init', async (t) => {
     assert.ok([0, 1].includes(points[4 * 5 + 4]), `${points}`);
     assert.throws(() => file.liveView(32).points(new Float32Array(4)), /a direction has 3 values/);
     assert.throws(() => viewDirections(0, 0, 180, 2, 3, 3), /^Error: invalid argument/);
+  });
+
+  await t.test('opens a video and gives the lens positions of each frame', async () => {
+    const recording = await Recording.open(video([track(64, 64), track(64, 64)]));
+    const { fps, frameCount, lensSize, lensHeight, sideBySide } = recording;
+    assert.deepEqual({ fps, frameCount, lensSize, lensHeight, sideBySide },
+      { fps: 10, frameCount: 3, lensSize: 64, lensHeight: 64, sideBySide: false });
+    const view = recording.liveView();
+    const directions = viewDirections(0, 0, 90, 2, 3, 3);
+    const frames = [0, 1, 2].map((frame) => view.points(directions, frame));
+    assert.ok(frames.every((points) => points.length === 45 && points.every(Number.isFinite)));
+    assert.notDeepEqual(frames[0], frames[2]);
+    assert.throws(() => view.points(directions, 3), /frame 3 is not in the range of 3 frames/);
+  });
+
+  await t.test('gives a video for each lens, lens 0 first', async () => {
+    const tracks = async (blob) => (await Recording.open(blob)).lensVideos;
+    const input = video([track(64, 64), track(64, 64)]);
+    const original = Buffer.from(await input.arrayBuffer());
+    const places = [original.indexOf('trak'), original.lastIndexOf('trak')];
+    const lenses = await tracks(input);
+    assert.deepEqual(lenses.map((blob) => [blob.type, blob.size]), Array(2).fill(['video/mp4', input.size]));
+    // Lens 0 is the second track, thus the first one must not show.
+    for (const [lens, place] of places.entries()) {
+      const want = Buffer.from(original);
+      want.write('free', place);
+      assert.ok(want.equals(Buffer.from(await lenses[lens].arrayBuffer())), `lens ${lens}`);
+    }
+    const small = video([track(128, 64)]);
+    assert.deepEqual(await tracks(small), [new Blob([small], { type: 'video/mp4' })]);
+    assert.equal((await Recording.open(small)).sideBySide, true);
+    const second = new Blob([box('moov', track(64, 64))]);
+    const two = await Recording.open(video([track(64, 64)]), second);
+    assert.deepEqual(two.lensVideos.map((blob) => blob.size), [video([track(64, 64)]).size, second.size]);
+    assert.equal(two.sideBySide, false);
+  });
+
+  await t.test('refuses a file that is not a video of the camera', async () => {
+    await assert.rejects(Recording.open(new Blob(['short'])), /no Insta360 trailer/);
+    await assert.rejects(Recording.open(fixture('synthetic_x5.insp')), /^Error: unsupported/);
+    await assert.rejects(Recording.open(video([track(64, 64)])), /only one lens/);
   });
 
   await t.test('adds the metadata to a JPEG file', async () => {

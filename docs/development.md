@@ -45,7 +45,7 @@ The iOS tests run only on macOS: `./gradlew iosSimulatorArm64Test`. To use iOS l
 
 ## Web page
 
-`site/` is a page that opens a photo in the browser, with the package of `bindings/web`. To see it on your computer, build the
+`site/` is a page that opens a photo or a video in the browser, with the package of `bindings/web`. To see it on your computer, build the
 package, copy `index.js` and `insta360-stitch.wasm` from `bindings/web` to `site/pkg/`, and start a web server:
 `python -m http.server --directory site`. A file of the page does not work without a server.
 

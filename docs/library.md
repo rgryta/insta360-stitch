@@ -255,8 +255,9 @@ const denoiser = await Denoiser.create(7680, 3840, 1, settings);
 
 ## Browser
 
-`@cradgear/insta360-stitch-web` is the library for web pages. It is WebAssembly: the photo stays on the
-computer of the user, and you do not need a server for the stitch. It is for photos only, and it has no GPU path. [This page](https://rgryta.github.io/insta360-stitch/)
+`@cradgear/insta360-stitch-web` is the library for web pages. It is WebAssembly: the file stays on the
+computer of the user, and you do not need a server for the stitch. It stitches photos, without the GPU, and it gives the
+data to play a video in a live view. [This page](https://rgryta.github.io/insta360-stitch/)
 uses it (its code is in [`site/`](https://github.com/rgryta/insta360-stitch/tree/main/site)).
 
 ```js
@@ -284,6 +285,30 @@ const done = await addPhotoMetadata(new Uint8Array(await jpeg.arrayBuffer()), bl
 - **Memory.** Each Worker has its own copy of the photo: approximately 600 MB for a photo of the X5 in full size. On a phone,
   use fewer Workers or make the photo smaller first.
 - **At once.** `liveView` shows the photo without a stitch (see [Live view](#live-view)).
+
+For a video, `Recording` reads the headers and the motion data, and the browser decodes the pictures:
+
+```js
+const recording = await Recording.open(blob); // For the X3, the ONE X2 and the ONE X: also the file of the second lens
+const view = recording.liveView();
+const videos = recording.lensVideos.map((lens, n) => {
+  const video = document.createElement('video');
+  Object.assign(video, { src: URL.createObjectURL(lens), muted: n > 0, playsInline: true });
+  return video;
+});
+videos[0].requestVideoFrameCallback((now, { mediaTime }) => {
+  const points = view.points(directions, Math.round(mediaTime * recording.fps));
+  // Draw the mesh with the two videos as textures: texImage2D takes a <video>.
+});
+```
+
+- **One `<video>` for each lens.** A browser plays only the first video track of a file. Thus each item of `lensVideos` is the
+  same file with only the track of its lens. It does not copy the data. A small copy (`.lrv`) has one video with the two lenses.
+- **Keep them together.** The two videos can be some frames apart. Show two pictures of the same frame, and change the
+  `playbackRate` of the second video a little. [`site/player.js`](https://github.com/rgryta/insta360-stitch/blob/main/site/player.js)
+  does this.
+- **H.265.** Most cameras record H.265. Chrome, Edge and Safari play it on most devices. The small copies are H.264, which
+  each browser can play.
 
 ## Python
 
@@ -956,7 +981,7 @@ an app then plays the 8K file of an X5 with 30 frames/s. All packages have it, a
 |---|---|---|
 | Rust | `LiveView::video(&stitcher, rotations, lens_size, small_copy)` | `LiveView::photo(&stitcher, lens_size)` |
 | Node.js | `recording.liveView(lensSize, smallCopy)` | `file.liveView(lensSize)` |
-| Browser | - | `file.liveView(lensSize)` |
+| Browser | `recording.liveView()` | `file.liveView(lensSize)` |
 | Python | `recording.live_view(lens_size, *, small_copy=False)` | `file.live_view(lens_size)` |
 | Kotlin, Java | `recording.liveView(lensSize, smallCopy)` | `file.liveView(lensSize)` |
 

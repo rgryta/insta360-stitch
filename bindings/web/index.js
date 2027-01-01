@@ -62,16 +62,21 @@ const floats = () => new Float32Array(result().buffer);
 // The garbage collector frees the objects of the module.
 const files = new FinalizationRegistry((address) => wasm.file_free(address));
 const views = new FinalizationRegistry((address) => wasm.view_free(address));
+const recordings = new FinalizationRegistry((address) => wasm.recording_free(address));
 
 const TAIL_LENGTH = 78;
+
+/** The position of the trailer, which is at the end of the file. */
+async function trailerStart(blob) {
+  const tail = await bytesOf(blob.slice(Math.max(0, blob.size - TAIL_LENGTH)));
+  return blob.size - call((w) => check(withInputs([tail], (at) => w.trailer_length(at, tail.length, blob.size))));
+}
 
 export class Insta360File {
   #address;
 
   static async open(blob) {
-    const tail = await bytesOf(blob.slice(Math.max(0, blob.size - TAIL_LENGTH)));
-    const length = call((w) => check(withInputs([tail], (at) => w.trailer_length(at, tail.length, blob.size))));
-    const trailer = await bytesOf(blob.slice(blob.size - length));
+    const trailer = await bytesOf(blob.slice(await trailerStart(blob)));
     return call((w) => {
       const file = new Insta360File();
       file.#address = check(withInputs([trailer], (at) => w.file_open(at, trailer.length)));
@@ -110,6 +115,55 @@ export class Insta360File {
   }
 }
 
+export class Recording {
+  #address;
+
+  static async open(file, secondLens) {
+    const blobs = secondLens ? [file, secondLens] : [file];
+    const sources = blobs.map((blob) => call((w) => w.source_new(blob.size)));
+    const load = async (n, start, end) => {
+      const bytes = await bytesOf(blobs[n].slice(start, end));
+      call((w) => withInputs([bytes], (at) => w.source_add(sources[n], start, at, bytes.length)));
+    };
+    try {
+      // With the trailer, the module only needs the headers of the MP4 file: one or two parts for each box.
+      await load(0, await trailerStart(file));
+      for (let tries = 0; tries < 200; tries++) {
+        const address = call((w) => w.recording_open(sources[0], sources[1] ?? 0));
+        const n = sources.findIndex((source) => wasm.source_missing(source));
+        if (n < 0) return new Recording(check(address), sources[0], blobs);
+        if (address) wasm.recording_free(address);
+        const [start, length] = new Float64Array(result().buffer);
+        await load(n, start, start + Math.max(length, 1 << 16));
+      }
+      throw new Error('unsupported: the MP4 file has too many parts');
+    } finally {
+      for (const source of sources) wasm.source_free(source);
+    }
+  }
+
+  constructor(address, source, [file, secondLens]) {
+    this.#address = address;
+    recordings.register(this, address);
+    const { tracks, ...info } = call((w) => {
+      check(w.recording_info(address, source));
+      return JSON.parse(text());
+    });
+    Object.assign(this, info);
+    const video = (blob, hidden) => {
+      const parts = hidden === undefined ? [blob] : [blob.slice(0, hidden + 4), 'free', blob.slice(hidden + 8)];
+      return new Blob(parts, { type: 'video/mp4' });
+    };
+    // A browser plays only the first video track. In a file with two, that is lens 1.
+    this.lensVideos = secondLens ? [video(file), video(secondLens)]
+      : this.sideBySide ? [video(file)] : [video(file, tracks[0]), video(file, tracks[1])];
+  }
+
+  liveView() {
+    return call((w) => new LiveView(check(w.recording_view(this.#address))));
+  }
+}
+
 class LiveView {
   #address;
 
@@ -118,9 +172,9 @@ class LiveView {
     views.register(this, address);
   }
 
-  points(directions) {
+  points(directions, frame = 0) {
     return call((w) => {
-      check(withInputs([directions], (at) => w.view_points(this.#address, at, directions.length)));
+      check(withInputs([directions], (at) => w.view_points(this.#address, at, directions.length, frame)));
       return floats();
     });
   }

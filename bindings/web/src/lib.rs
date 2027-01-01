@@ -4,7 +4,7 @@
 //! module from `result_data` with `result_len` bytes, until the next call.
 
 use std::cell::RefCell;
-use std::io::Cursor;
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
 use insta360_stitch as core;
 
@@ -158,8 +158,176 @@ pub unsafe extern "C" fn view_new(
     handle(core::LiveView::photo(unsafe { &*file }, lens_size))
 }
 
+/// The parts of a video file that JavaScript gave. A read of another part fails, and `missing` keeps its place: the
+/// caller then adds that part and tries again. Thus the module never holds the pictures of the video.
+pub struct Source {
+    size: u64,
+    at: u64,
+    parts: Vec<(u64, Vec<u8>)>,
+    missing: Option<(u64, u64)>,
+}
+
+impl Read for Source {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if self.at >= self.size || out.is_empty() {
+            return Ok(0);
+        }
+        let part = self.parts.iter().find_map(|(start, bytes)| {
+            bytes
+                .get(self.at.checked_sub(*start)? as usize..)
+                .filter(|rest| !rest.is_empty())
+        });
+        let Some(part) = part else {
+            let length = (out.len() as u64).min(self.size - self.at);
+            self.missing.get_or_insert((self.at, length));
+            return Err(io::Error::other("this part of the file is not loaded"));
+        };
+        let length = part.len().min(out.len());
+        out[..length].copy_from_slice(&part[..length]);
+        self.at += length as u64;
+        Ok(length)
+    }
+}
+
+impl Seek for Source {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let at = match to {
+            SeekFrom::Start(at) => Some(at),
+            SeekFrom::End(by) => self.size.checked_add_signed(by),
+            SeekFrom::Current(by) => self.at.checked_add_signed(by),
+        };
+        self.at = at.ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(self.at)
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn source_new(size: f64) -> *mut Source {
+    Box::into_raw(Box::new(Source {
+        size: size as u64,
+        at: 0,
+        parts: Vec::new(),
+        missing: None,
+    }))
+}
+
 /// # Safety
-/// `view` is from `view_new`, and nothing uses it.
+/// `source` is from `source_new`, and nothing uses it.
+#[no_mangle]
+pub unsafe extern "C" fn source_free(source: *mut Source) {
+    // SAFETY: as the function contract says.
+    drop(unsafe { Box::from_raw(source) });
+}
+
+/// Adds the bytes of the file from `start`.
+///
+/// # Safety
+/// `source` is from `source_new`. `bytes` points to `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn source_add(source: *mut Source, start: f64, bytes: *const u8, len: usize) {
+    // SAFETY: as the function contract says.
+    let (source, bytes) = unsafe { (&mut *source, std::slice::from_raw_parts(bytes, len)) };
+    source.parts.push((start as u64, bytes.to_vec()));
+    source.missing = None;
+}
+
+/// Gives the start and the length of the part that the last `recording_open` needs (2 `f64`). Returns 0 if it has all.
+///
+/// # Safety
+/// `source` is from `source_new`.
+#[no_mangle]
+pub unsafe extern "C" fn source_missing(source: *const Source) -> u32 {
+    // SAFETY: as the function contract says.
+    let Some((start, length)) = (unsafe { &*source }).missing else {
+        return 0;
+    };
+    give(
+        [start, length]
+            .iter()
+            .flat_map(|&n| (n as f64).to_le_bytes())
+            .collect(),
+    );
+    1
+}
+
+/// Opens the recording of one file, or of one file for each lens. The result counts only when `source_missing` gives 0
+/// for the sources: a part that is not loaded does not always give an error.
+///
+/// # Safety
+/// The sources are from `source_new`. `second_lens` can be null.
+#[no_mangle]
+pub unsafe extern "C" fn recording_open(
+    source: *mut Source,
+    second_lens: *mut Source,
+) -> *mut core::Recording {
+    // SAFETY: as the function contract says.
+    let (file, second_lens) = unsafe { (&mut *source, second_lens.as_mut()) };
+    // A page shows the time of the file, thus no part of the recording is cut.
+    let options = core::RecordingOptions {
+        camera_trim: false,
+        ..Default::default()
+    };
+    let name = "the recording".to_owned();
+    handle(
+        core::RecordingPart::new(name, file, second_lens, None)
+            .and_then(|part| core::Recording::open(&mut [part], None, &options)),
+    )
+}
+
+/// # Safety
+/// `recording` is from `recording_open`, and nothing uses it.
+#[no_mangle]
+pub unsafe extern "C" fn recording_free(recording: *mut core::Recording) {
+    // SAFETY: as the function contract says.
+    drop(unsafe { Box::from_raw(recording) });
+}
+
+/// The properties of `Recording` as JSON, and `tracks`: the positions of the video tracks in the file of `source`.
+///
+/// # Safety
+/// `recording` is from `recording_open` with this `source`.
+#[no_mangle]
+pub unsafe extern "C" fn recording_info(
+    recording: *const core::Recording,
+    source: *mut Source,
+) -> u32 {
+    // SAFETY: as the function contract says.
+    let (recording, source) = unsafe { (&*recording, &mut *source) };
+    status(core::video_tracks(source).map(|tracks| {
+        let streams = recording.streams.as_ref();
+        let info = serde_json::json!({
+            "fps": recording.fps,
+            "frameCount": recording.frame_count,
+            "lensSize": streams.map(|streams| streams.size),
+            "lensHeight": streams.map(|streams| streams.height),
+            "sideBySide": streams.is_some_and(|streams| streams.side_by_side),
+            "notes": recording.notes,
+            "tracks": tracks,
+        });
+        info.to_string().into_bytes()
+    }))
+}
+
+/// # Safety
+/// `recording` is from `recording_open`.
+#[no_mangle]
+pub unsafe extern "C" fn recording_view(recording: *const core::Recording) -> *mut core::LiveView {
+    // SAFETY: as the function contract says.
+    let recording = unsafe { &*recording };
+    let (size, small) = (recording.streams.as_ref()).map_or((0, false), |streams| {
+        (streams.size, streams.is_small_copy())
+    });
+    let rotations = recording.rotations.clone();
+    handle(core::LiveView::video(
+        &recording.stitcher,
+        rotations,
+        size,
+        small,
+    ))
+}
+
+/// # Safety
+/// `view` is from `view_new` or `recording_view`, and nothing uses it.
 #[no_mangle]
 pub unsafe extern "C" fn view_free(view: *mut core::LiveView) {
     // SAFETY: as the function contract says.
@@ -167,16 +335,17 @@ pub unsafe extern "C" fn view_free(view: *mut core::LiveView) {
 }
 
 /// # Safety
-/// `view` is from `view_new`. `directions` is from `input_new` and has `len` numbers.
+/// `view` is from `view_new` or `recording_view`. `directions` is from `input_new` and has `len` numbers.
 #[no_mangle]
 pub unsafe extern "C" fn view_points(
     view: *const core::LiveView,
     directions: *const f32,
     len: usize,
+    frame: usize,
 ) -> u32 {
     // SAFETY: as the function contract says.
     let (view, directions) = unsafe { (&*view, std::slice::from_raw_parts(directions, len)) };
-    status(view.points(0, directions).map(floats))
+    status(view.points(frame, directions).map(floats))
 }
 
 #[no_mangle]
