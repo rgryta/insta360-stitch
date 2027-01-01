@@ -23,7 +23,9 @@ const PLACES = {
   terrace: { start: { yaw: 150, pitch: -8, fov: 100 }, seam: { yaw: -78, pitch: -7, fov: 30 } },
 };
 let looked = false;
-let turning = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+/** A photo turns for some seconds after it opens, to show that there is more to see. */
+const TURN = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 5000;
+let turnEnd = 0;
 
 // ---- Open a photo
 
@@ -42,7 +44,8 @@ async function open(blob, name, example, secondLens) {
   $('save').disabled = true;
   $('status').textContent = 'Opening the file';
   modes.find((input) => input.value === 'live').checked = true;
-  document.querySelector('main').classList.add('started');
+  start();
+  $('opening').hidden = false;
   try {
     blob = await blob;
     await ready;
@@ -61,9 +64,9 @@ async function open(blob, name, example, secondLens) {
     if (number !== opened) return pictures.forEach((lensPicture) => lensPicture.close());
     screen.setLenses(pictures);
     pictures.forEach((lensPicture) => lensPicture.close());
-    media = { blob, name, live: file.liveView(size), width: 2 * lens, height: lens, bands: null, seam: PLACES[example]?.seam };
+    show({ blob, name, live: file.liveView(size), width: 2 * lens, height: lens, smaller: lens < size, bands: null, seam: PLACES[example]?.seam });
     $('facts').textContent = [file.camera, `${2 * size}\u00a0×\u00a0${size}`].filter(Boolean).join(', ');
-    $('status').textContent = 'The seam is not corrected yet';
+    $('status').textContent = 'The two lens pictures meet at the seam. Select "Seam corrected" to improve it.';
     $('save').disabled = false;
     draw();
   } catch (error) {
@@ -78,17 +81,38 @@ async function openVideo(number, file, recording) {
   const player = await Player.open(recording, screen, () => {
     if (number !== opened) return;
     $('time').value = player.frames[0];
-    $('clock').textContent = `${clock(player.frames[0] / fps)} / ${clock(frameCount / fps)}`;
+    const times = [player.frames[0], frameCount].map((frame) => clock(frame / fps));
+    $('clock').textContent = times.join(' / ');
+    $('time').setAttribute('aria-valuetext', times.join(' of '));
     draw();
-  }, () => ($('play').textContent = player.playing ? 'Pause' : 'Play'));
+  }, () => $('play').setAttribute('aria-label', player.playing ? 'Pause' : 'Play'));
   if (number !== opened) return player.close();
-  media = { player, live: recording.liveView() };
+  show({ player, live: recording.liveView() });
   $('time').max = frameCount - 1;
   $('facts').textContent = [file.camera, `${lensSize} × ${lensHeight} for each lens`, `${Math.round(fps)} fps`].filter(Boolean).join(', ');
-  $('status').textContent = 'The seam is not corrected.';
+  $('status').textContent = '';
   $('programs').hidden = false;
   await player.seek(0);
 }
+
+function show(opening) {
+  media = opening;
+  turnEnd = looked ? 0 : performance.now() + TURN;
+  $('modes').disabled = false;
+  $('opening').hidden = true;
+}
+
+/** Shows the viewer. "Back" in the browser then goes to the start. */
+function start() {
+  const { classList } = document.querySelector('main');
+  if (!classList.contains('started')) history.pushState(null, '');
+  classList.add('started');
+}
+addEventListener('popstate', () => {
+  opened++;
+  stop();
+  document.querySelector('main').classList.remove('started');
+});
 
 const clock = (seconds) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
 
@@ -110,6 +134,8 @@ function stop() {
   workers = [];
   media?.player?.close();
   media = null;
+  $('modes').disabled = true;
+  $('opening').hidden = true;
   draw();
 }
 
@@ -129,7 +155,7 @@ function stitch(saving = false) {
   $('progress').value = 0;
   $('progress').hidden = false;
   $('save').disabled = true;
-  $('status').textContent = 'Correcting the seam';
+  $('status').textContent = saving ? 'Correcting the seam, then saving' : 'Correcting the seam';
   workers = Array.from({ length: count }, (_, n) => {
     return job({ job: 'stitch', blob, width, height, firstRow: edge(n), endRow: edge(n + 1) }, ({ row, data }) => {
       if (number !== opened) return;
@@ -142,6 +168,7 @@ function stitch(saving = false) {
         workers.forEach((each) => each.terminate());
         workers = [];
         screen.finish(2);
+        $('progress').hidden = true;
         $('save').disabled = false;
         $('status').textContent = `Seam corrected in ${((performance.now() - start) / 1000).toFixed(1)} seconds`;
         if (saving) save();
@@ -165,7 +192,7 @@ $('save').onclick = () => {
   stitch(true);
 };
 function save() {
-  const { blob, name, width, height, bands } = media;
+  const { blob, name, width, height, smaller, bands } = media;
   const number = opened;
   $('save').disabled = true;
   $('status').textContent = 'Making the JPEG file';
@@ -178,7 +205,7 @@ function save() {
     worker.terminate();
     if (number !== opened) return;
     $('save').disabled = false;
-    $('status').textContent = `Panorama saved, ${width} by ${height} pixels`;
+    $('status').textContent = `Panorama saved, ${width}\u00a0×\u00a0${height}${smaller ? ', smaller for this device' : ''}`;
   }, (error) => {
     worker.terminate();
     $('save').disabled = false;
@@ -199,6 +226,7 @@ function draw() {
   });
 }
 
+const LOOK = canvas.getAttribute('aria-label');
 let before = 0;
 function paint(time) {
   const mode = modes.find((input) => input.checked).value;
@@ -208,9 +236,11 @@ function paint(time) {
   screen.clear();
   $('seam').disabled = !media || mode === 'file';
   $('hint').hidden = looked || !media || mode === 'file';
+  canvas.classList.toggle('still', mode === 'file');
+  canvas.setAttribute('aria-label', mode === 'file' ? 'The two round pictures from the camera' : LOOK);
   if (!media || !width) return;
   if (mode === 'file') return paintFile(width, height);
-  if (turning && !media.player) {
+  if (time < turnEnd && !media.player) {
     view.yaw += Math.min(time - before, 50) * 0.004;
     before = time;
     draw();
@@ -253,20 +283,22 @@ function tangents(width, height) {
 
 // ---- Look around
 
+/** Returns false when the picture cannot move. */
 function touched() {
-  turning = false;
-  looked = true;
+  turnEnd = 0;
+  if (canvas.classList.contains('still')) return false;
+  return (looked = true);
 }
 
 function look(yaw, pitch) {
-  touched();
+  if (!touched()) return;
   view.yaw = (view.yaw + yaw) % 360;
   view.pitch = Math.max(-90, Math.min(90, view.pitch + pitch));
   draw();
 }
 
 function zoom(factor) {
-  touched();
+  if (!touched()) return;
   view.fov = Math.max(20, Math.min(120, view.fov / factor));
   draw();
 }
@@ -341,6 +373,7 @@ $('time').onchange = () => {
 
 for (const input of modes) {
   input.onchange = () => {
+    turnEnd = 0;
     if (input.value === 'corrected' && media && !media.bands) stitch();
     draw();
   };
@@ -388,7 +421,7 @@ const ready = init();
 try {
   screen = new Screen(canvas);
 } catch (error) {
-  document.querySelector('main').classList.add('started');
+  start();
   $('message').textContent = error.message;
   $('message').hidden = false;
 }

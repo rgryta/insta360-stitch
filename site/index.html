@@ -30,18 +30,19 @@
   <div class="stage">
     <canvas id="view" tabindex="0" role="img" aria-label="360 degree view. Drag or use the arrow keys to look around, plus and minus to zoom."></canvas>
     <p id="message" role="alert" hidden></p>
+    <p id="opening" aria-hidden="true" hidden>Opening the file</p>
     <p id="hint" aria-hidden="true">Drag to look around</p>
   </div>
 
   <div class="tools">
     <progress id="progress" max="1" value="0" aria-label="Seam correction" hidden></progress>
     <div id="player" hidden>
-      <button id="play" type="button" class="main">Play</button>
+      <button id="play" type="button" class="main" aria-label="Play"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="play" d="M8 5v14l11-7z"/><path class="pause" d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg></button>
       <input id="time" type="range" min="0" value="0" aria-label="Position in the video">
       <span id="clock"></span>
     </div>
-    <p class="state"><span id="status" role="status"></span> <span id="programs" hidden>The <a href="https://github.com/rgryta/insta360-stitch/releases/latest">programs for your computer</a> correct it and save the video.</span></p>
-    <fieldset id="modes">
+    <p class="state" role="status"><span id="status"></span> <span id="programs" hidden>To correct the seam or save the video, use the <a href="https://github.com/rgryta/insta360-stitch/releases/latest">computer programs</a>.</span></p>
+    <fieldset id="modes" disabled>
       <legend class="hidden">Picture</legend>
       <label><input type="radio" name="mode" value="file"><span>Camera file</span></label>
       <label><input type="radio" name="mode" value="live" checked><span>Live view</span></label>
@@ -51,6 +52,7 @@
   </div>
 
   <footer>
+    <p class="short"><a href="https://github.com/rgryta/insta360-stitch">insta360-stitch on GitHub</a>. Not from Insta360.</p>
     <p>Made with <a href="https://github.com/rgryta/insta360-stitch">insta360-stitch</a>, a free library that comes close to the result of Insta360 Studio. It also has <a href="https://github.com/rgryta/insta360-stitch/releases/latest">programs that export videos</a> and packages for Rust, Node.js, Python, Kotlin and Java.</p>
     <p>This project is not from Insta360 and has no connection to the company.</p>
   </footer>
