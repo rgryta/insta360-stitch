@@ -12,52 +12,47 @@
 </head>
 <body>
 <main>
-  <div class="stage">
-    <canvas id="view" tabindex="0" role="img" aria-label="360 degree view. Drag or use the arrow keys to look around, plus and minus to zoom."></canvas>
-    <p id="message" class="message" role="alert" hidden></p>
-    <div class="tools">
-      <p id="hint" aria-hidden="true">Drag to look around</p>
-      <div id="player" hidden>
-        <button id="play" type="button">Play</button>
-        <input id="time" type="range" min="0" value="0" aria-label="Position in the video">
-        <span id="clock"></span>
-      </div>
-      <fieldset id="modes">
-        <legend class="hidden">Picture</legend>
-        <label><input type="radio" name="mode" value="file"><span>Camera file</span></label>
-        <label><input type="radio" name="mode" value="live" checked><span>Live view</span></label>
-        <label id="corrected"><input type="radio" name="mode" value="corrected"><span>Seam corrected</span></label>
-      </fieldset>
-      <button id="seam" type="button">Go to the seam</button>
+  <header>
+    <h1>Look around in your Insta360 photos and videos</h1>
+    <p class="intro">All the work runs on your own device, and the file stays there.</p>
+    <div class="choices">
+      <label class="own"><input id="file" type="file" multiple accept=".insp,.insv,.lrv,.jpg,.jpeg"><span class="lens">Open your photo or video</span><span class="caption">.insp, .insv or .lrv file</span></label>
+      <button type="button" data-example="mist"><img class="lens" src="examples/mist.jpg" alt=""><span class="caption">Example: mist</span></button>
+      <button type="button" data-example="terrace"><img class="lens" src="examples/terrace.jpg" alt=""><span class="caption">Example: terrace</span></button>
     </div>
-  </div>
-
-  <div class="desk">
-    <section class="open">
-      <h1>Open an Insta360 photo or video in your browser</h1>
-      <p>The page joins the pictures of the two lenses, and you can look around at once. All the work runs on your own device, and the file stays there.</p>
-      <label class="button"><input id="file" type="file" multiple accept=".insp,.insv,.lrv,.jpg,.jpeg"><span>Open your photo or video</span></label>
-      <p class="kinds">A photo is an .insp file. A video is an .insv file, or its small copy (.lrv).</p>
-    </section>
-
-    <section class="examples" aria-labelledby="examples">
-      <h2 id="examples">Or try one of our photos</h2>
-      <div>
-        <button type="button" data-example="mist"><img src="examples/mist.jpg" alt="" width="104" height="104"><span>Mountain mist</span></button>
-        <button type="button" data-example="terrace"><img src="examples/terrace.jpg" alt="" width="104" height="104"><span>Terrace</span></button>
-      </div>
-    </section>
-
-    <section class="result" aria-labelledby="name">
+    <div class="about">
       <h2 id="name"></h2>
       <p id="facts"></p>
-      <progress id="progress" max="1" value="0" aria-label="Seam correction" hidden></progress>
-      <p id="status" role="status"></p>
-      <button id="save" type="button" class="button" disabled>Save the panorama</button>
-    </section>
+    </div>
+    <button id="save" type="button" class="second" disabled>Save panorama</button>
+  </header>
+
+  <div class="stage">
+    <canvas id="view" tabindex="0" role="img" aria-label="360 degree view. Drag or use the arrow keys to look around, plus and minus to zoom."></canvas>
+    <p id="message" role="alert" hidden></p>
+    <p id="opening" aria-hidden="true" hidden>Opening the file</p>
+    <p id="hint" aria-hidden="true">Drag to look around</p>
+  </div>
+
+  <div class="tools">
+    <progress id="progress" max="1" value="0" aria-label="Seam correction" hidden></progress>
+    <div id="player" hidden>
+      <button id="play" type="button" class="main" aria-label="Play"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="play" d="M8 5v14l11-7z"/><path class="pause" d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg></button>
+      <input id="time" type="range" min="0" value="0" aria-label="Position in the video">
+      <span id="clock"></span>
+    </div>
+    <p class="state" role="status"><span id="status"></span> <span id="programs" hidden>To correct the seam or save the video, use the <a href="https://github.com/rgryta/insta360-stitch/releases/latest">computer programs</a>.</span></p>
+    <fieldset id="modes" disabled>
+      <legend class="hidden">Picture</legend>
+      <label><input type="radio" name="mode" value="file"><span>Camera file</span></label>
+      <label><input type="radio" name="mode" value="live" checked><span>Live view</span></label>
+      <label id="corrected"><input type="radio" name="mode" value="corrected"><span>Seam corrected</span></label>
+    </fieldset>
+    <button id="seam" type="button" class="second">Go to the seam</button>
   </div>
 
   <footer>
+    <p class="short"><a href="https://github.com/rgryta/insta360-stitch">insta360-stitch on GitHub</a>. Not from Insta360.</p>
     <p>Made with <a href="https://github.com/rgryta/insta360-stitch">insta360-stitch</a>, a free library that comes close to the result of Insta360 Studio. It also has <a href="https://github.com/rgryta/insta360-stitch/releases/latest">programs that export videos</a> and packages for Rust, Node.js, Python, Kotlin and Java.</p>
     <p>This project is not from Insta360 and has no connection to the company.</p>
   </footer>

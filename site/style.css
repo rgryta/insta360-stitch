@@ -1,81 +1,135 @@
-/* The colours come from the photos: mist, pine, wet stone, and the blue rim of the lens. */
+/* One shape: the circle of a lens, or its long form for the controls. Blue is only for what the user can do next, and for
+   the selected item. */
 :root {
-  --mist: #dfe3ec;
-  --fog: #c5ccda;
-  --pine: #1d3b2d;
-  --stone: #4b4a55;
+  --paper: #e6eaf1;
+  --line: #c3cbd9;
+  --ink: #17251f;
+  --quiet: #4b5560;
+  --field: #fff;
   --rim: #2450c8;
-  --lettering: Bahnschrift, "DIN Alternate", "Roboto Condensed", "Arial Narrow", system-ui, sans-serif;
-  color: var(--pine);
-  background: var(--mist);
-  font: 1rem/1.5 system-ui, sans-serif;
+  --link: #2450c8;
+  --high: 2.75rem;
+  color-scheme: light dark;
+  color: var(--ink);
+  background: var(--paper);
+  font: 1rem/1.45 system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --paper: #161d26; --line: #3b4757; --ink: #e9edf4; --quiet: #a7b2c0; --field: #222c38; --rim: #3b68e0; --link: #9ab6ff; }
 }
 * { box-sizing: border-box; }
 body, h1, h2, p, fieldset { margin: 0; padding: 0; border: 0; }
 [hidden] { display: none !important; }
-.hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-:focus-visible, input:focus-visible + span { outline: 3px solid var(--rim); outline-offset: 3px; }
+.hidden, .started :is(h1, .caption) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+:focus-visible, input:focus-visible + span { outline: 3px solid var(--link); outline-offset: 3px; }
+a { color: var(--link); }
 
-.stage { position: relative; height: 68svh; min-height: 20rem; background: #000; overflow: hidden; }
-canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+/* ---- The controls */
+
+button { font: inherit; color: inherit; cursor: pointer; }
+.main, .second, fieldset { height: var(--high); border: 1px solid var(--line); border-radius: var(--high); background: var(--field); }
+.main, .second { padding: 0 1.2rem; white-space: nowrap; }
+.main { border-color: var(--rim); background: var(--rim); color: #fff; font-weight: 600; }
+button:disabled { border-color: var(--line); background: none; color: var(--quiet); cursor: default; }
+/* On a touch screen, a button keeps its hover style after a tap. */
+@media (hover: hover) {
+  .main:enabled:hover, .own:hover .lens { border-color: var(--ink); background: var(--ink); color: var(--paper); }
+  .second:enabled:hover { border-color: var(--ink); }
+  .choices button:hover .lens { outline: 3px solid var(--line); outline-offset: 2px; }
+}
+fieldset { display: flex; padding: 3px; }
+fieldset label { display: flex; flex: 1; cursor: pointer; }
+fieldset input, .own input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+fieldset span { flex: 1; display: grid; place-items: center; padding: 0 1rem; border-radius: var(--high); white-space: nowrap; }
+fieldset:enabled input:checked + span { background: var(--rim); color: #fff; }
+fieldset:disabled { background: none; }
+fieldset:disabled span { color: var(--quiet); cursor: default; }
+
+/* ---- The start: three lenses, and the first one is for the file of the user */
+
+main { display: flex; flex-direction: column; min-height: 100svh; }
+main:not(.started) :is(.stage, .tools, .about, #save) { display: none; }
+header { margin: auto; padding: 2.5rem 1.25rem; text-align: center; }
+h1 { max-width: 22ch; margin: auto; font-size: clamp(1.75rem, 1.2rem + 2.2vw, 2.75rem); font-weight: 650; line-height: 1.15; letter-spacing: -.02em; text-wrap: balance; }
+.intro { margin-top: .75rem; color: var(--quiet); }
+.choices { --lens: min(17rem, 27vw); display: flex; justify-content: center; gap: clamp(1rem, 3vw, 2.5rem); margin-top: 2.5rem; }
+.choices button { padding: 0; border: 0; background: none; }
+.own { position: relative; cursor: pointer; }
+.lens { display: grid; place-items: center; width: var(--lens); height: var(--lens); border-radius: 50%; }
+.own .lens { background: var(--rim); color: #fff; padding: 0 8%; font-size: clamp(1.15rem, 1.8vw, 1.5rem); font-weight: 650; line-height: 1.2; text-wrap: balance; }
+.choices button[aria-pressed="true"] .lens { outline: 3px solid var(--rim); outline-offset: 2px; }
+.caption { display: block; margin-top: .8rem; color: var(--quiet); }
+footer { max-width: 52rem; margin: 0 auto; padding: 0 1.25rem 1.5rem; color: var(--quiet); font-size: .875rem; text-align: center; text-wrap: balance; }
+footer p + p { margin-top: .35rem; }
+
+/* ---- An open file: the same lenses in a bar above the picture */
+
+.started { height: 100svh; }
+.started footer { padding-bottom: .5rem; font-size: .8rem; }
+.started footer p:not(.short), main:not(.started) .short { display: none; }
+.started header, .tools { display: grid; align-items: center; gap: .6rem 1.25rem; width: 100%; margin: 0; padding: .6rem 1rem; text-align: left; }
+.started header { grid-template-columns: auto 1fr auto; }
+.started .intro { display: none; }
+.started .choices { --lens: var(--high); gap: .6rem; margin: 0; }
+.started .own .lens { width: auto; padding: 0 1.2rem; border-radius: var(--high); font-size: 1rem; font-weight: 600; white-space: nowrap; }
+.about { min-width: 0; line-height: 1.3; }
+h2 { overflow: hidden; font-size: 1rem; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+#facts, .state { color: var(--quiet); font-size: .9rem; }
+
+.stage { position: relative; flex: 1; min-height: 12rem; background: #000; overflow: hidden; }
+canvas { position: absolute; display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
 canvas:active { cursor: grabbing; }
+canvas.still { cursor: default; }
 canvas:focus-visible { outline-offset: -4px; outline-color: #fff; }
-.message { position: absolute; inset: 0; margin: auto; width: min(30rem, 100% - 2rem); height: fit-content; padding: 1.25rem 1.5rem; background: var(--mist); }
-.drop { position: fixed; z-index: 1; inset: 1rem; display: none; place-items: center; border: 3px dashed #fff; background: rgb(36 80 200 / .75); color: #fff; font: 600 2rem var(--lettering); pointer-events: none; }
+#message { position: absolute; inset: 0; margin: auto; width: min(30rem, 100% - 2rem); height: fit-content; padding: 1.25rem 1.5rem; border-radius: 1.4rem; background: var(--field); }
+#hint, #opening { position: absolute; left: 0; right: 0; bottom: 1rem; color: #fff; font-weight: 600; text-align: center; text-shadow: 0 0 .5rem #000, 0 0 .2rem #000; pointer-events: none; }
+
+/* Not for a file that opens at once. */
+#opening { bottom: 50%; animation: appear 0s .3s both; }
+@keyframes appear { from { visibility: hidden; } }
+
+.tools { position: relative; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
+#seam { justify-self: end; }
+#player { grid-column: 1 / -1; display: flex; align-items: center; gap: 1rem; }
+#play { display: grid; place-items: center; flex: none; width: var(--high); padding: 0; }
+#play svg { width: 1.6rem; fill: currentColor; }
+#play[aria-label="Play"] .pause, #play[aria-label="Pause"] .play { display: none; }
+#time { flex: 1; min-width: 0; height: 2rem; margin: 0; accent-color: var(--rim); }
+#clock { font-variant-numeric: tabular-nums; }
+progress { position: absolute; top: -.3rem; left: 0; width: 100%; height: .3rem; border: 0; appearance: none; background: var(--line); }
+progress::-webkit-progress-bar { background: var(--line); }
+progress::-webkit-progress-value { background: var(--rim); }
+progress::-moz-progress-bar { background: var(--rim); }
+
+.drop { position: fixed; z-index: 1; inset: 0; display: none; place-items: center; background: rgb(36 80 200 / .85); color: #fff; font-size: 1.75rem; font-weight: 650; pointer-events: none; }
 .dragging .drop { display: grid; }
 
-.tools { position: absolute; left: 0; right: 0; bottom: 1rem; display: flex; flex-wrap: wrap; gap: .5rem; justify-content: center; padding: 0 1rem; pointer-events: none; }
-.tools > :not(#hint) { pointer-events: auto; }
-#hint { width: 100%; text-align: center; color: #fff; font: 600 1.25rem var(--lettering); text-shadow: 0 0 .5rem #000, 0 0 .2rem #000; }
-#player { display: flex; align-items: center; gap: 1rem; flex: 0 1 46rem; margin: 0 calc(50% - min(23rem, 50%)); padding: .25rem 1.25rem .25rem .25rem; border-radius: 2rem; background: var(--mist); }
-#player input { flex: 1; min-width: 0; height: 2rem; margin: 0; accent-color: var(--rim); }
-#player button { min-width: 5.5rem; background: var(--pine); color: #fff; }
-#clock { font-variant-numeric: tabular-nums; }
-fieldset { display: flex; background: var(--mist); border-radius: 2rem; padding: .25rem; }
-fieldset label { cursor: pointer; }
-fieldset input, .button input { position: absolute; opacity: 0; width: 1px; height: 1px; }
-fieldset span { display: block; padding: .45rem 1rem; border-radius: 2rem; }
-fieldset input:checked + span { background: var(--pine); color: #fff; }
-fieldset input:disabled + span { color: #6a7180; cursor: default; }
-.tools button { padding: .45rem 1.1rem; border: 0; border-radius: 2rem; background: var(--mist); color: inherit; font: inherit; cursor: pointer; }
-.tools button:disabled { color: #6a7180; cursor: default; }
-
-.desk { display: grid; grid-template-columns: minmax(20rem, 1.5fr) auto minmax(15rem, 1fr); gap: 2rem clamp(2rem, 5vw, 5rem); max-width: 78rem; margin: auto; padding: 2.25rem clamp(1rem, 4vw, 3rem); }
-h1, h2 { font-family: var(--lettering); line-height: 1.1; text-wrap: balance; }
-h1 { font-size: clamp(1.9rem, 1.2rem + 2vw, 2.7rem); font-weight: 600; }
-h2 { font-size: 1.25rem; font-weight: 600; }
-.open p { max-width: 34rem; margin: .75rem 0 1.25rem; }
-.open .kinds { margin: .75rem 0 0; color: var(--stone); font-size: .95rem; }
-/* Until the user opens a file, the page shows only how to open one. */
-main:not(.started) :is(.stage, .result) { display: none; }
-main:not(.started) .desk { grid-template-columns: minmax(20rem, 1.5fr) minmax(15rem, 1fr); align-items: center; min-height: min(75svh, 40rem); }
-.button, .button span { display: inline-block; }
-.button span, button.button { padding: .7rem 1.4rem; border: 0; background: var(--rim); color: #fff; font: 600 1.05rem var(--lettering); cursor: pointer; }
-button.button:disabled { background: var(--fog); color: var(--stone); cursor: default; }
-.button span:hover, button.button:enabled:hover { background: var(--pine); }
-
-/* The lens pictures of the photos are round, thus these buttons are too. */
-.examples div { display: flex; gap: 1.25rem; margin-top: .9rem; }
-.examples button { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
-.examples img { display: block; margin: 0 auto .4rem; border-radius: 50%; border: 3px solid transparent; }
-.examples button:hover img { border-color: var(--stone); }
-.examples button[aria-pressed="true"] img { border-color: var(--rim); }
-.result { min-height: 11rem; }
-.result h2 { overflow-wrap: anywhere; }
-progress { width: 100%; height: .4rem; margin-top: .9rem; accent-color: var(--rim); }
-#facts, #status { color: var(--stone); }
-#status { min-height: 1.5em; margin-bottom: .75rem; }
-
-footer { max-width: 78rem; margin: auto; padding: 0 clamp(1rem, 4vw, 3rem) 2.5rem; color: var(--stone); font-size: .95rem; }
-footer p { max-width: 46rem; margin-top: .5rem; }
-a { color: var(--rim); }
-
-@media (max-width: 60rem) {
-  .stage { height: 60svh; }
-  .desk { grid-template-columns: 1fr 1fr; }
-  .open { grid-column: 1 / -1; }
+@media (max-width: 52rem) {
+  .started header { grid-template-columns: 1fr auto; }
+  .started .choices { grid-column: 1 / -1; justify-content: start; }
+  .tools { grid-template-columns: 1fr auto; }
+  #modes { grid-column: 1 / -1; order: 1; }
+  fieldset span { padding: 0 .5rem; }
 }
+/* A phone: the lens of the user is the large one. */
 @media (max-width: 36rem) {
-  .desk, main:not(.started) .desk { grid-template-columns: 1fr; }
-  fieldset span { padding: .45rem .7rem; font-size: .9rem; }
+  main:not(.started) header { padding-block: 1.75rem; }
+  main:not(.started) .choices { --lens: min(36vw, 10rem); display: grid; grid-template-columns: 1fr 1fr; gap: 1.25rem; margin-top: 1.5rem; }
+  main:not(.started) .own { --lens: min(52vw, 15rem); grid-column: 1 / -1; }
+  main:not(.started) .lens { margin: auto; }
+}
+/* A phone on its side: the picture needs the height. */
+@media (max-height: 30rem) {
+  :root { --high: 2.25rem; }
+  .started header, .tools { padding-block: .35rem; }
+  .started footer { display: none; }
+  main:not(.started) header { padding-block: 1rem; }
+  main:not(.started) .choices { --lens: 9rem; margin-top: 1rem; }
+}
+@media (max-width: 22rem) {
+  .started header, .tools { padding-inline: .6rem; }
+  .started .choices { gap: .4rem; }
+  .started .own .lens { padding: 0 .6rem; font-size: .875rem; }
+  .second { padding: 0 .8rem; }
+  fieldset span { padding: 0 .25rem; font-size: .9rem; }
 }
