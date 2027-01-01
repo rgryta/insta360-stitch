@@ -1,4 +1,4 @@
-# Puts site/ on GitHub Pages, with the latest @cradgear/insta360-stitch-web from npm. release.yml starts it after a release.
+# Puts site/ on GitHub Pages, with @cradgear/insta360-stitch-web from npm. release.yml starts it after a release.
 # After a change to site/ only, start it manually.
 name: Pages
 
@@ -10,7 +10,7 @@ concurrency: pages
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 40
     permissions:
       contents: read
       pages: write
@@ -22,7 +22,12 @@ jobs:
       - uses: actions/checkout@v7
       - name: Get the npm package
         run: |
-          npm pack @cradgear/insta360-stitch-web@latest --pack-destination "$RUNNER_TEMP"
+          # The page needs the package of its own version. npm can show a new version some minutes after the publish.
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          for _ in $(seq 60); do
+            npm pack "@cradgear/insta360-stitch-web@$version" --prefer-online --pack-destination "$RUNNER_TEMP" && break
+            sleep 30
+          done
           mkdir site/pkg
           tar -xzf "$RUNNER_TEMP"/cradgear-insta360-stitch-web-*.tgz -C site/pkg --strip-components=1
       - uses: actions/upload-pages-artifact@v5
