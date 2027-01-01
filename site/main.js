@@ -38,11 +38,11 @@ async function open(blob, name, example, secondLens) {
   const isVideo = /\.(insv|lrv|mp4)$/i.test(name);
   $('player').hidden = !isVideo;
   $('save').hidden = $('corrected').hidden = isVideo;
+  $('programs').hidden = true;
   $('save').disabled = true;
   $('status').textContent = 'Opening the file';
   modes.find((input) => input.value === 'live').checked = true;
   document.querySelector('main').classList.add('started');
-  scrollTo({ top: 0 });
   try {
     blob = await blob;
     await ready;
@@ -62,8 +62,8 @@ async function open(blob, name, example, secondLens) {
     screen.setLenses(pictures);
     pictures.forEach((lensPicture) => lensPicture.close());
     media = { blob, name, live: file.liveView(size), width: 2 * lens, height: lens, bands: null, seam: PLACES[example]?.seam };
-    $('facts').textContent = [file.camera, `${2 * size} by ${size} pixels`].filter(Boolean).join(', ');
-    $('status').textContent = 'Live view: the lenses are joined, and the seam is not corrected yet';
+    $('facts').textContent = [file.camera, `${2 * size}\u00a0×\u00a0${size}`].filter(Boolean).join(', ');
+    $('status').textContent = 'The seam is not corrected yet';
     $('save').disabled = false;
     draw();
   } catch (error) {
@@ -84,8 +84,9 @@ async function openVideo(number, file, recording) {
   if (number !== opened) return player.close();
   media = { player, live: recording.liveView() };
   $('time').max = frameCount - 1;
-  $('facts').textContent = [file.camera, `${lensSize} by ${lensHeight} pixels for each lens`, `${Math.round(fps)} frames per second`].filter(Boolean).join(', ');
-  $('status').textContent = 'Live view: stabilized, and the seam is not corrected. To correct it and to save the video, use the programs in the link below.';
+  $('facts').textContent = [file.camera, `${lensSize} × ${lensHeight} for each lens`, `${Math.round(fps)} fps`].filter(Boolean).join(', ');
+  $('status').textContent = 'The seam is not corrected.';
+  $('programs').hidden = false;
   await player.seek(0);
 }
 
@@ -365,7 +366,7 @@ function example(name) {
     if (!response.ok) throw new Error('The example did not load. Try again.');
     return response.blob();
   });
-  open(loaded, examples.find((button) => button.dataset.example === name).textContent.trim(), name);
+  open(loaded, { mist: 'Mist', terrace: 'Terrace' }[name], name);
 }
 
 const drags = (event) => event.dataTransfer?.types.includes('Files');
