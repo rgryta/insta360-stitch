@@ -37,6 +37,8 @@ enum class Stabilization { LOCK, FOLLOW, OFF }
  *   Time clip where the camera turns.
  * @property bulletTimeView the rotations of the Bullet Time view: the centre of the picture looks along the stick. Only
  *   for a Bullet Time clip. Use it without [VideoStitcherOptions.seamFlow].
+ * @property diveCase for a recording of the X4 in its dive case: null is [DiveCase.UNDERWATER], and [Recording.notes] then
+ *   tells it.
  */
 class RecordingOptions(
     var stabilization: Stabilization? = null,
@@ -45,6 +47,7 @@ class RecordingOptions(
     var end: Double? = null,
     var cameraTrim: Boolean = true,
     var bulletTimeView: Boolean = false,
+    var diveCase: DiveCase? = null,
 )
 
 /**

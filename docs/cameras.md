@@ -102,13 +102,15 @@ shift of the frame.
 
 Insta360 Studio has a lens curve (angle to radius) for the dive case above water (its lens type 87) and one under
 water (lens type 86). The library fits the radial terms and the focal length of the calibration to this curve. This is
-our own fit: it differs from the curve by up to 0.35% of the radius at 90 degrees.
+our own fit: the largest difference from the curve is 0.35% of the radius at 90 degrees. It is near the centre of the
+lens, and not at the seam.
 
 We compared one 8K recording with the exports of Insta360 Studio at two times (above water and under water), each with
 the two Studio settings. The comparison used stitches of the low-resolution copy (`.lrv`) at 3328x1664, scaled to
 1664x832. The mean absolute difference (0 to 255 levels, grey) was 6.5 above water and 2.7 under water with the
 correct setting, and 10.7 to 28.6 with the other one. With one frame of the recording (7680x3840) at each time, the
-difference (all channels) was 9.0 above water and 4.4 under water, and 31.7 and 12.8 with the other setting. We have no dive case file of a different camera.
+difference (all channels) was 9.0 above water and 4.4 under water, and 31.7 and 12.8 with the other setting. We have no
+dive case file of a different camera.
 
 ## X3, ONE X2 and ONE X
 

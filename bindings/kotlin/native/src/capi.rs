@@ -105,10 +105,12 @@ unsafe fn file_arg<'a>(file: *const Handle) -> Result<&'a Handle, Failure> {
 }
 
 /// # Safety
-/// `path` is a NUL-terminated UTF-8 string. `out` is a valid pointer. `error` is null or a valid pointer.
+/// `path` is a NUL-terminated UTF-8 string. `dive_case` is null or such a string. `out` is a valid pointer. `error` is null
+/// or a valid pointer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn i360_open(
     path: *const c_char,
+    dive_case: *const c_char,
     out: *mut *mut Handle,
     error: *mut *mut c_char,
 ) -> i32 {
@@ -126,6 +128,7 @@ pub unsafe extern "C" fn i360_open(
             let handle = Handle::open(
                 unsafe { str_arg(path, "path") }?.to_owned(),
                 core::GpuMode::Auto,
+                unsafe { optional_str_arg(dive_case, "dive_case") }?,
             )?;
             // SAFETY: `out` is not null and valid.
             unsafe { *out = Box::into_raw(Box::new(handle)) };
@@ -697,10 +700,11 @@ pub struct I360RecordingPart {
 }
 
 /// The options of a recording. `stabilization` is `lock`, `follow`, `off` or null (the default of Studio). `start` and
-/// `end` are NaN for no value.
+/// `end` are NaN for no value. `dive_case` is `underwater`, `above-water` or null.
 #[repr(C)]
 pub struct I360RecordingOptions {
     pub stabilization: *const c_char,
+    pub dive_case: *const c_char,
     pub start: f64,
     pub end: f64,
     pub rolling_shutter: bool,
@@ -778,6 +782,8 @@ pub unsafe extern "C" fn i360_recording_open(
             // SAFETY: as the function contract says.
             let stabilization =
                 unsafe { optional_str_arg(options.stabilization, "stabilization") }?;
+            // SAFETY: as the function contract says.
+            let dive_case = unsafe { optional_str_arg(options.dive_case, "dive_case") }?;
             let options = core::RecordingOptions {
                 stabilization: None,
                 rolling_shutter: options.rolling_shutter,
@@ -785,8 +791,10 @@ pub unsafe extern "C" fn i360_recording_open(
                 end: seconds(options.end),
                 camera_trim: options.camera_trim,
                 bullet_time_view: options.bullet_time_view,
+                dive_case: None,
             };
-            let recording = RecordingHandle::open(files, seconds(fps), stabilization, options)?;
+            let fps = seconds(fps);
+            let recording = RecordingHandle::open(files, fps, stabilization, dive_case, options)?;
             // SAFETY: `out` is not null and valid.
             unsafe { *out = Box::into_raw(Box::new(recording)) };
             Ok(())
@@ -1335,7 +1343,7 @@ mod tests {
     /// Opens a file and gives the status, the handle and the error message.
     fn open(path: &str) -> (i32, *mut Handle, Option<String>) {
         let (mut file, mut error) = (std::ptr::null_mut(), std::ptr::null_mut());
-        let code = unsafe { i360_open(c(path).as_ptr(), &mut file, &mut error) };
+        let code = unsafe { i360_open(c(path).as_ptr(), std::ptr::null(), &mut file, &mut error) };
         (code, file, take(error))
     }
 
@@ -1548,6 +1556,7 @@ mod tests {
 
         let options = I360RecordingOptions {
             stabilization: std::ptr::null(),
+            dive_case: std::ptr::null(),
             start: f64::NAN,
             end: f64::NAN,
             rolling_shutter: true,
@@ -1689,6 +1698,7 @@ mod tests {
         let lock = c("lock");
         let options = I360RecordingOptions {
             stabilization: lock.as_ptr(),
+            dive_case: std::ptr::null(),
             start: f64::NAN,
             end: f64::NAN,
             rolling_shutter: true,
@@ -1905,7 +1915,7 @@ mod tests {
             .starts_with("unsupported: no Insta360 trailer"));
         let (mut out, mut error) = (std::ptr::null_mut(), std::ptr::null_mut());
         assert_eq!(
-            unsafe { i360_open(std::ptr::null(), &mut out, &mut error) },
+            unsafe { i360_open(std::ptr::null(), std::ptr::null(), &mut out, &mut error) },
             I360_INVALID_ARGUMENT
         );
         assert_eq!(take(error).unwrap(), "invalid argument: path is null");
@@ -2037,6 +2047,7 @@ mod tests {
         let stitched = |rolling_shutter, camera_trim, bullet_time_view, small_copy| unsafe {
             let options = I360RecordingOptions {
                 stabilization: std::ptr::null(),
+                dive_case: std::ptr::null(),
                 start: f64::NAN,
                 end: f64::NAN,
                 rolling_shutter,
@@ -2100,14 +2111,14 @@ mod tests {
         let mut error = std::ptr::null_mut();
         let path = c("/nonexistent/IMG_1.insp");
         assert_eq!(
-            unsafe { i360_open(path.as_ptr(), &mut out, &mut error) },
+            unsafe { i360_open(path.as_ptr(), std::ptr::null(), &mut out, &mut error) },
             I360_IO
         );
         assert!(out.is_null());
         take(error);
         let mut out = std::ptr::NonNull::<Handle>::dangling().as_ptr();
         assert_eq!(
-            unsafe { i360_open(std::ptr::null(), &mut out, &mut error) },
+            unsafe { i360_open(std::ptr::null(), std::ptr::null(), &mut out, &mut error) },
             I360_INVALID_ARGUMENT
         );
         assert!(out.is_null());

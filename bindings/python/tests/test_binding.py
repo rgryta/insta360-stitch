@@ -159,6 +159,25 @@ def test_gives_the_name_of_the_accessory(tmp_path):
     assert [file.offset_state for file in files] == [0, 5, 2, 99]
 
 
+def test_a_dive_case_uses_the_lens_model_of_the_option(tmp_path):
+    metadata = field(2, b"Insta360 X4") + field(68, 3) + field(111, OFFSET_V6.replace("_113_", "_71_").encode())
+    offset = OFFSET.replace("_1137", "_1095")
+    photo = write_synthetic_x5(tmp_path / "IMG_1.insp", metadata, offset=offset)
+    raw = bytes(i * 7 % 251 for i in range(64 * 32 * 3))
+    places = [{}, {"dive_case": "underwater"}, {"dive_case": "above-water"}]
+    default, under, above = (Insta360File(photo, **place).stitch_photo(raw, 64, 32) for place in places)
+    assert default == under != above
+    assert asyncio.run(Insta360File.open_async(photo, dive_case="above-water")).stitch_photo(raw, 64, 32) == above
+    video = write_synthetic_x5(tmp_path / "VID_1.insv", metadata + field(24, 1_000_000), offset=offset)
+    recordings = [Recording([(video, 3)], 10, **place) for place in places]
+    assert [sum("dive case" in note for note in recording.notes) for recording in recordings] == [1, 0, 0]
+    direct = Recording([(video, 3)], 10, dive_case="above-water")
+    assert asyncio.run(Recording.open_async([(video, 3)], 10, dive_case="above-water")).notes == direct.notes
+    for wrong in (lambda: Insta360File(photo, dive_case="air"), lambda: Recording([(video, 3)], 10, dive_case="air")):
+        with pytest.raises(ValueError, match="dive case"):
+            wrong()
+
+
 def test_studio_does_not_denoise_a_video_that_the_camera_chip_filtered(tmp_path, synthetic_x5):
     # ExtraMetadata field 149 is mctf_process_type: 1 = off, 2 = the filter of the camera chip, 4 = PUREVIDEO.
     chip = write_synthetic_x5(tmp_path / "VID_1.insv", field(149, 2))

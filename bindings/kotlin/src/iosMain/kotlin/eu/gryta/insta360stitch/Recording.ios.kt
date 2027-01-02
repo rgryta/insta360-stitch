@@ -146,6 +146,7 @@ actual class Recording private constructor(recording: CPointer<I360Recording>) :
                     }
                     val native = alloc<I360RecordingOptions>()
                     native.stabilization = options.stabilization?.option?.cstr?.getPointer(this)
+                    native.dive_case = options.diveCase?.option?.cstr?.getPointer(this)
                     native.start = options.start.orNoValue("start")
                     native.end = options.end.orNoValue("end")
                     native.rolling_shutter = options.rollingShutter

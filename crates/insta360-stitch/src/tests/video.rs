@@ -1608,6 +1608,48 @@ fn missing_frames_do_not_move_the_rotations_and_the_time_of_the_next_part() {
 }
 
 #[test]
+fn a_recording_in_a_dive_case_uses_the_lens_model_of_the_option_and_has_a_note_without_it() {
+    let open = |state: u64, dive_case| {
+        let v6 = OFFSET_V6.replace("_113_", "_71_");
+        let x4 = parse_trailer(&trailer(&[metadata(&[
+            field_bytes(2, b"Insta360 X4"),
+            field_bytes(5, OFFSET.replace("_1137", "_1095").as_bytes()),
+            field_varint(68, state),
+            field_bytes(111, v6.as_bytes()),
+        ])]))
+        .unwrap();
+        let mut part = recording_part(turning_part(300, 0..20_000, 0..400, 0), 100);
+        part.trailer = Trailer {
+            camera: x4.camera,
+            offset: x4.offset,
+            mei_calibration: x4.mei_calibration,
+            offset_state: x4.offset_state,
+            ..part.trailer
+        };
+        let options = RecordingOptions {
+            stabilization: Some(Stabilization::Follow),
+            camera_trim: false,
+            dive_case,
+            ..Default::default()
+        };
+        Recording::open(&mut [part], 25.0, &options).unwrap()
+    };
+    let [default, under, above] =
+        [None, Some(DiveCase::Underwater), Some(DiveCase::AboveWater)].map(|place| open(3, place));
+    assert_eq!(default.stitcher.trailer.dive_case, DiveCase::Underwater);
+    assert_eq!(above.stitcher.trailer.dive_case, DiveCase::AboveWater);
+    // A view that turns with the camera uses the lens model, thus the recording needs the option before it calculates the rotations.
+    assert!(default.rotations == under.rotations && default.rotations != above.rotations);
+    assert!(
+        default.notes.len() == 1 && default.notes[0].contains("dive case"),
+        "{:?}",
+        default.notes
+    );
+    assert!(under.notes.is_empty() && above.notes.is_empty());
+    assert!(open(0, None).notes.is_empty());
+}
+
+#[test]
 fn a_recording_with_too_little_motion_data_has_a_note() {
     let options = RecordingOptions {
         camera_trim: false,

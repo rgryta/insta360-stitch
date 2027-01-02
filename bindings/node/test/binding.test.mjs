@@ -158,13 +158,13 @@ const record = (id, payload) => {
 };
 const OFFSET =
   '2_2645.947_2700.400_2678.170_0.717_0.092_89.898_2646.118_8071.690_2674.010_-1.108_0.204_90.231_10752_5376_1137';
-const syntheticX5 = (extraMetadata = Buffer.alloc(0), name = 'IMG_1.insp', extraRecords = Buffer.alloc(0), start = 1_000_000, samples = 2, image = Buffer.from('stand-in image')) => {
+const syntheticX5 = (extraMetadata = Buffer.alloc(0), name = 'IMG_1.insp', extraRecords = Buffer.alloc(0), start = 1_000_000, samples = 2, image = Buffer.from('stand-in image'), offset = OFFSET) => {
   const imu = Buffer.alloc(20 * samples);
   for (let i = 0; i < samples; i++) {
     imu.writeBigUInt64LE(BigInt(start + i * 1000), i * 20);
     for (const [k, value] of [0, 0, -1024, 0, 0, 0].entries()) imu.writeUInt16LE(32_768 + value, i * 20 + 8 + k * 2);
   }
-  const metadata = Buffer.concat([field(5, Buffer.from(OFFSET)), field(7, 20_260_821_105_307n), extraMetadata]);
+  const metadata = Buffer.concat([field(5, Buffer.from(offset)), field(7, 20_260_821_105_307n), extraMetadata]);
   const trailer = Buffer.concat([extraRecords, record(0x300, imu), record(0x101, metadata), Buffer.alloc(72)]);
   trailer.writeUInt32LE(trailer.length, trailer.length - 78 + 38);
   trailer.write('8db42d694ccc418790edff439fe026bf', trailer.length - 32, 'latin1');
@@ -905,6 +905,25 @@ test('gives the start time and the HDR mode', async () => {
   assert.deepEqual([video.startTimeMs, video.isHdr], [start, true]);
   const photo = await Insta360File.open(syntheticX5());
   assert.deepEqual([photo.startTimeMs, photo.isHdr], [null, false]);
+});
+
+const OFFSET_V6 = '2_2.000000_4263.350_4264.290_2702.450_2676.740_0.664_0.009_89.927_0.000000_0.000000_0.000000_0.25607905_1.25865686_0.20002288_-4.78776312_0.00000000_-0.00101437_0.00006524_0.00924580_-0.00165139_-0.00489589_0.00112694_-0.00998045_0.00543739_10752_5376_113_2.000000_4266.190_4266.150_8069.100_2673.990_-1.126_0.323_90.198_0.000380_0.000027_-0.031672_0.25595978_1.21600473_0.49966684_-5.51673508_0.00000000_-0.00276896_-0.00022798_0.00035699_-0.00054427_0.00097417_0.00044130_0.01042031_0.00056042_10752_5376_113_394240';
+test('a dive case uses the lens model of the option', async () => {
+  const metadata = [field(2, Buffer.from('Insta360 X4')), field(68, 3), field(111, Buffer.from(OFFSET_V6.replaceAll('_113_', '_71_')))];
+  const offset = OFFSET.replace('_1137', '_1095');
+  const x4 = (name, ...more) => syntheticX5(Buffer.concat([...metadata, ...more]), name, undefined, undefined, undefined, undefined, offset);
+  const photo = x4('IMG_1.insp');
+  const raw = Buffer.from(Uint8Array.from({ length: 64 * 32 * 3 }, (_, i) => (i * 7) % 251));
+  const places = [undefined, 'underwater', 'above-water'];
+  const stitch = async (place) => (await Insta360File.open(photo, undefined, place)).stitchPhoto(raw, 64, 32, 3);
+  const [byDefault, under, above] = await Promise.all(places.map(stitch));
+  assert.deepEqual(byDefault, under);
+  assert.notDeepEqual(byDefault, above);
+  const part = { path: x4('VID_1.insv', field(24, 1_000_000)), frameCount: 3 };
+  const notes = await Promise.all(places.map(async (diveCase) => (await Recording.open([part], 10, { diveCase })).notes));
+  assert.deepEqual(notes.map((list) => list.filter((note) => note.includes('dive case')).length), [1, 0, 0]);
+  await assert.rejects(Insta360File.open(photo, 'auto', 'air'), /invalid argument: the dive case/);
+  await assert.rejects(Recording.open([part], 10, { diveCase: 'air' }), /invalid argument: the dive case/);
 });
 
 test('gives the name of the accessory', async () => {

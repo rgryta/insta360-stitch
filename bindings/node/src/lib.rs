@@ -160,12 +160,19 @@ impl Insta360File {
     /// `gpu` is the use of the GPU for a full photo, as "Image Processing Acceleration" in Insta360 Studio: `'auto'`
     /// (the default) uses the GPU when there is one and the processor when the GPU cannot do the work, `'off'` always
     /// uses the processor.
+    /// `diveCase` is for a photo of the X4 in its dive case (`accessory` is `DivingWater23`): the file does not tell if the
+    /// camera was under water. The default is `'underwater'`. It has no effect on other files.
     #[napi(ts_return_type = "Promise<Insta360File>")]
     pub fn open(
         path: String,
         #[napi(ts_arg_type = "'auto' | 'off'")] gpu: Option<String>,
+        #[napi(ts_arg_type = "'underwater' | 'above-water'")] dive_case: Option<String>,
     ) -> AsyncTask<OpenFile> {
-        AsyncTask::new(OpenFile { path, gpu })
+        AsyncTask::new(OpenFile {
+            path,
+            gpu,
+            dive_case,
+        })
     }
 
     /// Is `true` if the library supports the calibration, the lens guard and the IMU data.
@@ -455,11 +462,17 @@ impl Insta360File {
 pub struct OpenFile {
     path: String,
     gpu: Option<String>,
+    dive_case: Option<String>,
 }
 
 /// The `gpu` argument: `'auto'` (also when it is not given) or `'off'`.
 fn gpu_mode(gpu: Option<&str>) -> Result<core::GpuMode> {
     gpu.unwrap_or("auto").parse().map_err(to_js)
+}
+
+/// The `diveCase` option: `'underwater'`, `'above-water'` or none.
+fn dive_case_of(dive_case: Option<&str>) -> Result<Option<core::DiveCase>> {
+    dive_case.map(str::parse).transpose().map_err(to_js)
 }
 
 impl Task for OpenFile {
@@ -470,7 +483,8 @@ impl Task for OpenFile {
         guarded(|| {
             let gpu = gpu_mode(self.gpu.as_deref())?;
             let file = core::open_file(&self.path).map_err(to_js)?;
-            let trailer = core::read_trailer(&mut BufReader::new(file)).map_err(to_js)?;
+            let mut trailer = core::read_trailer(&mut BufReader::new(file)).map_err(to_js)?;
+            trailer.dive_case = dive_case_of(self.dive_case.as_deref())?.unwrap_or_default();
             Ok(core::Stitcher::new(trailer).with_gpu(gpu))
         })
     }
@@ -1234,6 +1248,10 @@ pub struct RecordingOptions {
     /// The rotations of the Bullet Time view: the centre of the picture looks along the stick. Only for a Bullet Time
     /// clip. Use it with `seamFlow: false`.
     pub bullet_time_view: Option<bool>,
+    /// For a recording of the X4 in its dive case: the file does not tell if the camera was under water. The default is
+    /// `'underwater'`, and `notes` then tells it.
+    #[napi(ts_type = "'underwater' | 'above-water'")]
+    pub dive_case: Option<String>,
 }
 
 /// The options of `Recording.videoStitcher`. The default is that of the CLI without denoise.
@@ -1627,6 +1645,7 @@ impl Task for OpenRecording {
                 end: given.end,
                 camera_trim: given.camera_trim.unwrap_or(true),
                 bullet_time_view: given.bullet_time_view.unwrap_or(false),
+                dive_case: dive_case_of(given.dive_case.as_deref())?,
             };
             let open = |part: &RecordingPart| {
                 let second_lens = part.second_lens.as_ref();

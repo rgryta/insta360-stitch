@@ -10,7 +10,7 @@ internal object Native {
     }
 
     /** [gpuOff]: the processor stitches the full photos ([GpuMode.OFF]). */
-    @JvmStatic external fun open(path: String, gpuOff: Boolean): Long
+    @JvmStatic external fun open(path: String, gpuOff: Boolean, diveCase: String?): Long
 
     @JvmStatic external fun free(handle: Long)
 
@@ -130,6 +130,7 @@ internal object Native {
         end: Double,
         cameraTrim: Boolean,
         bulletTimeView: Boolean,
+        diveCase: String?,
     ): Long
 
     @JvmStatic external fun recordingFree(handle: Long)
@@ -240,7 +241,7 @@ internal object Native {
     @JvmStatic external fun cameraUtcOffsetMinutes(localTime: String, utcUnixSeconds: Long): Int
 
     /** Android only: reads the trailer from a file descriptor. The bridge keeps its own duplicate. */
-    @JvmStatic external fun openFd(fd: Int, gpuOff: Boolean): Long
+    @JvmStatic external fun openFd(fd: Int, gpuOff: Boolean, diveCase: String?): Long
 
     /** Android only: stitches [source] into [output] (both `ARGB_8888`, the same size), without a copy. */
     @JvmStatic external fun stitchBitmap(handle: Long, source: Any, output: Any)

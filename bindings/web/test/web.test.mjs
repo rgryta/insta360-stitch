@@ -27,6 +27,30 @@ const track = (width, height, frames = 3) => box('trak', box('mdia',
 const video = (tracks, trailer = read('../../../tests/fixtures/synthetic_video.insv')) =>
   new Blob([box('mdat', new Uint8Array(100_000)), box('moov', ...tracks), trailer]);
 
+// A file of the X4 in its dive case: only the trailer, with two samples of the motion sensor.
+const varint = (value) => (value < 128 ? [value] : [value % 128 | 0x80, ...varint(Math.floor(value / 128))]);
+const field = (number, value) => (typeof value === 'string'
+  ? Buffer.concat([Buffer.from([...varint(number * 8 + 2), ...varint(value.length)]), Buffer.from(value)])
+  : Buffer.from([...varint(number * 8), ...varint(value)]));
+const record = (id, payload) => {
+  const header = Buffer.alloc(6);
+  header.writeUInt16LE(id);
+  header.writeUInt32LE(payload.length, 2);
+  return Buffer.concat([payload, header]);
+};
+const imu = Buffer.alloc(40);
+for (const at of [0, 20]) {
+  imu.writeBigUInt64LE(1_000_000n + BigInt(at * 50), at);
+  [0, 0, -1024, 0, 0, 0].forEach((value, i) => imu.writeUInt16LE(32_768 + value, at + 8 + 2 * i));
+}
+const calibration = '2_2.000000_4263.350_4264.290_2702.450_2676.740_0.664_0.009_89.927_0.000000_0.000000_0.000000_0.25607905_1.25865686_0.20002288_-4.78776312_0.00000000_-0.00101437_0.00006524_0.00924580_-0.00165139_-0.00489589_0.00112694_-0.00998045_0.00543739_10752_5376_113_2.000000_4266.190_4266.150_8069.100_2673.990_-1.126_0.323_90.198_0.000380_0.000027_-0.031672_0.25595978_1.21600473_0.49966684_-5.51673508_0.00000000_-0.00276896_-0.00022798_0.00035699_-0.00054427_0.00097417_0.00044130_0.01042031_0.00056042_10752_5376_113_394240';
+const offset = '2_2645.947_2700.400_2678.170_0.717_0.092_89.898_2646.118_8071.690_2674.010_-1.108_0.204_90.231_10752_5376_1095';
+const metadata = [field(2, 'Insta360 X4'), field(5, offset), field(24, 1_000_000), field(68, 3), field(111, calibration.replaceAll('_113_', '_71_'))];
+const trailer = Buffer.concat([record(0x300, imu), record(0x101, Buffer.concat(metadata)), Buffer.alloc(72)]);
+trailer.writeUInt32LE(trailer.length, trailer.length - 78 + 38);
+trailer.write('8db42d694ccc418790edff439fe026bf', trailer.length - 32, 'latin1');
+const x4 = new Blob([trailer]);
+
 test('tells to call init first', async () => {
   await assert.rejects(Insta360File.open(fixture('synthetic_x5.insp')), /init/);
 });
@@ -108,6 +132,20 @@ test('works after init', async (t) => {
     assert.ok(frames.every((points) => points.length === 45 && points.every(Number.isFinite)));
     assert.notDeepEqual(frames[0], frames[2]);
     assert.throws(() => view.points(directions, 3), /frame 3 is not in the range of 3 frames/);
+  });
+
+  await t.test('a dive case uses the lens model of the option', async () => {
+    const places = [undefined, 'underwater', 'above-water'];
+    const stitch = async (diveCase) => (await Insta360File.open(x4, { diveCase })).stitchPhoto(pattern, 64, 32, 4);
+    const [byDefault, under, above] = await Promise.all(places.map(stitch));
+    assert.deepEqual(byDefault, under);
+    assert.notDeepEqual(byDefault, above);
+    const clip = video([track(64, 64), track(64, 64)], Buffer.from(await x4.arrayBuffer()));
+    const open = (diveCase) => Recording.open(clip, undefined, { diveCase });
+    const notes = (await Promise.all(places.map(open))).map((recording) => recording.notes);
+    assert.deepEqual(notes.map((list) => list.filter((note) => note.includes('dive case')).length), [1, 0, 0]);
+    await assert.rejects(Insta360File.open(x4, { diveCase: 'air' }), /^Error: invalid argument: diveCase/);
+    await assert.rejects(open('air'), /^Error: invalid argument: diveCase/);
   });
 
   await t.test('gives a video for each lens, lens 0 first', async () => {

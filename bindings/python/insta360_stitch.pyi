@@ -12,19 +12,33 @@ class UnsupportedError(ValueError):
 class Insta360File:
     """An Insta360 .insp or .insv file. The constructor reads its trailer."""
 
-    def __init__(self, path: str | PathLike[str], *, gpu: Literal["auto", "off"] = "auto") -> None:
+    def __init__(
+        self,
+        path: str | PathLike[str],
+        *,
+        gpu: Literal["auto", "off"] = "auto",
+        dive_case: Literal["underwater", "above-water"] | None = None,
+    ) -> None:
         """Reads the trailer of the file at ``path``.
 
         ``gpu`` is the use of the GPU for a full photo, as "Image Processing Acceleration" in Insta360 Studio:
         ``"auto"`` uses the GPU when there is one and the processor when the GPU cannot do the work, ``"off"`` always
         uses the processor. Another value raises ``ValueError``.
 
+        ``dive_case`` is for a photo of the X4 in its dive case (``accessory`` is ``"DivingWater23"``): the file does not tell
+        if the camera was under water. ``None`` is ``"underwater"``. It has no effect on other files.
+
         It reads only the records that the stitcher needs, and not the image or video data.
         It raises ``UnsupportedError`` if the file has no Insta360 trailer.
         It raises ``OSError`` if the read operation fails. The constructor releases the GIL.
         """
     @staticmethod
-    async def open_async(path: str | PathLike[str], *, gpu: Literal["auto", "off"] = "auto") -> Insta360File:
+    async def open_async(
+        path: str | PathLike[str],
+        *,
+        gpu: Literal["auto", "off"] = "auto",
+        dive_case: Literal["underwater", "above-water"] | None = None,
+    ) -> Insta360File:
         """The async form of the constructor. The event loop does not wait while the trailer is read."""
     @property
     def stitchable(self) -> bool:
@@ -271,6 +285,7 @@ class Recording:
         end: float | None = None,
         camera_trim: bool = True,
         bullet_time_view: bool = False,
+        dive_case: Literal["underwater", "above-water"] | None = None,
     ) -> None:
         """Reads the frame times and the motion data of the files. Releases the GIL.
 
@@ -284,7 +299,8 @@ class Recording:
         ``"follow"`` for a TimeShift, else ``"lock"``. ``start`` and ``end`` are the time range in seconds.
         ``camera_trim`` cuts an end without a time as Studio: the trim that the camera wrote, and the part of a Bullet
         Time clip where the camera turns. ``bullet_time_view``, only for a Bullet Time clip, gives the rotations of a view
-        that looks along the stick: use it with ``seam_flow=False``.
+        that looks along the stick: use it with ``seam_flow=False``. ``dive_case`` is for a recording of the X4 in its dive
+        case: ``None`` is ``"underwater"``, and ``notes`` then tells it.
 
         It raises ``UnsupportedError`` for a file that the library cannot stitch, ``OSError`` if the read operation fails
         and ``ValueError`` for wrong arguments, for example a file that is not the next part.
@@ -300,6 +316,7 @@ class Recording:
         end: float | None = None,
         camera_trim: bool = True,
         bullet_time_view: bool = False,
+        dive_case: Literal["underwater", "above-water"] | None = None,
     ) -> Recording:
         """The async form of the constructor. The event loop does not wait while the files are read."""
     @property

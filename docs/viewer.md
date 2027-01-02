@@ -34,6 +34,7 @@ gives the reason.
 | Left, Right | Goes one frame back or forward |
 | Home, End | Goes to the first or the last frame |
 | Drag the timeline | Goes to that time |
+| **Dive case above water** | For a file of the X4 in its dive case: uses the lens model for above water. Without it, the picture has the lens model for under water. The video starts again. |
 
 ## The sound
 

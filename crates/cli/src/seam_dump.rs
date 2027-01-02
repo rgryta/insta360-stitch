@@ -125,14 +125,14 @@ pub fn seam_dump(
         end: options.end,
         camera_trim: false,
         bullet_time_view: false,
+        dive_case: Some(options.dive_case()),
     };
-    let (parts, mut recording) = open_recording(
+    let (parts, recording) = open_recording(
         &options.ffprobe,
         &[input.to_path_buf()],
         options.second_lens.as_deref(),
         &recording_options,
     )?;
-    recording.stitcher.trailer.dive_case = options.dive_case();
     let probe = &parts[0].probe;
     check_lens_lengths(input, probe, 0.0, options.end)?;
     if probe.lens_height != probe.lens_size || probe.side_by_side {
@@ -150,7 +150,9 @@ pub fn seam_dump(
     }
     // The rule of the library for the lens guard (`LensModel::new`).
     let trailer = &recording.stitcher.trailer;
-    let guard = trailer.mei_calibration.is_some() && trailer.offset_state != OffsetState::Common;
+    let guard = trailer.mei_calibration.is_some()
+        && trailer.offset_state != OffsetState::Common
+        && !trailer.has_dive_case();
     let frames = (recording.stitcher).frame_stitcher(probe.lens_size, &frame_options)?;
     let masks = frames
         .seam_dump_masks()

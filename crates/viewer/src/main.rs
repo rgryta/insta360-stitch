@@ -9,6 +9,7 @@ use std::sync::Mutex;
 
 use eframe::egui::{self, Key};
 use eframe::{egui_wgpu, wgpu};
+use insta360_stitch::DiveCase;
 
 // The CLI has the same file. Some parts of it are only for the CLI.
 #[allow(dead_code)]
@@ -85,8 +86,11 @@ fn run() -> eframe::Result {
 struct App {
     player: Player,
     view: View,
-    /// The name of the open file.
+    /// The open file and its name.
+    file: Option<PathBuf>,
     name: Option<String>,
+    /// The user tells that the dive case was above water.
+    above_water: bool,
     /// The play goes on after the drag on the timeline.
     resume: bool,
     original: bool,
@@ -103,7 +107,9 @@ impl App {
         let mut app = App {
             player: Player::start(limit, move || window.request_repaint()),
             view: View::default(),
+            file: None,
             name: None,
+            above_water: false,
             resume: false,
             original: false,
             muted: false,
@@ -120,8 +126,21 @@ impl App {
         window.send_viewport_cmd(egui::ViewportCommand::Title(name.clone()));
         self.name = Some(name);
         self.view = View::default();
+        self.above_water = false;
+        self.file = Some(file);
+        self.read();
+    }
+
+    /// Reads the open file, with the lens model of the dive case that the user selected.
+    fn read(&mut self) {
         self.resume = false;
-        self.player.ask(Want::Open(file));
+        let place = match self.above_water {
+            true => DiveCase::AboveWater,
+            false => DiveCase::Underwater,
+        };
+        if let Some(file) = self.file.clone() {
+            self.player.ask(Want::Open(file, place));
+        }
     }
 
     /// Starts the play, or stops it with the sharp picture. At the end, the play starts again.
@@ -268,6 +287,13 @@ impl eframe::App for App {
                         .pick_file();
                 }
                 if let Some(media) = &media {
+                    // The file does not tell where the camera was.
+                    if media.has_dive_case {
+                        let above = ui.checkbox(&mut self.above_water, "Dive case above water");
+                        if above.changed() {
+                            self.read();
+                        }
+                    }
                     if let Some((end, fps)) = media.video {
                         self.timeline(ui, end, fps, media.has_small);
                         self.keys(ui, end, fps, media.has_small);
@@ -302,12 +328,14 @@ mod tests {
         let media = MediaInfo {
             video: Some((2.0, 30.0)),
             has_small: true,
-            notes: Vec::new(),
+            ..Default::default()
         };
         App {
             player: Player::idle(media),
             view: View::default(),
+            file: Some("a".into()),
             name: Some("a".into()),
+            above_water: false,
             resume: false,
             original: false,
             muted: false,
@@ -397,6 +425,28 @@ mod tests {
             };
             assert_eq!(result, want, "{tabs}: {asked:?}");
         }
+    }
+
+    #[test]
+    fn a_dive_case_has_a_box_for_above_water() {
+        let (context, mut app) = (egui::Context::default(), app());
+        let (texts, _) = draw(&context, &mut app, None);
+        assert!(!texts.contains("above water"), "{texts}");
+        app.player.shown().media.as_mut().unwrap().has_dive_case = true;
+        let (texts, _) = draw(&context, &mut app, None);
+        assert!(texts.contains("Dive case above water"), "{texts}");
+        // The box comes after Open.
+        for _ in 0..2 {
+            draw(&context, &mut app, TAB);
+            draw(&context, &mut app, None);
+        }
+        draw(&context, &mut app, SPACE);
+        let want = Want::Open("a".into(), DiveCase::AboveWater);
+        assert_eq!(app.player.asked(), Some(want));
+        // The next file starts with the default.
+        app.open(&context, "b".into());
+        let want = Want::Open("b".into(), DiveCase::Underwater);
+        assert_eq!(app.player.asked(), Some(want));
     }
 
     #[test]

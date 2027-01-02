@@ -4,6 +4,15 @@
  */
 export declare function init(source?: string | URL | Response | BufferSource | WebAssembly.Module): Promise<void>;
 
+/** The options of `Insta360File.open` and `Recording.open`. */
+export interface OpenOptions {
+  /**
+   * For a file of the X4 in its dive case (`accessory` is `DivingWater23`): the file does not tell if the camera was under
+   * water. The default is `'underwater'`, and the `notes` of a `Recording` then tell it. It has no effect on other files.
+   */
+  diveCase?: 'underwater' | 'above-water';
+}
+
 /**
  * An Insta360 .insp or .insv file. The open operation reads only its trailer, not the image or the video data.
  * The stitch operations are for photos. To play a video, use `Recording`.
@@ -11,7 +20,7 @@ export declare function init(source?: string | URL | Response | BufferSource | W
 export declare class Insta360File {
   private constructor();
   /** Reads the trailer. `blob` is a `File` of the user, or the `blob()` of a `fetch`. Nothing leaves the browser. */
-  static open(blob: Blob): Promise<Insta360File>;
+  static open(blob: Blob, options?: OpenOptions): Promise<Insta360File>;
   /** The name of the camera, for example `Insta360 X5`, or null. */
   readonly camera: string | null;
   /** The name of the recording mode, as Insta360 Studio has it, for example `PHOTO_NORMAL`. Null if it is not known. */
@@ -61,7 +70,7 @@ export declare class Recording {
    * `secondLens` is the file with the stream of lens 1, when each lens has its own file: for `VID_..._00_001.insv`, it
    * is `VID_..._10_001.insv` (X3, ONE X2, ONE X).
    */
-  static open(file: Blob, secondLens?: Blob): Promise<Recording>;
+  static open(file: Blob, secondLens?: Blob, options?: OpenOptions): Promise<Recording>;
   /** The frames in one second. Frame n is at the time n / fps. */
   readonly fps: number;
   readonly frameCount: number;

@@ -46,6 +46,7 @@ typedef struct I360RecordingPart {
 /* stabilization is "lock", "follow", "off" or NULL (the default of Studio). start and end are in seconds, or NaN. */
 typedef struct I360RecordingOptions {
     const char *stabilization;
+    const char *dive_case;
     double start;
     double end;
     bool rolling_shutter;
@@ -65,8 +66,8 @@ typedef struct I360VideoOptions {
     bool seam_mix;
 } I360VideoOptions;
 
-/* Writes NULL to *out first: after a failure, *out is NULL. */
-int32_t i360_open(const char *path, I360File **out, char **error);
+/* dive_case is "underwater", "above-water" or NULL. Writes NULL to *out first: after a failure, *out is NULL. */
+int32_t i360_open(const char *path, const char *dive_case, I360File **out, char **error);
 /* Free a file one time, after all other calls on it are complete. */
 void i360_free(I360File *file);
 

@@ -1,5 +1,5 @@
-//! The ExtraMetadata fields of the trailer that hold one value of a set. The names and numbers come from the
-//! protobuf descriptor of `extra_info.proto` and `offset_state.proto` in Insta360 Studio 6.0.8 (`studio_worker.dll`).
+//! The ExtraMetadata fields of the trailer that hold one value of a set. The names and numbers are those
+//! of Insta360 Studio 6.0.8.
 //! The enums list all values that Studio knows, also the values that this library does not use. A value that Studio
 //! does not know is kept as `Unknown`.
 

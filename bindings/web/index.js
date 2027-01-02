@@ -57,6 +57,13 @@ function count(value, name) {
   }
 }
 
+/** The number of a `diveCase` option for the module. */
+function placeOf(diveCase) {
+  const place = [undefined, 'underwater', 'above-water'].indexOf(diveCase ?? undefined);
+  if (place < 0) throw new Error(`invalid argument: diveCase must be 'underwater' or 'above-water', not ${diveCase}`);
+  return place;
+}
+
 const floats = () => new Float32Array(result().buffer);
 
 // The garbage collector frees the objects of the module.
@@ -75,11 +82,12 @@ async function trailerStart(blob) {
 export class Insta360File {
   #address;
 
-  static async open(blob) {
+  static async open(blob, { diveCase } = {}) {
+    const place = placeOf(diveCase);
     const trailer = await bytesOf(blob.slice(await trailerStart(blob)));
     return call((w) => {
       const file = new Insta360File();
-      file.#address = check(withInputs([trailer], (at) => w.file_open(at, trailer.length)));
+      file.#address = check(withInputs([trailer], (at) => w.file_open(at, trailer.length, place)));
       files.register(file, file.#address);
       w.file_info(file.#address);
       return Object.assign(file, JSON.parse(text()));
@@ -118,7 +126,8 @@ export class Insta360File {
 export class Recording {
   #address;
 
-  static async open(file, secondLens) {
+  static async open(file, secondLens, { diveCase } = {}) {
+    const place = placeOf(diveCase);
     const blobs = secondLens ? [file, secondLens] : [file];
     const sources = blobs.map((blob) => call((w) => w.source_new(blob.size)));
     const load = async (n, start, end) => {
@@ -129,7 +138,7 @@ export class Recording {
       // With the trailer, the module only needs the headers of the MP4 file: one or two parts for each box.
       await load(0, await trailerStart(file));
       for (let tries = 0; tries < 200; tries++) {
-        const address = call((w) => w.recording_open(sources[0], sources[1] ?? 0));
+        const address = call((w) => w.recording_open(sources[0], sources[1] ?? 0, place));
         const n = sources.findIndex((source) => wasm.source_missing(source));
         if (n < 0) return new Recording(check(address), sources[0], blobs);
         if (address) wasm.recording_free(address);

@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
+use insta360_stitch::DiveCase;
+
 use crate::input::{is_old_ffmpeg, OLD_FFMPEG};
 use crate::media::{is_photo, photo, Decode, Picture, Video, LENGTH_TOLERANCE};
 use crate::sound::{Clock, Sound};
@@ -18,7 +20,7 @@ const PAUSE: Duration = Duration::from_millis(150);
 /// What the window asks for.
 #[derive(Debug, PartialEq)]
 pub enum Want {
-    Open(PathBuf),
+    Open(PathBuf, DiveCase),
     /// One picture. A `drag` first gives a fast one, and the sharp one when no new drag comes.
     Jump {
         time: f64,
@@ -51,6 +53,8 @@ pub struct MediaInfo {
     pub video: Option<(f64, f64)>,
     pub has_small: bool,
     pub notes: Vec<String>,
+    /// The user must tell if the camera was under water: the file does not have it.
+    pub has_dive_case: bool,
 }
 
 #[derive(Default)]
@@ -115,7 +119,7 @@ impl Player {
     pub fn ask(&self, want: Want) {
         let mut queue = self.0.queue.lock().unwrap();
         let mut shown = self.0.shown.lock().unwrap();
-        if shown.media.is_none() && !matches!(want, Want::Open(_)) {
+        if shown.media.is_none() && !matches!(want, Want::Open(..)) {
             return;
         }
         if !(queue.dragging && matches!(want, Want::Jump { drag: true, .. })) {
@@ -123,7 +127,7 @@ impl Player {
         }
         shown.playing = matches!(want, Want::Play { .. });
         match want {
-            Want::Open(_) => *shown = Shown::default(),
+            Want::Open(..) => *shown = Shown::default(),
             Want::Jump { time, .. } | Want::Play { time, .. } => shown.time = time,
         }
         queue.want = Some(want);
@@ -163,10 +167,10 @@ impl Shared {
         let mut video = None;
         while let Some(want) = self.next() {
             let result = match (want, &mut video) {
-                (Want::Open(path), video) => {
+                (Want::Open(path, dive_case), video) => {
                     // The memory of the old one goes first.
                     *video = None;
-                    self.open(path, limit).and_then(|opened| {
+                    self.open(path, dive_case, limit).and_then(|opened| {
                         // The video stays when its first picture fails: the play can be good.
                         *video = opened;
                         match video {
@@ -233,25 +237,26 @@ impl Shared {
     }
 
     /// `None`: a photo.
-    fn open(&self, path: PathBuf, limit: usize) -> Result<Option<Video>> {
+    fn open(&self, path: PathBuf, dive_case: DiveCase, limit: usize) -> Result<Option<Video>> {
         if is_photo(&path) {
-            let mut notes = Vec::new();
-            let picture = photo(&path, limit, &mut notes)?;
+            let (picture, has_dive_case, notes) = photo(&path, dive_case, limit)?;
             self.show(|shown| {
                 shown.media = Some(MediaInfo {
                     notes,
+                    has_dive_case,
                     ..Default::default()
                 })
             });
             self.show_picture(picture, None);
             return Ok(None);
         }
-        let video = Video::open(&path, limit)?;
+        let video = Video::open(&path, dive_case, limit)?;
         self.show(|shown| {
             shown.media = Some(MediaInfo {
                 video: Some((video.end, video.fps)),
                 has_small: video.small.is_some(),
                 notes: video.notes.clone(),
+                has_dive_case: video.has_dive_case,
             });
         });
         Ok(Some(video))
@@ -595,7 +600,7 @@ mod tests {
 
     /// Opens a file and waits until its length is known.
     fn open(player: &Player, input: PathBuf) {
-        player.ask(Want::Open(input));
+        player.ask(Want::Open(input, DiveCase::default()));
         // Too early: the player does not take it, and the file still opens.
         player.ask(Want::Play {
             time: 1.0,
@@ -965,6 +970,49 @@ mod tests {
     }
 
     #[test]
+    fn a_photo_in_a_dive_case_uses_the_lens_model_of_the_option() {
+        let path = std::env::temp_dir().join(format!("i360-dive-{}.insp", std::process::id()));
+        let photo = include_bytes!("../../../tests/fixtures/synthetic_x5.insp");
+        let tail = &photo[photo.len() - insta360_stitch::TAIL_LENGTH..];
+        let length = insta360_stitch::trailer_length(tail, photo.len() as u64).unwrap() as usize;
+        let jpeg = &photo[..photo.len() - length];
+        let pictures = [(3, 0), (3, 1), (0, 0), (0, 1)].map(|(state, place)| {
+            let place = [DiveCase::Underwater, DiveCase::AboveWater][place];
+            std::fs::write(&path, [jpeg, &x4_trailer(state)].concat()).unwrap();
+            let player = Player::start(8192, || {});
+            player.ask(Want::Open(path.clone(), place));
+            let start = Instant::now();
+            loop {
+                let mut shown = player.shown();
+                assert_eq!(shown.error, None);
+                if let Some(picture) = shown.picture.take() {
+                    assert_eq!(shown.media.as_ref().unwrap().has_dive_case, state == 3);
+                    return picture.data;
+                }
+                drop(shown);
+                assert!(start.elapsed().as_secs() < 60, "no picture");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+        assert!(pictures[0] != pictures[1]);
+        assert!(pictures[2] == pictures[3]);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// The trailer of an X4 file with the offset state `accessory`.
+    fn x4_trailer(accessory: u64) -> Vec<u8> {
+        use crate::trailer::*;
+        let fields = [
+            field_bytes(2, b"Insta360 X4"),
+            field_bytes(5, OFFSET.replace("_1137", "_1095").as_bytes()),
+            field_bytes(111, OFFSET_V6.replace("_113_", "_71_").as_bytes()),
+            field_varint(68, accessory),
+        ];
+        let imu = imu_samples(2, 1000, [0, 0, -1024], 1_000_000);
+        trailer(&[record(0x300, &imu), metadata(&fields)])
+    }
+
+    #[test]
     fn a_small_copy_of_another_length_is_not_used() {
         let Some((_one, folder, input)) = recording("wrong-small", false) else {
             return;
@@ -983,7 +1031,7 @@ mod tests {
             return;
         };
         let player = Player::start(8192, || {});
-        let mut video = Video::open(&input, 8192).unwrap();
+        let mut video = Video::open(&input, DiveCase::default(), 8192).unwrap();
         // ffmpeg stops without a picture.
         video.sharp.hwaccel = Some("not-there");
         player.0.jump(&mut video, 0.5, false).unwrap();
@@ -1042,7 +1090,7 @@ mod tests {
     fn a_file_that_cannot_open_gives_the_reason_and_the_next_file_opens() {
         let player = Player::start(8192, || {});
         for name in ["not-there.insv", "not-there.insp"] {
-            player.ask(Want::Open(name.into()));
+            player.ask(Want::Open(name.into(), DiveCase::default()));
             let error = error_of(&player);
             assert!(error.contains("cannot open not-there"), "{error}");
             // Nothing is open: these do nothing.
@@ -1088,7 +1136,7 @@ mod tests {
                 "{got:?} {want:?}"
             );
         };
-        let mut video = Video::open(&input, 8192).unwrap();
+        let mut video = Video::open(&input, DiveCase::default(), 8192).unwrap();
         let live =
             |track: &mut crate::media::Track| track.picture(7, Vec::new()).unwrap().live.unwrap();
         near(&live(&mut video.play), false, &input);
@@ -1104,7 +1152,7 @@ mod tests {
             .map(|(field, value)| trailer::field_varint(field, value))
             .concat();
         make(&clip, 30, 2, &[trailer::field_bytes(27, &crop)]);
-        let live = live(&mut Video::open(&clip, 8192).unwrap().play);
+        let live = live(&mut Video::open(&clip, DiveCase::default(), 8192).unwrap().play);
         // A little below and above the horizon.
         let points = live.points(&[0.0, -0.1, 1.0, 0.0, 0.1, 1.0]).unwrap();
         // Lens 1 sees them.
