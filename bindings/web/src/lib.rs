@@ -87,13 +87,29 @@ pub unsafe extern "C" fn trailer_length(tail: *const u8, len: usize, file_size: 
     }
 }
 
+/// The place of a dive case: 1 is under water, 2 is above water and 0 is no value.
+fn dive_case_of(place: u32) -> Option<core::DiveCase> {
+    match place {
+        1 => Some(core::DiveCase::Underwater),
+        2 => Some(core::DiveCase::AboveWater),
+        _ => None,
+    }
+}
+
 /// # Safety
 /// `trailer` points to `len` bytes.
 #[no_mangle]
-pub unsafe extern "C" fn file_open(trailer: *const u8, len: usize) -> *mut core::Stitcher {
+pub unsafe extern "C" fn file_open(
+    trailer: *const u8,
+    len: usize,
+    dive_case: u32,
+) -> *mut core::Stitcher {
     // SAFETY: as the function contract says.
     let trailer = unsafe { std::slice::from_raw_parts(trailer, len) };
-    handle(core::parse_trailer(trailer).map(core::Stitcher::new))
+    handle(core::parse_trailer(trailer).map(|mut trailer| {
+        trailer.dive_case = dive_case_of(dive_case).unwrap_or_default();
+        core::Stitcher::new(trailer)
+    }))
 }
 
 /// # Safety
@@ -259,12 +275,14 @@ pub unsafe extern "C" fn source_missing(source: *const Source) -> u32 {
 pub unsafe extern "C" fn recording_open(
     source: *mut Source,
     second_lens: *mut Source,
+    dive_case: u32,
 ) -> *mut core::Recording {
     // SAFETY: as the function contract says.
     let (file, second_lens) = unsafe { (&mut *source, second_lens.as_mut()) };
     // A page shows the time of the file, thus no part of the recording is cut.
     let options = core::RecordingOptions {
         camera_trim: false,
+        dive_case: dive_case_of(dive_case),
         ..Default::default()
     };
     let name = "the recording".to_owned();

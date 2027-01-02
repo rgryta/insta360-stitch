@@ -603,6 +603,40 @@ fn a_video_uses_the_lens_model_of_the_dive_case_option() {
 }
 
 #[test]
+fn a_photo_uses_the_lens_model_of_the_dive_case_option() {
+    let dir = std::env::temp_dir().join(format!("insta360-dive-photo-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let fixture = include_bytes!("../../../tests/fixtures/synthetic_x5.insp");
+    let tail = &fixture[fixture.len() - insta360_stitch::TAIL_LENGTH..];
+    let trailer = insta360_stitch::trailer_length(tail, fixture.len() as u64).unwrap() as usize;
+    let mut photo = fixture[..fixture.len() - trailer].to_vec();
+    photo.extend(x4_trailer(3));
+    let photos = ["1.insp", "2.insp", "3.insp"].map(|name| dir.join(name));
+    for path in &photos {
+        std::fs::write(path, &photo).unwrap();
+    }
+    let output = dir.join("out.jpg");
+    let stitch = |args: &[&str], bracket: bool| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_insta360-stitch"));
+        command.arg("photo").args([&photos[0], &output]);
+        command.args(["--gpu", "off"]).args(args);
+        if bracket {
+            for photo in &photos[1..] {
+                command.arg("--bracket").arg(photo);
+            }
+        }
+        assert!(command.status().unwrap().success());
+        std::fs::read(&output).unwrap()
+    };
+    for bracket in [false, true] {
+        let default = stitch(&[], bracket);
+        assert!(default == stitch(&["--dive-case", "underwater"], bracket));
+        assert!(default != stitch(&["--dive-case", "above-water"], bracket));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_dive_case_gives_a_warning_that_names_the_option() {
     let path = std::env::temp_dir().join(format!("insta360-dive-{}.insp", std::process::id()));
     let out = path.with_extension("jpg");

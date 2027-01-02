@@ -1630,8 +1630,7 @@ fn video(inputs: &[PathBuf], output: &Path, options: &VideoOptions, gpu: GpuMode
     let output = &link_target(output)?;
     // A wrong model file stops the command here, before ffprobe and ffmpeg start.
     let seam_model = seam_model_of(options.seam_model.as_deref())?;
-    let mut stitcher = Stitcher::new(trailer_of(input)?);
-    stitcher.trailer.dive_case = options.dive_case();
+    let stitcher = Stitcher::new(trailer_of(input)?);
     check_supported(input, &stitcher)?;
     warn_dive_case(&stitcher.trailer, options.dive_case);
     if let Some(second_lens) = &options.second_lens {
@@ -1647,12 +1646,11 @@ fn video(inputs: &[PathBuf], output: &Path, options: &VideoOptions, gpu: GpuMode
         end: options.end,
         camera_trim: !options.no_camera_trim,
         bullet_time_view: options.bullet_time_view,
+        dive_case: Some(options.dive_case()),
     };
     let second_lens = options.second_lens.as_deref();
-    let (parts, mut recording) =
+    let (parts, recording) =
         open_recording(&options.ffprobe, inputs, second_lens, &recording_options)?;
-    // The recording has its own copy of the trailer.
-    recording.stitcher.trailer.dive_case = stitcher.trailer.dive_case;
     let mut before = 0;
     for part in &parts {
         let start = before as f64 / part.probe.fps;

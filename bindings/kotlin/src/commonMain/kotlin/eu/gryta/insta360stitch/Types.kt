@@ -8,6 +8,15 @@ package eu.gryta.insta360stitch
  */
 enum class GpuMode { AUTO, OFF }
 
+/**
+ * Where a camera in a dive case was: the file does not tell it, and the two need different lens models. It is only for the
+ * X4 (the accessory is `DivingWater23`), and it has no effect on other files.
+ */
+enum class DiveCase { UNDERWATER, ABOVE_WATER }
+
+/** The name of the option in the bridge. */
+internal val DiveCase.option: String get() = name.lowercase().replace('_', '-')
+
 /** A width and a height in pixels. */
 expect class Size(width: Int, height: Int) {
     val width: Int

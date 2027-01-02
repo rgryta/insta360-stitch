@@ -148,11 +148,18 @@ fn photo_band(
     Ok((source, (size(first_row, "firstRow")?, size(rows, "rows")?)))
 }
 
+fn dive_case_of(dive_case: Option<&str>) -> Result<Option<core::DiveCase>, Failure> {
+    Ok(dive_case.map(str::parse).transpose()?)
+}
+
 impl Handle {
-    /// Reads the trailer of the file at `path`. `gpu` is for the full photos.
-    fn open(path: String, gpu: core::GpuMode) -> Result<Handle, Failure> {
+    /// Reads the trailer of the file at `path`. `gpu` is for the full photos. `dive_case` is `underwater`, `above-water` or
+    /// `None`.
+    fn open(path: String, gpu: core::GpuMode, dive_case: Option<&str>) -> Result<Handle, Failure> {
+        let dive_case = dive_case_of(dive_case)?;
         let file = core::open_file(&path)?;
-        let trailer = core::read_trailer(&mut BufReader::new(file))?;
+        let mut trailer = core::read_trailer(&mut BufReader::new(file))?;
+        trailer.dive_case = dive_case.unwrap_or_default();
         Ok(Handle {
             source: Source::Path(path),
             stitcher: Arc::new(core::Stitcher::new(trailer).with_gpu(gpu)),
@@ -162,13 +169,15 @@ impl Handle {
     /// Reads the trailer of an open file. The handle keeps its own duplicate of the descriptor, thus the caller can
     /// close its descriptor.
     #[cfg(all(unix, not(target_os = "ios")))]
-    fn open_fd(fd: i32, gpu: core::GpuMode) -> Result<Handle, Failure> {
+    fn open_fd(fd: i32, gpu: core::GpuMode, dive_case: Option<&str>) -> Result<Handle, Failure> {
+        let dive_case = dive_case_of(dive_case)?;
         let file = duplicate(fd)?;
         let reader = PositionedReader {
             file: &file,
             position: 0,
         };
-        let trailer = core::read_trailer(&mut BufReader::new(reader))?;
+        let mut trailer = core::read_trailer(&mut BufReader::new(reader))?;
+        trailer.dive_case = dive_case.unwrap_or_default();
         Ok(Handle {
             source: Source::File(file),
             stitcher: Arc::new(core::Stitcher::new(trailer).with_gpu(gpu)),
@@ -387,7 +396,7 @@ mod tests {
     fn open_fd_does_not_move_the_file_position() {
         let mut file = std::fs::File::open(FIXTURE).unwrap();
         file.seek(SeekFrom::Start(100)).unwrap();
-        let handle = Handle::open_fd(file.as_raw_fd(), core::GpuMode::Auto)
+        let handle = Handle::open_fd(file.as_raw_fd(), core::GpuMode::Auto, None)
             .ok()
             .unwrap();
         assert_eq!(file.stream_position().unwrap(), 100);
@@ -402,7 +411,7 @@ mod tests {
         let open = |path: &str| {
             // The number of frames and the frame rate come from the header of the file.
             let parts = vec![(path.to_string(), -1, None)];
-            let recording = RecordingHandle::open(parts, None, None, Default::default());
+            let recording = RecordingHandle::open(parts, None, None, None, Default::default());
             let recording = recording.ok().expect("cannot open the recording");
             (recording.streams(), recording.info)
         };

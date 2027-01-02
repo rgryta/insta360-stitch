@@ -614,6 +614,15 @@ fn the_gpu_mode_is_auto_or_off() {
     assert_eq!("auto".parse::<GpuMode>().unwrap(), GpuMode::Auto);
     assert_eq!("off".parse::<GpuMode>().unwrap(), GpuMode::Off);
     assert!("on".parse::<GpuMode>().is_err());
+    assert_eq!(
+        "underwater".parse::<DiveCase>().unwrap(),
+        DiveCase::Underwater
+    );
+    assert_eq!(
+        "above-water".parse::<DiveCase>().unwrap(),
+        DiveCase::AboveWater
+    );
+    assert!("above".parse::<DiveCase>().is_err());
     assert_eq!(GpuMode::default(), GpuMode::Auto);
 }
 
@@ -1339,9 +1348,10 @@ fn accepts_the_dive_case_of_the_x4_with_a_lens_model_for_each_side_of_the_water(
         ..t.clone()
     };
     // The radius of the image of a ray, relative to the radius at 45 degrees, follows the polynomial of the dive case.
-    for (t, curve) in [
-        (&t, [0.02056, 0.000135, -2.033e-6, 8.676e-9]),
-        (&above, [0.01859, 0.0002531, -4.285e-6, 1.96e-8]),
+    // The last value is the radius (pixels) at 90 degrees: the calibration gives the pixels per mm.
+    for (t, curve, at_90) in [
+        (&t, [0.02056, 0.000135, -2.033e-6, 8.676e-9], 1226.935),
+        (&above, [0.01859, 0.0002531, -4.285e-6, 1.96e-8], 1138.936),
     ] {
         let model = LensModel::new(t, 2880, IDENTITY).unwrap();
         let mei = model.lenses[0].mei.unwrap();
@@ -1358,6 +1368,8 @@ fn accepts_the_dive_case_of_the_x4_with_a_lens_model_for_each_side_of_the_water(
             let (got, want) = (radius(angle) / radius(45.0), want(angle) / want(45.0));
             assert!((got - want).abs() < 0.01, "{angle}: {got} {want}");
         }
+        let got = mei.fx * radius(90.0);
+        assert!((got / at_90 - 1.0).abs() < 0.01, "{got} {at_90}");
     }
     // We have no dive case file of a different camera.
     for (name, lens_type) in [("Insta360 X3", 71), ("Insta360 X5", 113)] {

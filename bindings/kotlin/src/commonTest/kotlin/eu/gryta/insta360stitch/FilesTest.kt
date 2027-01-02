@@ -6,6 +6,7 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -97,6 +98,23 @@ class FilesTest {
         val video = tempFile("VID_4.insv", syntheticFile(field(36, 1_787_280_787_000) + field(97, 2)))
         Insta360File.open(video).use { assertEquals(1_787_280_787_000 to true, it.startTimeMs to it.isHdr) }
         Insta360File.open(tempFile("IMG_4.insp", syntheticFile())).use { assertEquals(null to false, it.startTimeMs to it.isHdr) }
+    }
+
+    @Test
+    fun aDiveCaseUsesTheLensModelOfTheOption() = runTest {
+        val photo = tempFile("IMG_1.insp", syntheticCamera("Insta360 X4", field(68, 3)))
+        val raw = ByteArray(64 * 32 * 3) { (it * 7 % 251).toByte() }
+        val places = listOf(null, DiveCase.UNDERWATER, DiveCase.ABOVE_WATER)
+        val (default, under, above) = places.map { place ->
+            Insta360File.open(photo, diveCase = place).use { it.stitchPhoto(raw, 64, 32, 3) }
+        }
+        assertContentEquals(default, under)
+        assertFalse(default.contentEquals(above))
+        val video = RecordingPart(tempFile("VID_1.insv", syntheticCamera("Insta360 X4", field(68, 3) + field(24, 1_000_000))), 3)
+        val notes = places.map { place ->
+            Recording.open(listOf(video), 10.0, RecordingOptions(diveCase = place)).use { it.notes }
+        }
+        assertEquals(listOf(1, 0, 0), notes.map { list -> list.count { "dive case" in it } })
     }
 
     @Test

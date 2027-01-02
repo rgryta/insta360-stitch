@@ -178,7 +178,7 @@ actual class Recording private constructor(value: Long) : AutoCloseable {
                         Native.recordingOpen(
                             Array(parts.size) { parts[it].path }, IntArray(parts.size) { parts[it].frameCount.orNoValue("frameCount") },
                             Array(parts.size) { parts[it].secondLens }, fps.orNoValue("fps"), stabilization?.option, rollingShutter,
-                            start.orNoValue("start"), end.orNoValue("end"), cameraTrim, bulletTimeView,
+                            start.orNoValue("start"), end.orNoValue("end"), cameraTrim, bulletTimeView, diveCase?.option,
                         ),
                     )
                 }

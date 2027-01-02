@@ -12,8 +12,8 @@ use crate::mp4::{
 };
 use crate::orientation::Stabilization;
 use crate::trailer::{
-    frame_times_us, read_imu, read_trailer, uses_exposure_table, uses_recorded_frame_times, GpsFix,
-    Imu, Trailer,
+    frame_times_us, read_imu, read_trailer, uses_exposure_table, uses_recorded_frame_times,
+    DiveCase, GpsFix, Imu, Trailer,
 };
 use crate::video::FrameRotation;
 use crate::{band_offset, Stitcher};
@@ -107,6 +107,9 @@ pub struct RecordingOptions {
     /// The rotations of the Bullet Time view: the centre of the picture looks along the stick, with the world up on top.
     /// In place of `stabilization`. Only for a Bullet Time clip.
     pub bullet_time_view: bool,
+    /// The lens model for a recording with a dive case. `None`: as `Trailer::dive_case` of the first file (the default is
+    /// under water), and [`Recording::notes`] then tells it.
+    pub dive_case: Option<DiveCase>,
 }
 
 impl Default for RecordingOptions {
@@ -118,6 +121,7 @@ impl Default for RecordingOptions {
             end: None,
             camera_trim: true,
             bullet_time_view: false,
+            dive_case: None,
         }
     }
 }
@@ -288,6 +292,20 @@ impl Recording {
             part_gaps,
         } = joined;
         stitcher.trailer = trailer;
+        match options.dive_case {
+            Some(place) => stitcher.trailer.dive_case = place,
+            None if stitcher.trailer.has_dive_case() => {
+                let place = match stitcher.trailer.dive_case {
+                    DiveCase::Underwater => "under water",
+                    DiveCase::AboveWater => "above water",
+                };
+                notes.push(format!(
+                    "the camera was in a dive case. The stitch uses the lens model for {place}: the file does not tell \
+                     where the camera was"
+                ));
+            }
+            None => {}
+        }
         let trailer = &stitcher.trailer;
         let timeline = timeline.as_deref();
         let file_frames = entries.len();

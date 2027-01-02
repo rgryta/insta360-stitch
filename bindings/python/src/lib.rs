@@ -211,6 +211,11 @@ fn gpu_mode(gpu: &str) -> PyResult<core::GpuMode> {
     gpu.parse().map_err(to_py)
 }
 
+/// The `dive_case` argument: "underwater", "above-water" or `None`.
+fn dive_case_of(dive_case: Option<&str>) -> PyResult<Option<core::DiveCase>> {
+    dive_case.map(str::parse).transpose().map_err(to_py)
+}
+
 /// An Insta360 .insp or .insv file. The constructor reads its trailer.
 #[pyclass(frozen, module = "insta360_stitch")]
 struct Insta360File {
@@ -221,8 +226,13 @@ struct Insta360File {
 
 impl Insta360File {
     /// Reads the trailer and calculates the level rotation.
-    fn read(path: PathBuf, gpu: core::GpuMode) -> core::Result<Self> {
-        let trailer = core::read_trailer(&mut BufReader::new(core::open_file(&path)?))?;
+    fn read(
+        path: PathBuf,
+        gpu: core::GpuMode,
+        dive_case: Option<core::DiveCase>,
+    ) -> core::Result<Self> {
+        let mut trailer = core::read_trailer(&mut BufReader::new(core::open_file(&path)?))?;
+        trailer.dive_case = dive_case.unwrap_or_default();
         Ok(Insta360File {
             path,
             stitcher: Arc::new(core::Stitcher::new(trailer).with_gpu(gpu)),
@@ -234,18 +244,22 @@ impl Insta360File {
 impl Insta360File {
     /// Reads the trailer. The read and the level rotation release the GIL.
     #[new]
-    #[pyo3(signature = (path, *, gpu = "auto"))]
-    fn new(py: Python<'_>, path: PathBuf, gpu: &str) -> PyResult<Self> {
-        let gpu = gpu_mode(gpu)?;
-        py.detach(|| guarded(|| Insta360File::read(path, gpu)))
+    #[pyo3(signature = (path, *, gpu = "auto", dive_case = None))]
+    fn new(py: Python<'_>, path: PathBuf, gpu: &str, dive_case: Option<&str>) -> PyResult<Self> {
+        let (gpu, dive_case) = (gpu_mode(gpu)?, dive_case_of(dive_case)?);
+        py.detach(|| guarded(|| Insta360File::read(path, gpu, dive_case)))
     }
 
     /// The async form of the constructor. The event loop does not wait while the trailer is read.
     #[staticmethod]
-    #[pyo3(signature = (path, *, gpu = "auto".to_string()))]
-    async fn open_async(path: PathBuf, gpu: String) -> PyResult<Insta360File> {
-        let gpu = gpu_mode(&gpu)?;
-        on_worker(move || Insta360File::read(path, gpu)).await
+    #[pyo3(signature = (path, *, gpu = "auto".to_string(), dive_case = None))]
+    async fn open_async(
+        path: PathBuf,
+        gpu: String,
+        dive_case: Option<String>,
+    ) -> PyResult<Insta360File> {
+        let (gpu, dive_case) = (gpu_mode(&gpu)?, dive_case_of(dive_case.as_deref())?);
+        on_worker(move || Insta360File::read(path, gpu, dive_case)).await
     }
 
     /// Is ``True`` if the library supports the calibration, the lens guard and the IMU data.
@@ -949,6 +963,7 @@ fn recording_options(
     end: Option<f64>,
     camera_trim: bool,
     bullet_time_view: bool,
+    dive_case: Option<&str>,
 ) -> PyResult<core::RecordingOptions> {
     Ok(core::RecordingOptions {
         stabilization: stabilization.map(str::parse).transpose().map_err(to_py)?,
@@ -957,6 +972,7 @@ fn recording_options(
         end,
         camera_trim,
         bullet_time_view,
+        dive_case: dive_case_of(dive_case)?,
     })
 }
 
@@ -965,7 +981,7 @@ impl Recording {
     /// Reads the frame times and the motion data of the files. ``fps`` is the frame rate of the video streams
     /// (without it, that of the header of the first file). It releases the GIL.
     #[new]
-    #[pyo3(signature = (parts, fps = None, *, stabilization = None, rolling_shutter = true, start = None, end = None, camera_trim = true, bullet_time_view = false))]
+    #[pyo3(signature = (parts, fps = None, *, stabilization = None, rolling_shutter = true, start = None, end = None, camera_trim = true, bullet_time_view = false, dive_case = None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -977,6 +993,7 @@ impl Recording {
         end: Option<f64>,
         camera_trim: bool,
         bullet_time_view: bool,
+        dive_case: Option<&str>,
     ) -> PyResult<Self> {
         let options = recording_options(
             stabilization,
@@ -985,13 +1002,14 @@ impl Recording {
             end,
             camera_trim,
             bullet_time_view,
+            dive_case,
         )?;
         py.detach(|| guarded(|| Recording::read(parts, fps, &options)))
     }
 
     /// The async form of the constructor. The event loop does not wait while the files are read.
     #[staticmethod]
-    #[pyo3(signature = (parts, fps = None, *, stabilization = None, rolling_shutter = true, start = None, end = None, camera_trim = true, bullet_time_view = false))]
+    #[pyo3(signature = (parts, fps = None, *, stabilization = None, rolling_shutter = true, start = None, end = None, camera_trim = true, bullet_time_view = false, dive_case = None))]
     #[allow(clippy::too_many_arguments)]
     async fn open_async(
         parts: Vec<Part>,
@@ -1002,6 +1020,7 @@ impl Recording {
         end: Option<f64>,
         camera_trim: bool,
         bullet_time_view: bool,
+        dive_case: Option<String>,
     ) -> PyResult<Recording> {
         let options = recording_options(
             stabilization.as_deref(),
@@ -1010,6 +1029,7 @@ impl Recording {
             end,
             camera_trim,
             bullet_time_view,
+            dive_case.as_deref(),
         )?;
         on_worker(move || Recording::read(parts, fps, &options)).await
     }

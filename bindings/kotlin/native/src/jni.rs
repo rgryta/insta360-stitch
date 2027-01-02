@@ -166,10 +166,12 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_open<'local>(
     _class: JClass<'local>,
     path: JString<'local>,
     gpu_off: jboolean,
+    dive_case: JString<'local>,
 ) -> jlong {
     env.with_env(|env| -> JniResult<jlong> {
         let path = path.try_to_string(env)?;
-        let handle = guarded(|| Handle::open(path, gpu_mode(gpu_off)))?;
+        let dive_case = string_or_none(env, &dive_case)?;
+        let handle = guarded(|| Handle::open(path, gpu_mode(gpu_off), dive_case.as_deref()))?;
         Ok(Box::into_raw(Box::new(handle)) as jlong)
     })
     .resolve::<ThrowJava>()
@@ -751,9 +753,11 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_openFd<'local>(
     _class: JClass<'local>,
     fd: jint,
     gpu_off: jboolean,
+    dive_case: JString<'local>,
 ) -> jlong {
-    env.with_env(|_env| -> JniResult<jlong> {
-        let handle = guarded(|| Handle::open_fd(fd, gpu_mode(gpu_off)))?;
+    env.with_env(|env| -> JniResult<jlong> {
+        let dive_case = string_or_none(env, &dive_case)?;
+        let handle = guarded(|| Handle::open_fd(fd, gpu_mode(gpu_off), dive_case.as_deref()))?;
         Ok(Box::into_raw(Box::new(handle)) as jlong)
     })
     .resolve::<ThrowJava>()
@@ -914,6 +918,7 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_recordingOpen<'local>
     end: jdouble,
     camera_trim: jboolean,
     bullet_time_view: jboolean,
+    dive_case: JString<'local>,
 ) -> jlong {
     env.with_env(|env| -> JniResult<jlong> {
         let mut frames = vec![0; paths.len(env)?];
@@ -934,6 +939,7 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_recordingOpen<'local>
             env.delete_local_ref(second);
         }
         let stabilization = string_or_none(env, &stabilization)?;
+        let dive_case = string_or_none(env, &dive_case)?;
         let options = core::RecordingOptions {
             stabilization: None,
             rolling_shutter,
@@ -941,9 +947,12 @@ pub extern "system" fn Java_eu_gryta_insta360stitch_Native_recordingOpen<'local>
             end: seconds(end),
             camera_trim,
             bullet_time_view,
+            dive_case: None,
         };
         let (fps, stabilization) = (seconds(fps), stabilization.as_deref());
-        let recording = guarded(|| RecordingHandle::open(parts, fps, stabilization, options))?;
+        let recording = guarded(|| {
+            RecordingHandle::open(parts, fps, stabilization, dive_case.as_deref(), options)
+        })?;
         Ok(Box::into_raw(Box::new(recording)) as jlong)
     })
     .resolve::<ThrowJava>()

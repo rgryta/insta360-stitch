@@ -49,16 +49,16 @@ actual class Insta360File private constructor(value: Long) : Insta360FileBase(va
     // The path forms are the same as in jvmMain/Insta360File.jvm.kt: change both. Java needs them on this class.
     actual companion object {
         @JvmSynthetic
-        actual suspend fun open(path: String, gpu: GpuMode): Insta360File =
-            createOnIo { openBlocking(path, gpu) }
+        actual suspend fun open(path: String, gpu: GpuMode, diveCase: DiveCase?): Insta360File =
+            createOnIo { openBlocking(path, gpu, diveCase) }
 
         /** See the `suspend` form. */
         @JvmStatic
         @JvmName("open")
         @JvmOverloads
         @Throws(IOException::class)
-        fun openBlocking(path: String, gpu: GpuMode = GpuMode.AUTO): Insta360File =
-            Insta360File(Native.open(path, gpu == GpuMode.OFF))
+        fun openBlocking(path: String, gpu: GpuMode = GpuMode.AUTO, diveCase: DiveCase? = null): Insta360File =
+            Insta360File(Native.open(path, gpu == GpuMode.OFF, diveCase?.option))
 
         @JvmStatic
         @JvmOverloads
@@ -66,23 +66,24 @@ actual class Insta360File private constructor(value: Long) : Insta360FileBase(va
             path: String,
             executor: Executor = defaultExecutor,
             gpu: GpuMode = GpuMode.AUTO,
-        ): CompletableFuture<Insta360File> = CompletableFuture.supplyAsync({ openBlocking(path, gpu) }, executor)
+            diveCase: DiveCase? = null,
+        ): CompletableFuture<Insta360File> = CompletableFuture.supplyAsync({ openBlocking(path, gpu, diveCase) }, executor)
 
         /**
          * Reads the trailer from an open file, for example from `contentResolver.openFileDescriptor(uri, "r")`.
          * The library keeps its own duplicate of the descriptor: you can close [file] after this call.
          */
         @JvmSynthetic
-        suspend fun open(file: ParcelFileDescriptor, gpu: GpuMode = GpuMode.AUTO): Insta360File =
-            createOnIo { openBlocking(file, gpu) }
+        suspend fun open(file: ParcelFileDescriptor, gpu: GpuMode = GpuMode.AUTO, diveCase: DiveCase? = null): Insta360File =
+            createOnIo { openBlocking(file, gpu, diveCase) }
 
         /** See the `suspend` form. */
         @JvmStatic
         @JvmName("open")
         @JvmOverloads
         @Throws(IOException::class)
-        fun openBlocking(file: ParcelFileDescriptor, gpu: GpuMode = GpuMode.AUTO): Insta360File =
-            Insta360File(Native.openFd(file.fd, gpu == GpuMode.OFF))
+        fun openBlocking(file: ParcelFileDescriptor, gpu: GpuMode = GpuMode.AUTO, diveCase: DiveCase? = null): Insta360File =
+            Insta360File(Native.openFd(file.fd, gpu == GpuMode.OFF, diveCase?.option))
 
         @JvmStatic
         @JvmOverloads
@@ -90,6 +91,7 @@ actual class Insta360File private constructor(value: Long) : Insta360FileBase(va
             file: ParcelFileDescriptor,
             executor: Executor = defaultExecutor,
             gpu: GpuMode = GpuMode.AUTO,
-        ): CompletableFuture<Insta360File> = CompletableFuture.supplyAsync({ openBlocking(file, gpu) }, executor)
+            diveCase: DiveCase? = null,
+        ): CompletableFuture<Insta360File> = CompletableFuture.supplyAsync({ openBlocking(file, gpu, diveCase) }, executor)
     }
 }

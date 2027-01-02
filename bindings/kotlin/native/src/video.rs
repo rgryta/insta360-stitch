@@ -246,15 +246,17 @@ impl RecordingHandle {
 }
 
 impl RecordingHandle {
-    /// Reads the files. `fps`: `None` is the frame rate of the first file. `stabilization` has priority over the value in
-    /// `options`: `None` is the default of Studio.
+    /// Reads the files. `fps`: `None` is the frame rate of the first file. `stabilization` and `dive_case` have priority over
+    /// the values in `options`: `None` is the default.
     pub fn open(
         parts: Vec<Part>,
         fps: Option<f64>,
         stabilization: Option<&str>,
+        dive_case: Option<&str>,
         mut options: core::RecordingOptions,
     ) -> Result<RecordingHandle, Failure> {
         options.stabilization = stabilization.map(str::parse).transpose()?;
+        options.dive_case = crate::dive_case_of(dive_case)?;
         let mut files = Vec::new();
         for (path, frames, second_lens) in &parts {
             let frames = optional(*frames, "frameCount")?;

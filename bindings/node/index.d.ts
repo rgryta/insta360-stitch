@@ -65,6 +65,11 @@ export interface RecordingOptions {
    * clip. Use it with `seamFlow: false`.
    */
   bulletTimeView?: boolean
+  /**
+   * For a recording of the X4 in its dive case: the file does not tell if the camera was under water. The default is
+   * `'underwater'`, and `notes` then tells it.
+   */
+  diveCase?: 'underwater' | 'above-water'
 }
 /** The options of `Recording.videoStitcher`. The default is that of the CLI without denoise. */
 export interface VideoStitcherOptions {
@@ -217,8 +222,10 @@ export declare class Insta360File {
    * `gpu` is the use of the GPU for a full photo, as "Image Processing Acceleration" in Insta360 Studio: `'auto'`
    * (the default) uses the GPU when there is one and the processor when the GPU cannot do the work, `'off'` always
    * uses the processor.
+   * `diveCase` is for a photo of the X4 in its dive case (`accessory` is `DivingWater23`): the file does not tell if the
+   * camera was under water. The default is `'underwater'`. It has no effect on other files.
    */
-  static open(path: string, gpu?: 'auto' | 'off'): Promise<Insta360File>
+  static open(path: string, gpu?: 'auto' | 'off', diveCase?: 'underwater' | 'above-water'): Promise<Insta360File>
   /** Is `true` if the library supports the calibration, the lens guard and the IMU data. */
   get stitchable(): boolean
   /** The reason why the library cannot stitch the file, or null. */

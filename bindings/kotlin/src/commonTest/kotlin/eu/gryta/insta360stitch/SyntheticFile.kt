@@ -69,8 +69,8 @@ fun syntheticVideo(start: Long, frames: Int = 3, tracks: Int = 2, width: Int = 2
 }
 
 /** A file of the camera [name], one of [cameras]. */
-fun syntheticCamera(name: String): ByteArray {
-    val metadata = field(2, name.encodeToByteArray())
+fun syntheticCamera(name: String, extra: ByteArray = ByteArray(0)): ByteArray {
+    val metadata = field(2, name.encodeToByteArray()) + extra
     olderCameras[name]?.let { return syntheticFile(metadata, it, if (name == "Insta360 X3") imu(1_000_000) else olderImu) }
     val lensType = newerCameras.getValue(name)
     val v6 = field(111, OFFSET_V6.replace("_113_", "_${lensType}_").encodeToByteArray())

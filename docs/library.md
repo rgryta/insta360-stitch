@@ -170,7 +170,7 @@ async function* framesOf(stream, size) {
 `recording.first` and `recording.count` are the range of frames that Insta360 Studio keeps: decode only these frames.
 The second argument of `Recording.open` is the frame rate, and a part can have a `frameCount`. Without them, they come from the
 header of the file. The third argument has the options `stabilization` (`'lock'`, `'follow'` or `'off'`),
-`rollingShutter`, `start`, `end`, `cameraTrim` and `bulletTimeView`. The options of `videoStitcher` are `width`,
+`rollingShutter`, `start`, `end`, `cameraTrim`, `bulletTimeView` and [`diveCase`](#dive-case). The options of `videoStitcher` are `width`,
 `scaledLensSize`, `smallCopy`, `tenBits`, `seamFlow`, `colorFusion`, `seamModel`, `seamMix` and `gpu`.
 
 For a jump, `await video.frame(n, frame)` gives frame n of the range at once, and `await video.seek(n)` starts the
@@ -375,7 +375,7 @@ while last := video.finish():
 The second argument of `Recording` is the frame rate, and a part can be a path with its number of frames
 (`("VID_20260101_100000_00_001.insv", 300)`). Without them, they come from the header of the file. The options of `Recording`
 are `stabilization` (`"lock"`, `"follow"` or `"off"`), `rolling_shutter`, `start`, `end`,
-`camera_trim` and `bullet_time_view`. The options of `VideoStitcher` are `width`, `scaled_lens_size`, `small_copy`,
+`camera_trim`, `bullet_time_view` and [`dive_case`](#dive-case). The options of `VideoStitcher` are `width`, `scaled_lens_size`, `small_copy`,
 `ten_bits`, `seam_flow`, `color_fusion`, `seam_model`, `seam_mix` and `gpu`.
 
 For a jump, `video.frame(n, frame)` gives frame n of the range at once, and `video.seek(n)` starts the sequence again at
@@ -554,7 +554,8 @@ Recording.open(parts).use { recording ->
 
 `recording.first` and `recording.count` are the range of frames that Insta360 Studio keeps: decode only these frames.
 `RecordingPart` can also have the number of frames, and the second argument of `Recording.open` is the frame rate. Without them,
-they come from the header of the file. `RecordingOptions` has `stabilization`, `rollingShutter`, `start`, `end`, `cameraTrim` and `bulletTimeView`.
+they come from the header of the file. `RecordingOptions` has `stabilization`, `rollingShutter`, `start`, `end`,
+`cameraTrim`, `bulletTimeView` and [`diveCase`](#dive-case).
 `VideoStitcherOptions` has `width`, `scaledLensSize`, `smallCopy`, `tenBits`, `seamFlow`, `colorFusion`, `seamModel`,
 `seamMix` and `gpu`.
 
@@ -736,7 +737,7 @@ buildscript { dependencies { classpath("org.jetbrains.kotlin:kotlin-gradle-plugi
 
 Maven and plain Java projects use the JVM artifact `eu.gryta:insta360-stitch-jvm`. Each slow operation has a blocking
 form and a `CompletableFuture` form. The future forms run on a shared thread pool, or on the `Executor` that you give.
-The executor is the last argument, except for `openAsync(path, executor, gpu)` and
+The executor is the last argument, except for `openAsync(path, executor, gpu, diveCase)` and
 `Denoiser.createAsync(width, height, strength, settings, executor, gpu, tenBits)`: there, other options come after it. The
 Java forms also include `previewAsync` and `Insta360Stitch.addSphericalMetadataAsync`.
 
@@ -839,6 +840,24 @@ the name of the camera, the time, the position and the preview are still there. 
 `Stitcher::unsupported_reason` gives the reason.
 
 In Java, `groupFiles`, `lensStreams`, `addPhotoMetadata` and `viewDirections` are static methods of `Insta360Stitch`.
+
+## Dive case
+
+The X4 in its Invisible Dive Case needs one lens model under water and a different one above water. The file records the
+dive case (the accessory is `DivingWater23`), but not where the camera was. Thus ask the user. Without the option, the
+stitch uses the lens model for under water. A `Recording` then has a message about it in `notes`. The option has no effect on
+other files.
+
+| Language | Photo | Recording |
+| --- | --- | --- |
+| Rust | `trailer.dive_case = DiveCase::AboveWater` before `Stitcher::new(trailer)` | `RecordingOptions { dive_case: Some(DiveCase::AboveWater), ..Default::default() }` |
+| Node.js | `Insta360File.open(path, 'auto', 'above-water')` | `Recording.open(parts, fps, { diveCase: 'above-water' })` |
+| Browser | `Insta360File.open(blob, { diveCase: 'above-water' })` | `Recording.open(blob, undefined, { diveCase: 'above-water' })` |
+| Python | `Insta360File(path, dive_case="above-water")` | `Recording(parts, dive_case="above-water")` |
+| Kotlin | `Insta360File.open(path, diveCase = DiveCase.ABOVE_WATER)` | `RecordingOptions(diveCase = DiveCase.ABOVE_WATER)` |
+| Java | `Insta360File.open(path, GpuMode.AUTO, DiveCase.ABOVE_WATER)` | `options.setDiveCase(DiveCase.ABOVE_WATER)` |
+
+The other value is `underwater` (Rust: `Underwater`, Kotlin and Java: `UNDERWATER`).
 
 ## Video
 

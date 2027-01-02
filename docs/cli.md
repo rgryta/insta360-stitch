@@ -218,7 +218,8 @@ but not if the camera was under water, and the two need different lens models. G
 | `above-water` | The camera was in the air, for example on the boat. |
 
 Without the option, the CLI shows a warning. The option applies to all frames of the output. For a recording that is
-partly under water, stitch the parts with `--start` and `--end`. The `photo` command has the same option.
+partly under water, stitch the parts with `--start` and `--end`. The `photo` command has the same option, and the
+library too (see [Dive case](library.md#dive-case)).
 
 ### Recordings with two files
 

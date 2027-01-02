@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use insta360_stitch::{
     ffmpeg::{range_of_part, DecoderArgs},
-    next_part_of, video_key_samples, video_sample_times, FrameOptions, Image, LiveView, Recording,
-    RecordingOptions, Stitcher, VideoStitcher, VideoStitcherOptions,
+    next_part_of, video_key_samples, video_sample_times, DiveCase, FrameOptions, Image, LiveView,
+    Recording, RecordingOptions, Stitcher, VideoStitcher, VideoStitcherOptions,
 };
 
 use crate::input::*;
@@ -57,11 +57,19 @@ pub fn is_photo(path: &Path) -> bool {
     ["insp", "jpg", "jpeg"].contains(&extension.to_ascii_lowercase().as_str())
 }
 
-/// Stitches a photo. `limit`: the largest width of a texture. `notes` gets a message about a damaged photo.
-pub fn photo(path: &Path, limit: usize, notes: &mut Vec<String>) -> Result<Picture> {
-    let stitcher = Stitcher::new(trailer_of(path)?);
+/// Stitches a photo. `limit`: the largest width of a texture. Also tells if the camera was in a dive case, and gives a
+/// note about a damaged photo.
+pub fn photo(
+    path: &Path,
+    dive_case: DiveCase,
+    limit: usize,
+) -> Result<(Picture, bool, Vec<String>)> {
+    let mut trailer = trailer_of(path)?;
+    trailer.dive_case = dive_case;
+    let stitcher = Stitcher::new(trailer);
     check_supported(path, &stitcher)?;
-    let decoded = decode_photo(path, notes)?;
+    let mut notes = Vec::new();
+    let decoded = decode_photo(path, &mut notes)?;
     let (width, height) = (decoded.width() as usize, decoded.height() as usize);
     let source = Image {
         width,
@@ -70,7 +78,8 @@ pub fn photo(path: &Path, limit: usize, notes: &mut Vec<String>) -> Result<Pictu
         data: decoded.as_raw(),
     };
     let stitched = stitcher.photo(&source, None)?;
-    Ok(rgba(&stitched, width, height, width.div_ceil(limit)))
+    let picture = rgba(&stitched, width, height, width.div_ceil(limit));
+    Ok((picture, stitcher.trailer.has_dive_case(), notes))
 }
 
 /// Makes an RGBA picture that is `step` times smaller: each pixel is the mean of `step` x `step` pixels.
@@ -105,6 +114,7 @@ pub struct Video {
     pub end: f64,
     pub fps: f64,
     pub notes: Vec<String>,
+    pub has_dive_case: bool,
     /// From the small copies of the camera (.lrv), if they are there.
     pub small: Option<Track>,
     /// From the recording, for the play and for a drag without a small copy.
@@ -115,11 +125,11 @@ pub struct Video {
 
 impl Video {
     /// `limit`: the largest width of a texture.
-    pub fn open(path: &Path, limit: usize) -> Result<Video> {
+    pub fn open(path: &Path, dive_case: DiveCase, limit: usize) -> Result<Video> {
         let mut parts = parts_of(path);
         let mut without = None;
         let (source, mut notes) = loop {
-            match Source::open(&parts) {
+            match Source::open(&parts, dive_case) {
                 // The user asked only for the first file: the others are there as long as they fit.
                 Err(error) if parts.len() > 1 => without = parts.pop().zip(Some(error)),
                 opened => break opened?,
@@ -135,7 +145,7 @@ impl Video {
         let end = source.time_of(source.recording.rotations.len() - 1);
         // A small copy that is not of this recording, or that is damaged, is not necessary for the view.
         let small = small_copies_of(&parts)
-            .and_then(|parts| Source::open(&parts).ok())
+            .and_then(|parts| Source::open(&parts, dive_case).ok())
             .map(|(small, _)| small)
             .filter(|small| {
                 (small.time_of(small.recording.rotations.len() - 1) - end).abs() < LENGTH_TOLERANCE
@@ -146,6 +156,7 @@ impl Video {
             end,
             fps: source.recording.fps,
             notes,
+            has_dive_case: source.recording.stitcher.trailer.has_dive_case(),
             small: small.and_then(|small| {
                 let width = 2 * small.parts[0].probe.lens_size;
                 Track::new(Rc::new(small), width, true).ok()
@@ -182,11 +193,14 @@ struct Source {
 
 impl Source {
     /// Also gives the notes for the user.
-    fn open(paths: &[PathBuf]) -> Result<(Source, Vec<String>)> {
+    fn open(paths: &[PathBuf], dive_case: DiveCase) -> Result<(Source, Vec<String>)> {
         let path = &paths[0];
         check_supported(path, &Stitcher::new(trailer_of(path)?))?;
-        let (parts, mut recording) =
-            open_recording("ffprobe", paths, None, &RecordingOptions::default())?;
+        let options = RecordingOptions {
+            dive_case: Some(dive_case),
+            ..Default::default()
+        };
+        let (parts, mut recording) = open_recording("ffprobe", paths, None, &options)?;
         let notes = std::mem::take(&mut recording.notes);
         let source = Source {
             keys: keys_of(&parts, recording.fps).unwrap_or_default(),
@@ -430,8 +444,12 @@ mod tests {
             "/../../tests/fixtures/synthetic_x5.insp"
         );
         // The photo has 64 pixels.
-        let widths =
-            [64, 63].map(|limit| photo(path.as_ref(), limit, &mut Vec::new()).unwrap().width);
+        let widths = [64, 63].map(|limit| {
+            photo(path.as_ref(), DiveCase::default(), limit)
+                .unwrap()
+                .0
+                .width
+        });
         assert_eq!(widths, [64, 32]);
     }
 
@@ -495,7 +513,8 @@ mod tests {
             ]),
         ]));
         std::fs::write(&first, bytes).unwrap();
-        let video = Video::open(&first, 8192).unwrap_or_else(|error| panic!("{error}"));
+        let video = Video::open(&first, DiveCase::default(), 8192)
+            .unwrap_or_else(|error| panic!("{error}"));
         assert_eq!(video.end, 14.0 / 30.0);
         let notes = video.notes.join("\n");
         assert!(notes.contains("30 and 15 frames"), "{notes}");
@@ -551,9 +570,16 @@ mod tests {
             file
         });
         // The lens streams have 256 pixels.
-        let widths = [8192, 500].map(|limit| Video::open(&files[0], limit).unwrap().sharp.width);
+        let widths = [8192, 500].map(|limit| {
+            Video::open(&files[0], DiveCase::default(), limit)
+                .unwrap()
+                .sharp
+                .width
+        });
         assert_eq!(widths, [512, 496]);
-        let mut track = Video::open(&files[0], 8192).unwrap().play;
+        let mut track = Video::open(&files[0], DiveCase::default(), 8192)
+            .unwrap()
+            .play;
         assert_eq!(track.last(), 49);
         for first in [0, 29, 40] {
             let decode = track.decode(first, usize::MAX).unwrap();

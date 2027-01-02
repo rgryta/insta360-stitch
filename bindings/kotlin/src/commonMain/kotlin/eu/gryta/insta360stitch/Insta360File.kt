@@ -150,10 +150,11 @@ expect class Insta360File : AutoCloseable {
     companion object {
         /**
          * Reads the trailer. It reads only the records that the stitcher needs, and not the image or video data.
-         * [gpu] is the use of the GPU for a full photo.
+         * [gpu] is the use of the GPU for a full photo. [diveCase] is for a photo of the X4 in its dive case: null is
+         * [DiveCase.UNDERWATER].
          * @throws IOException if the read fails.
          * @throws Insta360UnsupportedException if the file has no trailer that the library can read.
          */
-        suspend fun open(path: String, gpu: GpuMode = GpuMode.AUTO): Insta360File
+        suspend fun open(path: String, gpu: GpuMode = GpuMode.AUTO, diveCase: DiveCase? = null): Insta360File
     }
 }

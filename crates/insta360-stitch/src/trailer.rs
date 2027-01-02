@@ -154,6 +154,21 @@ pub enum DiveCase {
     AboveWater,
 }
 
+impl std::str::FromStr for DiveCase {
+    type Err = Error;
+
+    /// `underwater` or `above-water`.
+    fn from_str(value: &str) -> Result<Self> {
+        match value {
+            "underwater" => Ok(DiveCase::Underwater),
+            "above-water" => Ok(DiveCase::AboveWater),
+            other => invalid(format!(
+                "the dive case must be \"underwater\" or \"above-water\", not {other:?}"
+            )),
+        }
+    }
+}
+
 /// The data in a trailer that the stitcher needs.
 #[derive(Debug, Clone)]
 pub struct Trailer {
@@ -172,8 +187,8 @@ pub struct Trailer {
     pub window_crop: Option<[f64; 6]>,
     /// The lens guard or accessory (ExtraMetadata field 68).
     pub offset_state: OffsetState,
-    /// The lens model for a file with a dive case. It is not in the file: set it before the stitch. A
-    /// [`crate::Recording`] has its own copy of the trailer: set it in `recording.stitcher.trailer`.
+    /// The lens model for a file with a dive case. It is not in the file: set it before the stitch. For a
+    /// [`crate::Recording`], use [`crate::RecordingOptions::dive_case`].
     pub dive_case: DiveCase,
     /// The recording mode (ExtraMetadata field 26, first value), if the file has one.
     pub sub_media_type: Option<SubMediaType>,
@@ -313,7 +328,7 @@ impl Trailer {
         self.sub_media_type?.name()
     }
 
-    /// Is `true` for a file with a dive case that the library can stitch: [`Trailer::dive_case`] then applies.
+    /// Is `true` for a file with the dive case of [`Trailer::dive_case`]. The library can stitch only that of the X4.
     pub fn has_dive_case(&self) -> bool {
         self.offset_state == OffsetState::DivingWater23
     }
