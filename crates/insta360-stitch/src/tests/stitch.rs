@@ -1328,6 +1328,44 @@ fn accepts_only_the_cameras_and_guards_that_agree_with_studio() {
     }
 }
 
+#[test]
+fn accepts_the_dive_case_of_the_x4_with_a_lens_model_for_each_side_of_the_water() {
+    let t = camera_trailer("Insta360 X4", 71, 3);
+    assert!(t.has_dive_case());
+    assert_eq!(t.dive_case, DiveCase::Underwater);
+    assert_eq!(Stitcher::new(t.clone()).unsupported_reason(), None);
+    let above = Trailer {
+        dive_case: DiveCase::AboveWater,
+        ..t.clone()
+    };
+    // The radius of the image of a ray, relative to the radius at 45 degrees, follows the polynomial of the dive case.
+    for (t, curve) in [
+        (&t, [0.02056, 0.000135, -2.033e-6, 8.676e-9]),
+        (&above, [0.01859, 0.0002531, -4.285e-6, 1.96e-8]),
+    ] {
+        let model = LensModel::new(t, 2880, IDENTITY).unwrap();
+        let mei = model.lenses[0].mei.unwrap();
+        let radius = |angle: f64| {
+            let x = angle.to_radians().sin() / (angle.to_radians().cos() + mei.xi);
+            let d = &mei.distortion;
+            let x2 = x * x;
+            x * (1.0 + x2 * (d[0] + x2 * (d[1] + x2 * (d[2] + x2 * (d[3] + x2 * d[4])))))
+        };
+        let want = |angle: f64| {
+            angle * (curve[0] + angle * (curve[1] + angle * (curve[2] + angle * curve[3])))
+        };
+        for angle in [10.0, 30.0, 60.0, 80.0, 90.0, 95.0] {
+            let (got, want) = (radius(angle) / radius(45.0), want(angle) / want(45.0));
+            assert!((got - want).abs() < 0.01, "{angle}: {got} {want}");
+        }
+    }
+    // We have no dive case file of a different camera.
+    for (name, lens_type) in [("Insta360 X3", 71), ("Insta360 X5", 113)] {
+        let why = Stitcher::new(camera_trailer(name, lens_type, 3));
+        assert!(why.unsupported_reason().is_some(), "{name}");
+    }
+}
+
 /// The first calibrations of an X3, a ONE X2 and a ONE X (its name in the files is "Insta360 One2").
 const OLDER_CAMERAS: [(&str, &str); 3] = [
     ("Insta360 X3", "2_2898.440_2982.220_2994.490_0.376_-0.067_90.866_2901.210_8926.540_2994.260_-0.107_0.024_89.756_11904_5952_2887"),

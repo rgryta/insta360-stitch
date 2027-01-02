@@ -86,8 +86,8 @@ pub use stitch::{
 };
 use trailer::{frame_times_us, lens_frame_times_us};
 pub use trailer::{
-    parse_trailer, read_preview, read_trailer, trailer_length, Attitude, Exposure, GpsFix, Imu,
-    Preview, Trailer, TAIL_LENGTH,
+    parse_trailer, read_preview, read_trailer, trailer_length, Attitude, DiveCase, Exposure,
+    GpsFix, Imu, Preview, Trailer, TAIL_LENGTH,
 };
 pub use video::{
     view_directions, FrameOptions, FrameRotation, FrameStitcher, LiveView, VideoStitcher,

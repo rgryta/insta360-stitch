@@ -12,9 +12,9 @@ use crate::blend::{template_weight_camera, Blend, Design};
 use crate::error::{unsupported, Result};
 use crate::math::*;
 use crate::metadata::OffsetState;
-use crate::trailer::Trailer;
+use crate::trailer::{DiveCase, Trailer};
 
-/// The constants of a camera with its lens guard.
+/// The constants of a camera with its lens guard or dive case.
 #[derive(Debug)]
 pub(crate) struct Camera {
     /// The angle (degrees) -> radius (mm) polynomial of the lens type. Only the first calibration and the change to a
@@ -25,7 +25,17 @@ pub(crate) struct Camera {
     /// exports (97.43, 97.56, 97.45).
     half_fov: f64,
     design: Design,
-    guard: Option<GuardLens>,
+    /// What is in front of the lenses.
+    front: Option<Front>,
+}
+
+/// A lens guard or a dive case in front of the lenses.
+#[derive(Debug, Clone, Copy)]
+enum Front {
+    /// Insta360 gives the design of the lens behind a guard.
+    Guard(GuardLens),
+    /// Insta360 gives the angle -> radius (mm) polynomial of the lens in the dive case.
+    DiveCase(&'static [f64]),
 }
 
 const X5_CURVE: &[f64] = &[0.0, 0.03159, -8.415e-5, 2.201e-6, -1.284e-8];
@@ -50,9 +60,14 @@ const X6_CURVE: &[f64] = &[
     -1.04220336e-12,
 ];
 
-/// The cameras and the lens guards that we compared with Studio. The library refuses all others.
+/// The Invisible Dive Case of the X4 above water (lens type 87 of Insta360 Studio).
+const X4_DIVE_CASE_ABOVE_WATER: &[f64] = &[0.0, 0.01859, 0.0002531, -4.285e-6, 1.96e-8];
+/// The Invisible Dive Case of the X4 under water (lens type 86).
+const X4_DIVE_CASE_UNDERWATER: &[f64] = &[0.0, 0.02056, 0.000135, -2.033e-6, 8.676e-9];
+
+/// The cameras, the lens guards and the dive cases that we compared with Studio. The library refuses all others.
 fn camera(trailer: &Trailer) -> Result<Camera> {
-    use OffsetState::{Common, ProtectA, ProtectS};
+    use OffsetState::{Common, DivingWater23, ProtectA, ProtectS};
     let lens_type = trailer.lens_type();
     let (curve, design) = match (lens_type, trailer.camera.as_deref()) {
         (113, _) => (X5_CURVE, Design::X5),
@@ -73,14 +88,20 @@ fn camera(trailer: &Trailer) -> Result<Camera> {
     };
     // Only the X4 has different designs for the standard and the premium guard. For the first calibration of the X5,
     // we measured only the premium guard.
-    let guard = match (lens_type, trailer.offset_state) {
+    let front = match (lens_type, trailer.offset_state) {
         (_, Common) => None,
-        (113, ProtectS) => Some(X5_GUARD),
-        (113, ProtectA) if trailer.mei_calibration.is_some() => Some(X5_GUARD),
-        (71, ProtectA) if design == Design::X4 => Some(X4_STANDARD_GUARD),
-        (71, ProtectS) if design == Design::X4 => Some(X4_PREMIUM_GUARD),
-        (131, ProtectA | ProtectS) => Some(X4_AIR_GUARD),
-        (193, ProtectA | ProtectS) => Some(X6_GUARD),
+        (113, ProtectS) => Some(Front::Guard(X5_GUARD)),
+        (113, ProtectA) if trailer.mei_calibration.is_some() => Some(Front::Guard(X5_GUARD)),
+        (71, ProtectA) if design == Design::X4 => Some(Front::Guard(X4_STANDARD_GUARD)),
+        (71, ProtectS) if design == Design::X4 => Some(Front::Guard(X4_PREMIUM_GUARD)),
+        (131, ProtectA | ProtectS) => Some(Front::Guard(X4_AIR_GUARD)),
+        (193, ProtectA | ProtectS) => Some(Front::Guard(X6_GUARD)),
+        (71, DivingWater23) if design == Design::X4 => {
+            Some(Front::DiveCase(match trailer.dive_case {
+                DiveCase::AboveWater => X4_DIVE_CASE_ABOVE_WATER,
+                DiveCase::Underwater => X4_DIVE_CASE_UNDERWATER,
+            }))
+        }
         (_, state) => {
             return unsupported(format!(
                 "unsupported lens guard or accessory (offset state {}, {state:?})",
@@ -96,14 +117,14 @@ fn camera(trailer: &Trailer) -> Result<Camera> {
     }
     Ok(Camera {
         curve,
-        half_fov: if guard.is_some() { 97.5 } else { 100.0 },
+        half_fov: if front.is_some() { 97.5 } else { 100.0 },
         // Studio converts only the v6 calibration to the lens-guard design (lens type 115).
-        design: if guard.is_some() && trailer.mei_calibration.is_some() {
+        design: if front.is_some() && trailer.mei_calibration.is_some() {
             design.with_guard()
         } else {
             design
         },
-        guard,
+        front,
     })
 }
 
@@ -240,19 +261,17 @@ impl Mei {
         )
     }
 
-    /// Changes the lens to the lens-guard design, as Insta360 (`ins::OffsetConvert::convertOffset`, type 0x35).
-    /// The pixels per mm come from a least-squares fit of the projection of this lens to `curve`, the angle (degrees)
-    /// -> radius (mm) polynomial of the lens type, from 0 to 100 degrees in steps of 0.1 degree. If `at_90` is true
-    /// (Insta360 X6), they come from the radius at 90 degrees only. The centre, the rotation and the terms d5..d12
-    /// do not change.
-    fn fit_guard(&mut self, guard: &GuardLens, curve: &[f64], at_90: bool) {
+    /// The pixels per mm of this lens: a least-squares fit of its projection to `curve`, the angle (degrees) ->
+    /// radius (mm) polynomial of the lens type, from 0 to 100 degrees in steps of 0.1 degree. If `at_90` is true
+    /// (Insta360 X6), the value comes from the radius at 90 degrees only.
+    fn pixels_per_mm(&self, curve: &[f64], at_90: bool) -> f64 {
         let (f, d) = ((self.fx * self.fy).sqrt(), &self.distortion);
         let radius = |t: f64| {
             let x = t.to_radians().sin() / (t.to_radians().cos() + self.xi);
             let x2 = x * x;
             x * (1.0 + x2 * (d[0] + x2 * (d[1] + x2 * (d[2] + x2 * (d[3] + x2 * d[4])))))
         };
-        let pixels_per_mm = if at_90 {
+        if at_90 {
             f * radius(90.0) / polynomial(curve, 90.0)
         } else {
             let (mut sum_xy, mut sum_yy, mut t) = (0.0, 0.0, 0.0f64);
@@ -263,7 +282,57 @@ impl Mei {
                 t += 0.1;
             }
             sum_xy / sum_yy
-        };
+        }
+    }
+
+    /// Changes the lens to the lens in a dive case: the focal length and the terms d0..d4 come from a least-squares
+    /// fit of the projection to `dive_case`, from 0 to 95 degrees (half of the 190 degree field of view of the lens
+    /// types of the dive case). xi, the centre, the rotation and the terms d5..d12 do not change. `curve` is the
+    /// polynomial of the lens type of the camera, which gives the pixels per mm.
+    fn fit_curve(&mut self, dive_case: &[f64], curve: &[f64]) {
+        const TERMS: usize = 6;
+        let pixels_per_mm = self.pixels_per_mm(curve, false);
+        // The normal equations for the radius sum(a[k] x^(2k + 1)): a[0] is the focal length, a[k] / a[0] is d[k - 1].
+        let mut rows = [[0.0f64; TERMS + 1]; TERMS];
+        for step in 1..=950 {
+            let t = f64::from(step) * 0.1;
+            let x = t.to_radians().sin() / (t.to_radians().cos() + self.xi);
+            let powers: [f64; TERMS] = std::array::from_fn(|k| x.powi(2 * k as i32 + 1));
+            let radius = pixels_per_mm * polynomial(dive_case, t);
+            for (row, p) in rows.iter_mut().zip(powers) {
+                for (value, q) in row.iter_mut().zip(powers) {
+                    *value += p * q;
+                }
+                row[TERMS] += p * radius;
+            }
+        }
+        // Gaussian elimination. The matrix is symmetric and positive definite, thus it needs no pivot search.
+        for i in 0..TERMS {
+            for j in i + 1..TERMS {
+                let factor = rows[j][i] / rows[i][i];
+                for k in i..=TERMS {
+                    rows[j][k] -= factor * rows[i][k];
+                }
+            }
+        }
+        let mut a = [0.0f64; TERMS];
+        for i in (0..TERMS).rev() {
+            let known: f64 = (i + 1..TERMS).map(|k| rows[i][k] * a[k]).sum();
+            a[i] = (rows[i][TERMS] - known) / rows[i][i];
+        }
+        (self.fx, self.fy) = (a[0], a[0]);
+        for (d, a_k) in self.distortion.iter_mut().zip(&a[1..]) {
+            *d = a_k / a[0];
+        }
+    }
+
+    /// Changes the lens to the lens-guard design, as Insta360 (`ins::OffsetConvert::convertOffset`, type 0x35).
+    /// The pixels per mm come from a least-squares fit of the projection of this lens to `curve`, the angle (degrees)
+    /// -> radius (mm) polynomial of the lens type, from 0 to 100 degrees in steps of 0.1 degree. If `at_90` is true
+    /// (Insta360 X6), they come from the radius at 90 degrees only. The centre, the rotation and the terms d5..d12
+    /// do not change.
+    fn fit_guard(&mut self, guard: &GuardLens, curve: &[f64], at_90: bool) {
+        let pixels_per_mm = self.pixels_per_mm(curve, at_90);
         let focal = pixels_per_mm * guard.focal_mm;
         (self.xi, self.fx, self.fy) = (guard.xi.unwrap_or(self.xi), focal, focal);
         self.distortion[..5].copy_from_slice(&guard.radial);
@@ -315,7 +384,7 @@ impl LensModel {
         let Camera {
             curve,
             half_fov,
-            guard,
+            front,
             ..
         } = Self::check(trailer)?;
         let coefficients = std::array::from_fn(|k| curve[k]);
@@ -345,8 +414,12 @@ impl LensModel {
                     distortion: std::array::from_fn(|k| c[11 + k]),
                     calibration_size: width,
                 };
-                if let Some(guard) = &guard {
-                    mei.fit_guard(guard, curve, trailer.lens_type() == 193);
+                match &front {
+                    Some(Front::Guard(guard)) => {
+                        mei.fit_guard(guard, curve, trailer.lens_type() == 193)
+                    }
+                    Some(Front::DiveCase(dive_case)) => mei.fit_curve(dive_case, curve),
+                    None => {}
                 }
                 let k = crop(trailer, &mut width, &mut height, &mut cx, &mut cy);
                 (mei.fx, mei.fy) = (mei.fx * k, mei.fy * k);
